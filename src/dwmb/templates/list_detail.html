@@ -36,8 +36,8 @@
 
 <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
   <div class="muted small">Сортировка:</div>
-  <div class="btn-group btn-group-sm" role="group" aria-label="Сортировка">
-    {% for code, label in [("dated_desc", "Дата ↓"), ("dated_asc", "Дата ↑"), ("title", "Название"), ("year_desc", "Год ↓"), ("year_asc", "Год ↑")] %}
+  <div class="btn-group btn-group-sm flex-wrap" role="group" aria-label="Сортировка">
+    {% for code, label in [("dated_desc", "Дата ↓"), ("dated_asc", "Дата ↑"), ("title", "Название"), ("year_desc", "Год ↓"), ("year_asc", "Год ↑"), ("rating_desc", "Оценка ↓"), ("rating_asc", "Оценка ↑")] %}
       <a href="/lists/{{ list_data.slug }}?sort={{ code }}"
          class="btn btn-outline-light{% if sort == code %} active{% endif %}">{{ label }}</a>
     {% endfor %}

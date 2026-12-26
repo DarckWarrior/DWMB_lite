@@ -23,9 +23,28 @@ SECTION_LABELS: dict[str, str] = {s.code: s.label for s in SECTIONS}
 SEARCH_GROUPS: dict[str, dict[str, Any]] = {
     "films": {"label": "Фильмы", "categories": ("film",), "section": "video"},
     "series": {"label": "Сериалы", "categories": ("series",), "section": "video"},
-    "cartoons": {"label": "Мультфильмы", "categories": ("cartoon", "cartoon-series"), "section": "video"},
+    "cartoons": {"label": "Мультфильмы", "categories": ("cartoon",), "section": "video"},
+    "cartoon-series": {
+        "label": "Мультсериалы",
+        "categories": ("cartoon-series",),
+        "section": "video",
+    },
+    "anime-films": {"label": "Аниме-фильмы", "categories": ("anime-film",), "section": "video"},
+    "anime-series": {"label": "Аниме-сериалы", "categories": ("anime-series",), "section": "video"},
+    "video-clips": {"label": "Видео-Клип", "categories": ("clip",), "section": "video"},
+    "amv": {"label": "AMV", "categories": ("amv",), "section": "video"},
+    "cartoon-clips": {
+        "label": "Мульт-Клип",
+        "categories": ("cartoon-clip",),
+        "section": "video",
+    },
+    # Совместимые объединённые группы.
     "anime": {"label": "Аниме", "categories": ("anime-film", "anime-series"), "section": "video"},
-    "clips": {"label": "Клипы", "categories": ("clip",), "section": "video"},
+    "clips": {
+        "label": "Клипы",
+        "categories": ("clip", "amv", "cartoon-clip"),
+        "section": "video",
+    },
 }
 
 
@@ -40,7 +59,7 @@ TEMPLATES: tuple[TemplateDef, ...] = (
     TemplateDef("movie", "Фильм", "video"),
     TemplateDef("series", "Сериал", "video"),
     TemplateDef("episode", "Эпизод", "video"),
-    TemplateDef("clip", "Клип", "video"),
+    TemplateDef("clip", "Видео-Клип", "video"),
     TemplateDef("book", "Книга", "books"),
     TemplateDef("audiobook", "Аудиокнига", "books"),
     TemplateDef("artist", "Исполнитель", "music"),
@@ -78,7 +97,9 @@ DEFAULT_CATEGORIES: tuple[CategorySeed, ...] = (
     CategorySeed("anime-film", "Аниме-фильм", "video", "movie"),
     CategorySeed("anime-series", "Аниме-сериал", "video", "series"),
     CategorySeed("episode", "Эпизод", "video", "episode"),
-    CategorySeed("clip", "Клип", "video", "clip"),
+    CategorySeed("clip", "Видео-Клип", "video", "clip"),
+    CategorySeed("amv", "AMV", "video", "clip"),
+    CategorySeed("cartoon-clip", "Мульт-Клип", "video", "clip"),
     CategorySeed("book", "Книга", "books", "book"),
     CategorySeed("textbook", "Учебник", "books", "book"),
     CategorySeed("audiobook", "Аудиокнига", "books", "audiobook"),

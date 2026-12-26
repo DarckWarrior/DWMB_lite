@@ -146,10 +146,18 @@ async def test_relation_edit_delete_and_category_custom(client: AsyncClient) -> 
 
 async def test_clip_member_of_and_collection_renaming(client: AsyncClient) -> None:
     categories = {item["slug"]: item for item in (await client.get("/api/v1/categories")).json()}
-    assert categories["clip"]["name"] == "Клип"
+    assert categories["clip"]["name"] == "Видео-Клип"
     assert categories["clip"]["template"] == "clip"
     assert categories["clip"]["section"] == "video"
     assert categories["clip"]["is_system"] is True
+    assert categories["amv"]["name"] == "AMV"
+    assert categories["amv"]["template"] == "clip"
+    assert categories["amv"]["section"] == "video"
+    assert categories["amv"]["is_system"] is True
+    assert categories["cartoon-clip"]["name"] == "Мульт-Клип"
+    assert categories["cartoon-clip"]["template"] == "clip"
+    assert categories["cartoon-clip"]["section"] == "video"
+    assert categories["cartoon-clip"]["is_system"] is True
     assert categories["franchise"]["name"] == "Коллекция"
 
     artist = await _create(client, category="artist", title="Lumen")

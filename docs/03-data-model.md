@@ -1,6 +1,6 @@
 # Модель данных
 
-Миграции: `alembic/versions/b9dcb7fd878b_initial_schema.py` — начальная схема (PostgreSQL 17, расширения `pg_trgm`, `unaccent`); `alembic/versions/c7a1e4f2b9d0_collections_and_clips.py` — переименование системной категории `franchise` в «Коллекция» и добавление системной категории `clip`; `alembic/versions/e4b7c2a9d1f3_editable_relation_types.py` — таблица `relation_types` с 13 системными типами связей. ORM-модели — `src/dwmb/db/models.py`. Актуальную схему всегда можно проверить через `uv run alembic check`.
+Миграции: `alembic/versions/b9dcb7fd878b_initial_schema.py` — начальная схема (PostgreSQL 17, расширения `pg_trgm`, `unaccent`); `alembic/versions/c7a1e4f2b9d0_collections_and_clips.py` — переименование системной категории `franchise` в «Коллекция» и добавление системной категории `clip`; `alembic/versions/e4b7c2a9d1f3_editable_relation_types.py` — таблица `relation_types` с 13 системными типами связей; `alembic/versions/f1a2b3c4d5e6_clip_categories.py` — переименование категории `clip` в «Видео-Клип» и добавление системных категорий `amv` («AMV») и `cartoon-clip` («Мульт-Клип») с шаблоном `clip`. ORM-модели — `src/dwmb/db/models.py`. Актуальную схему всегда можно проверить через `uv run alembic check`.
 
 ## Принципы
 
@@ -174,7 +174,7 @@
 
 Дополнительные ключи `meta` (вне шаблона) сохраняются и показываются в блоке «Прочее» карточки; форма редактирования позволяет задать их через JSON-поле «Дополнительные поля». Внешние рейтинги хранятся в `meta.ratings` (словарь провайдеров) и `meta.imdb_rating` / `imdb_votes` / `metascore` / `ratings`.
 
-## Системные категории (16)
+## Системные категории (18)
 
 | slug | Название | Раздел | Шаблон |
 |---|---|---|---|
@@ -185,7 +185,9 @@
 | `anime-film` | Аниме-фильм | video | movie |
 | `anime-series` | Аниме-сериал | video | series |
 | `episode` | Эпизод | video | episode |
-| `clip` | Клип | video | clip |
+| `clip` | Видео-Клип | video | clip |
+| `amv` | AMV | video | clip |
+| `cartoon-clip` | Мульт-Клип | video | clip |
 | `book` | Книга | books | book |
 | `textbook` | Учебник | books | book |
 | `audiobook` | Аудиокнига | books | audiobook |

@@ -1832,7 +1832,15 @@ async def list_detail_page(
     list_ref: str, request: Request, session: AsyncSession = Depends(get_db)
 ) -> HTMLResponse:
     sort = request.query_params.get("sort") or "dated_desc"
-    if sort not in {"dated_desc", "dated_asc", "title", "year_desc", "year_asc"}:
+    if sort not in {
+        "dated_desc",
+        "dated_asc",
+        "title",
+        "year_desc",
+        "year_asc",
+        "rating_desc",
+        "rating_asc",
+    }:
         sort = "dated_desc"
     try:
         detail = await lists_service.get_list_detail(session, list_ref, sort=sort)

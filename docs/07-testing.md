@@ -35,7 +35,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 ### `tests/test_core_api.py` (4)
 
 - `test_health` — `/healthz`.
-- `test_default_categories_and_lists` — системные категории (включая `clip` и переименованную `franchise` → «Коллекция»), 9 списков, справочник типов связей (включая `member_of`).
+- `test_default_categories_and_lists` — 18 системных категорий (включая `clip` → «Видео-Клип», `amv`, `cartoon-clip` и переименованную `franchise` → «Коллекция»), 9 списков, справочник типов связей (включая `member_of`).
 - `test_create_entity_dedup_and_detail` — создание сущности, альтернативные названия, внешние ID, 409 `possible_duplicate`, `force=true`, `POST /dedup/check`.
 - `test_anime_not_in_film_search` — аниме-фильм не попадает в поиск по категории `film`, но находится по `anime-film` и разделу `video`.
 
@@ -43,7 +43,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 - `test_relations_rules_and_cycles` — допустимые пары шаблонов, запрет самосвязей/недопустимых рёбер/дублей, `related_to`.
 - `test_relation_edit_delete_and_category_custom` — пользовательская категория, `PATCH /relations/{id}` (позиция/атрибуты, частичное обновление, 404), удаление связи, защита системной категории.
-- `test_clip_member_of_and_collection_renaming` — системные категории «Клип»/«Коллекция», `member_of` (artist → person, обратная подпись «входит в состав»), запрет неверного направления, `performed_by` для клипа, `contains` коллекции с клипом.
+- `test_clip_member_of_and_collection_renaming` — системные категории «Видео-Клип»/«AMV»/«Мульт-Клип»/«Коллекция», `member_of` (artist → person, обратная подпись «входит в состав»), запрет неверного направления, `performed_by` для клипа, `contains` коллекции с клипом.
 - `test_lists_ratings_reviews` — пользовательские списки, bulk-добавление, даты членства, оценки 1..10, рецензии (ручные/внешние/с `external_id`), системные списки.
 - `test_search_filters_fuzzy_and_sort` — FTS, фильтры (категория, раздел, годы, жанр, страна, список, оценка, персона), нечёткий поиск (опечатки), сортировки, пагинация.
 - `test_merge_entities` — `POST /entities/merge`: перенос связей/названий/внешних ID/рецензий/списков/медиа, удаление источника, пересборка документов.
@@ -76,13 +76,13 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_web_lists_categories_and_stats` — создание/переименование/удаление списков, даты членства, категории, статистика и ссылки на поиск.
 - `test_web_search_filters_fuzzy_and_pagination` — поиск через UI, фильтры, сортировки, пагинация.
 - `test_web_merge_route` — объединение дублей из UI.
-- `test_web_header_and_relation_order` — выпадающее меню «Видео» (`group=films|series|cartoons|anime|clips`), «Коллекции», шестерёнка с «Заданиями»/«Категориями», единый порядок групп связей (связанные, режиссёры, актёры) в полном партиале.
+- `test_web_header_and_relation_order` — выпадающие меню «Видео» (`group=films|series|cartoons|cartoon-series|anime-films|anime-series|video-clips|amv|cartoon-clips`), «Музыка» (`category=artist|album|song`), «Коллекции», шестерёнка с «Заданиями»/«Категориями», единый порядок групп связей (связанные, режиссёры, актёры) в полном партиале.
 - `test_web_import_htmx_bulk_and_franchise` — поиск коллекций TMDB для категории «Коллекция», HTMX-импорт без перехода на карточку (ссылка в новом окне), массовый импорт отмеченных чекбоксов заданием `import_batch`, опрос `/jobs/{id}/status`, локальные обложки персон.
 - `test_web_artist_album_search_and_bulk_load` — карточка исполнителя: поиск альбомов (`/artist-releases`), загрузка выбранных альбомов с треками (`/load-releases` → `import_batch`), статус задания со ссылками.
 - `test_web_settings_hub_relations_and_providers` — хаб настроек, `/settings/relations` (фильтры, создание/ошибки/редактирование/удаление связи), `/settings/providers` (статус ключей без раскрытия значения, «без ключа»/«задана»), `/settings/interface`.
 - `test_web_artist_members_clip_card_and_lazy_relations` — блок «Состав» исполнителя (`member_of` с ролями/годами), обратная сторона у персоны, карточка клипа (`release_date`, длительность, жанры, отсутствие `preview_url` в HTML при сохранении в `meta`, inline-редактирование описания, `performed_by`), ленивые связи и 404 партиала.
 - `test_web_relation_types_page` — страница `/settings/relation-types`: создание/редактирование/удаление типа через формы, ошибки валидации.
-- `test_web_group_search_no_descriptions_and_alt_titles` — фильтры меню `group=films|series|cartoons|anime|clips` (UI и API), отсутствие описаний в плитках выдачи, альтернативные названия под `<details>`.
+- `test_web_group_search_no_descriptions_and_alt_titles` — фильтры меню по всем видеокатегориям, включая раздельные `cartoon-series`, `anime-films`, `anime-series`, `video-clips`, `amv`, `cartoon-clips` (UI и API), совместимые объединённые группы `anime`/`clips`, отсутствие описаний в плитках выдачи, альтернативные названия под `<details>`; в `test_web_lists_categories_and_stats` — сортировка списка `rating_desc`/`rating_asc` (UI и API) и неоценённые в конце.
 - `test_web_lazy_relation_groups_load_separately` — отдельные спойлеры по типам связей, отсутствие имён соседей и datalist в основном HTML, независимая загрузка только выбранной группы, 400 при неверном направлении.
 - `test_web_artist_members_search_and_bulk_load` — поиск состава (`/artist-members`), чекбоксы и пометка «уже в базе», загрузка выбранных (`/load-members` → задание `load_members`), переиспользование персоны, связи `member_of` с ролями, повторная загрузка без дублей.
 - В `test_web_entity_card_actions` проверяются: блок «Загрузить обложку» сразу под постером (выше рейтинга), списки одной строкой с tooltip даты и без формы даты в карточке (даты редактируются только на странице списка), отсутствие групп связей и datalist в первичном HTML карточки, ленивая форма добавления связи, блок «Описание» с inline-формой.
@@ -113,7 +113,7 @@ docker compose -p dwmb-smoke logs migrate
 docker compose -p dwmb-smoke down -v
 ```
 
-Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `e4b7c2a9d1f3`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB v0.2"}`.
+Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `f1a2b3c4d5e6`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB v0.2"}`.
 
 ## Нагрузочный тест
 

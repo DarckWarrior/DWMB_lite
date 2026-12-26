@@ -1335,6 +1335,20 @@ async def test_web_lists_categories_and_stats(client: AsyncClient) -> None:
     assert _list_item_titles(by_year_desc.text) == ["Фильм В", "Фильм А"]
     by_year_asc = await client.get(f"/lists/{custom_list['slug']}?sort=year_asc")
     assert _list_item_titles(by_year_asc.text) == ["Фильм А", "Фильм В"]
+
+    # Сортировка по оценкам (сначала высокие / сначала низкие, без оценки — в конце).
+    await client.put(f"/api/v1/entities/{film_a['id']}/rating", json={"score": 4})
+    await client.put(f"/api/v1/entities/{film_v['id']}/rating", json={"score": 9})
+    by_rating_desc = await client.get(f"/lists/{custom_list['slug']}?sort=rating_desc")
+    assert _list_item_titles(by_rating_desc.text) == ["Фильм В", "Фильм А"]
+    assert "Оценка ↓" in by_rating_desc.text and "Оценка ↑" in by_rating_desc.text
+    by_rating_asc = await client.get(f"/lists/{custom_list['slug']}?sort=rating_asc")
+    assert _list_item_titles(by_rating_asc.text) == ["Фильм А", "Фильм В"]
+    api_rating_desc = await client.get(f"/api/v1/lists/{custom_list['slug']}", params={"sort": "rating_desc"})
+    assert [item["entity"]["title"] for item in api_rating_desc.json()["items"]] == ["Фильм В", "Фильм А"]
+    await client.delete(f"/api/v1/entities/{film_a['id']}/rating")
+    await client.delete(f"/api/v1/entities/{film_v['id']}/rating")
+
     # Неизвестная сортировка не ломает страницу.
     bad_sort = await client.get(f"/lists/{custom_list['slug']}?sort=nope")
     assert bad_sort.status_code == 200
@@ -1715,10 +1729,18 @@ async def test_web_merge_route(client: AsyncClient) -> None:
 async def test_web_header_and_relation_order(client: AsyncClient) -> None:
     html = (await client.get("/search?section=video")).text
     assert 'href="/search?group=films">Фильмы</a>' in html
-    assert 'href="/search?group=cartoons">Мультфильмы</a>' in html
-    assert 'href="/search?group=anime">Аниме</a>' in html
-    assert 'href="/search?group=clips">Клипы</a>' in html
     assert 'href="/search?group=series">Сериалы</a>' in html
+    assert 'href="/search?group=cartoons">Мультфильмы</a>' in html
+    assert 'href="/search?group=cartoon-series">Мультсериалы</a>' in html
+    assert 'href="/search?group=anime-films">Аниме-фильмы</a>' in html
+    assert 'href="/search?group=anime-series">Аниме-сериалы</a>' in html
+    assert 'href="/search?group=video-clips">Видео-Клип</a>' in html
+    assert 'href="/search?group=amv">AMV</a>' in html
+    assert 'href="/search?group=cartoon-clips">Мульт-Клип</a>' in html
+    assert 'href="/search?category=artist">Исполнитель</a>' in html
+    assert 'href="/search?category=album">Альбом</a>' in html
+    assert 'href="/search?category=song">Песня</a>' in html
+    assert 'href="/search?section=music">Музыка</a>' not in html
     assert 'href="/search?section=groups">Коллекции</a>' in html
     assert "navbar-brand" not in html
     assert 'href="/settings"' in html and "⚙" in html
@@ -2133,7 +2155,7 @@ async def test_web_artist_members_clip_card_and_lazy_relations(client: AsyncClie
     assert clip_card.status_code == 200
     clip_html = clip_card.text
     assert 'class="badge category-badge"' in clip_html
-    assert "Клип" in clip_html
+    assert "Видео-Клип" in clip_html
     assert "2020-06-08" in clip_html
     assert "218" in clip_html
     assert "рок" in clip_html
@@ -2234,30 +2256,44 @@ async def test_web_group_search_no_descriptions_and_alt_titles(client: AsyncClie
     )
     series = await _create(client, category="series", title="Сериал-Б")
     cartoon = await _create(client, category="cartoon", title="Мульт-В")
+    cartoon_series = await _create(client, category="cartoon-series", title="Мультсериал-Е")
     anime = await _create(client, category="anime-film", title="Аниме-Г")
-    clip = await _create(client, category="clip", title="Клип-Д")
+    anime_series = await _create(client, category="anime-series", title="Аниме-сериал-Ж")
+    clip = await _create(client, category="clip", title="Видеоклип-Д")
+    amv = await _create(client, category="amv", title="AMV-З")
+    cartoon_clip = await _create(client, category="cartoon-clip", title="Мультклип-И")
 
     expectations = [
-        ("films", film["title"], [series["title"], cartoon["title"], anime["title"], clip["title"]]),
-        ("series", series["title"], [film["title"], cartoon["title"]]),
-        ("cartoons", cartoon["title"], [film["title"], anime["title"], clip["title"]]),
-        ("anime", anime["title"], [film["title"], cartoon["title"], clip["title"]]),
-        ("clips", clip["title"], [film["title"], cartoon["title"], anime["title"]]),
+        ("films", film["title"]),
+        ("series", series["title"]),
+        ("cartoons", cartoon["title"]),
+        ("cartoon-series", cartoon_series["title"]),
+        ("anime-films", anime["title"]),
+        ("anime-series", anime_series["title"]),
+        ("video-clips", clip["title"]),
+        ("amv", amv["title"]),
+        ("cartoon-clips", cartoon_clip["title"]),
     ]
-    for group, included, excluded in expectations:
+    for group, included in expectations:
         response = await client.get("/search", params={"group": group})
         assert response.status_code == 200
         titles = _card_titles(response.text)
-        assert included in titles, (group, titles)
-        for excluded_title in excluded:
-            assert excluded_title not in titles, (group, excluded_title)
+        assert titles == [included], (group, titles)
         assert "media-card-desc" not in response.text
         assert "УНИКАЛЬНОЕ_ОПИСАНИЕ_ФИЛЬМА" not in response.text
+
+    # Объединённые группы сохранены для совместимости.
+    combined_anime = await client.get("/search", params={"group": "anime"})
+    assert set(_card_titles(combined_anime.text)) == {anime["title"], anime_series["title"]}
+    combined_clips = await client.get("/search", params={"group": "clips"})
+    assert set(_card_titles(combined_clips.text)) == {clip["title"], amv["title"], cartoon_clip["title"]}
 
     # API-фильтр по группе тоже поддерживается.
     api_result = await client.get("/api/v1/search", params={"group": "cartoons"})
     assert api_result.status_code == 200
     assert {item["id"] for item in api_result.json()["items"]} == {cartoon["id"]}
+    api_anime_series = await client.get("/api/v1/search", params={"group": "anime-series"})
+    assert {item["id"] for item in api_anime_series.json()["items"]} == {anime_series["id"]}
 
     card = await client.get(f"/entity/{film['id']}")
     assert card.status_code == 200

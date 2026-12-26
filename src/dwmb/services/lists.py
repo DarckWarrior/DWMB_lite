@@ -69,6 +69,7 @@ async def get_list_detail(session: AsyncSession, list_ref: int | str, sort: str 
     stmt = (
         select(ListItem, Entity)
         .join(Entity, Entity.id == ListItem.entity_id)
+        .outerjoin(UserRating, UserRating.entity_id == Entity.id)
         .where(ListItem.list_id == user_list.id)
         .options(selectinload(Entity.media_assets), selectinload(Entity.rating), selectinload(Entity.titles))
     )
@@ -81,6 +82,18 @@ async def get_list_detail(session: AsyncSession, list_ref: int | str, sort: str 
         order = [Entity.year.desc().nulls_last(), func.lower(Entity.title).asc()]
     elif sort == "year_asc":
         order = [Entity.year.asc().nulls_last(), func.lower(Entity.title).asc()]
+    elif sort == "rating_desc":
+        order = [
+            UserRating.score.desc().nulls_last(),
+            func.lower(Entity.title).asc(),
+            Entity.id.asc(),
+        ]
+    elif sort == "rating_asc":
+        order = [
+            UserRating.score.asc().nulls_last(),
+            func.lower(Entity.title).asc(),
+            Entity.id.asc(),
+        ]
     else:
         order = [ListItem.dated_at.desc(), ListItem.created_at.desc(), Entity.id.desc()]
     rows = (await session.execute(stmt.order_by(*order))).all()

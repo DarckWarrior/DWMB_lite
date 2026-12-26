@@ -12,7 +12,26 @@ async def test_health(client: AsyncClient) -> None:
 async def test_default_categories_and_lists(client: AsyncClient) -> None:
     categories = (await client.get("/api/v1/categories")).json()
     slugs = {c["slug"] for c in categories}
-    assert {"film", "series", "anime-series", "book", "audiobook", "artist", "album", "song"} <= slugs
+    assert {
+        "film",
+        "series",
+        "cartoon",
+        "cartoon-series",
+        "anime-film",
+        "anime-series",
+        "clip",
+        "amv",
+        "cartoon-clip",
+        "book",
+        "audiobook",
+        "artist",
+        "album",
+        "song",
+    } <= slugs
+    by_slug = {c["slug"]: c for c in categories}
+    assert by_slug["clip"]["name"] == "Видео-Клип"
+    assert by_slug["amv"]["name"] == "AMV"
+    assert by_slug["cartoon-clip"]["name"] == "Мульт-Клип"
     lists = (await client.get("/api/v1/lists")).json()
     assert len([item for item in lists if item["is_system"]]) == 9
     assert {item["system_code"] for item in lists} >= {"planned", "completed", "collection"}

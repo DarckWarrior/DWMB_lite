@@ -69,7 +69,7 @@
 ## iTunes / Apple Music — клипы
 
 - **Ключ:** не требуется.
-- **Шаблон:** `clip` (системная категория «Клип», раздел «Фильмы и клипы»).
+- **Шаблон:** `clip` (системные категории «Видео-Клип» (`clip`), «AMV» (`amv`) и «Мульт-Клип» (`cartoon-clip`), раздел «Фильмы и клипы»).
 - **Поиск:** `GET https://itunes.apple.com/search?term=...&media=musicVideo&entity=musicVideo&country=RU&limit=...`; `external_id` кандидата — `clip:{trackId}`, `subtitle` — исполнитель, `year` из `releaseDate`, `image_url` — обложка (`artworkUrl100` заменяется на `600x600bb`).
 - **Загрузка:** `GET /lookup?id={trackId}&entity=musicVideo&country=RU`: название (`trackName`), описание (`longDescription`/`shortDescription`), год и `meta.release_date` (`YYYY-MM-DD`), `meta.duration_seconds` из `trackTimeMillis`, `meta.genres` из `primaryGenreName`, `meta.preview_url` (`previewUrl`), обложка; внешний ID `itunes clip:{trackId}` + URL `trackViewUrl`. Связанная сущность — исполнитель (`related`, шаблон `artist`, связь `performed_by`, внешний ID `itunes artist:{artistId}` + `artistViewUrl`), при совпадении названия переиспользуется существующий `artist` (например, Lumen), без дубля.
 - **Обложка** клипа скачивается локально (`posters/{id}/...`); у исполнителя без обложки срабатывает фолбэк Deezer. `meta.preview_url` сохраняется в сущности, но в веб-карточке клипа не выводится.

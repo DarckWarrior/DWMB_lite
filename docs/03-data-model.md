@@ -1,10 +1,10 @@
 # Модель данных
 
-Миграции: `alembic/versions/b9dcb7fd878b_initial_schema.py` (PostgreSQL 17, расширения `pg_trgm`, `unaccent`). ORM-модели — `src/dwmb/db/models.py`. Актуальную схему всегда можно проверить через `uv run alembic check`.
+Миграции: `alembic/versions/b9dcb7fd878b_initial_schema.py` — начальная схема (PostgreSQL 17, расширения `pg_trgm`, `unaccent`); `alembic/versions/c7a1e4f2b9d0_collections_and_clips.py` — переименование системной категории `franchise` в «Коллекция» и добавление системной категории `clip`. ORM-модели — `src/dwmb/db/models.py`. Актуальную схему всегда можно проверить через `uv run alembic check`.
 
 ## Принципы
 
-1. **Всё — сущность.** Фильм, сериал, эпизод, книга, аудиокнига, исполнитель, альбом, песня, персона, франшиза хранятся в `entities`.
+1. **Всё — сущность.** Фильм, сериал, эпизод, клип, книга, аудиокнига, исполнитель, альбом, песня, персона, коллекция (шаблон `franchise`) хранятся в `entities`.
 2. **Одна основная категория.** `entities.category_id → categories.id` (`ON DELETE RESTRICT`: категорию с сущностями удалить нельзя).
 3. **Атрибуты — поля, а не рёбра.** Жанры, страны, длительность, номера сезонов и т. п. — `meta` (JSONB).
 4. **Связи — типизированный граф.** Направленные рёбра `entity_relations` с `relation_type`, `position`, `attributes` (JSONB).
@@ -58,7 +58,7 @@
 |---|---|
 | `entity_id` | FK → entities `ON DELETE CASCADE` |
 | `provider` | `tmdb`, `imdb`, `openlibrary`, `googlebooks`, `musicbrainz`, ... |
-| `external_id` | ID внутри провайдера; для TMDB включает тип: `movie:27205`, `tv:1396`, `episode:1396:1:1` |
+| `external_id` | ID внутри провайдера; для TMDB включает тип: `movie:27205`, `tv:1396`, `episode:1396:1:1`, `collection:1241984`; для iTunes: `clip:1516825825`, `artist:555` |
 | `url` | каноническая ссылка (необязательно) |
 
 Уникальность: `(provider, external_id)`. Повторная привязка ID к другой сущности запрещена (409/предупреждение о дубле).
@@ -69,7 +69,7 @@
 |---|---|
 | `from_entity_id`, `to_entity_id` | FK → entities `ON DELETE CASCADE` |
 | `relation_type` | text not null, index |
-| `position` | integer — порядок в иерархии (состав франшизы, трек) |
+| `position` | integer — порядок в иерархии (состав коллекции, трек) |
 | `attributes` | jsonb not null default `{}`: `season_number`, `episode_number`, `disc_number`, `track_number`, `duration_seconds`, `character` и др. |
 | `created_at` | timestamptz |
 
@@ -146,17 +146,18 @@
 | `movie` | video | `genres`, `countries`, `languages`, `runtime_minutes`, `studio`, `age_rating`, `release_date` |
 | `series` | video | `genres`, `countries`, `languages`, `seasons_count`, `episodes_count`, `status`, `network`, `runtime_minutes` |
 | `episode` | video | `season_number`, `episode_number`, `air_date`, `runtime_minutes` |
+| `clip` | video | `genres`, `release_date`, `duration_seconds` (+ `preview_url` из iTunes, отображается в «Прочем») |
 | `book` | books | `genres`, `pages`, `isbn`, `publisher`, `language` |
 | `audiobook` | books | `duration_minutes`, `publisher`, `language`, `isbn` |
 | `artist` | music | `genres`, `countries`, `years_active`, `disambiguation` |
 | `album` | music | `genres`, `release_date`, `label`, `album_type`, `track_count`, `duration_minutes` |
 | `song` | music | `duration_seconds`, `genres` |
 | `person` | people | `original_name`, `birth_date`, `death_date`, `countries`, `occupations` |
-| `franchise` | groups | `genres`, `countries` |
+| `franchise` | groups | `genres`, `countries` (отображается как «Коллекция») |
 
 Дополнительные ключи `meta` (вне шаблона) сохраняются и показываются в блоке «Прочее» карточки; форма редактирования позволяет задать их через JSON-поле «Дополнительные поля». Внешние рейтинги хранятся в `meta.ratings` (словарь провайдеров) и `meta.imdb_rating` / `imdb_votes` / `metascore` / `ratings`.
 
-## Системные категории (15)
+## Системные категории (16)
 
 | slug | Название | Раздел | Шаблон |
 |---|---|---|---|
@@ -167,6 +168,7 @@
 | `anime-film` | Аниме-фильм | video | movie |
 | `anime-series` | Аниме-сериал | video | series |
 | `episode` | Эпизод | video | episode |
+| `clip` | Клип | video | clip |
 | `book` | Книга | books | book |
 | `textbook` | Учебник | books | book |
 | `audiobook` | Аудиокнига | books | audiobook |
@@ -174,20 +176,21 @@
 | `album` | Альбом | music | album |
 | `song` | Песня | music | song |
 | `person` | Персона | people | person |
-| `franchise` | Франшиза | groups | franchise |
+| `franchise` | Коллекция | groups | franchise |
 
-Засеиваются идемпотентно (`seed_defaults`) при старте `web`/`worker` и в тестах.
+Засеиваются идемпотентно (`seed_defaults`) при старте `web`/`worker` и в тестах. Внутренний код `franchise` и slug `franchise` сохранены для совместимости API; отображаемое название — «Коллекция». Разделы: `video` — «Фильмы и клипы», `groups` — «Коллекции».
 
 ## Типы связей
 
 | Код | Прямая подпись | Обратная подпись | Откуда → куда |
 |---|---|---|---|
-| `contains` | содержит | входит в | franchise → franchise/movie/series/book/audiobook/episode; series → episode; album → song |
+| `contains` | содержит | входит в | franchise → franchise/movie/series/clip/book/audiobook/episode; series → episode; album → song |
 | `variant_of` | является вариантом | имеет вариант | audiobook → book |
 | `adaptation_of` | является экранизацией | имеет экранизацию | movie/series/episode → book/audiobook |
 | `follows` | следует за | предшествует | произведения → произведения |
 | `spin_off_of` | является спин-оффом | имеет спин-офф | произведения → произведения |
-| `performed_by` | исполняется | исполняет | album/song → artist |
+| `performed_by` | исполняется | исполняет | album/song/clip → artist |
+| `member_of` | состав | входит в состав | artist → person |
 | `authored_by` | написан | автор | book/audiobook → person/artist |
 | `directed_by` | снят режиссёром | режиссёр | movie/series/episode → person/artist |
 | `written_by` | написан сценаристом | сценарист | movie/series/episode → person/artist |
@@ -201,7 +204,10 @@
 
 - `contains` (сериал → эпизод): `{"season_number": int, "episode_number": int}`, `position` необязателен.
 - `contains` (альбом → песня): `{"disc_number": int, "track_number": int, "duration_seconds": int}`, `position` — запасной порядок.
-- `contains` (франшиза → произведение): `position` задаёт порядок в секции «Состав».
+- `contains` (коллекция → произведение): `position` задаёт порядок в секции «Состав».
+- `contains` (коллекция → клип): `position` — порядок в составе коллекции.
+- `member_of` (исполнитель → персона, состав группы): `{"roles": ["lead vocals", "guitar"], "begin": "1993-01-01", "end": null, "ended": false}` — роли из MusicBrainz (`attributes`), годы начала/окончания участия и флаг завершения (необязательны).
+- `clip` (`meta`): `genres` (список), `release_date` (`YYYY-MM-DD`), `duration_seconds` (int), `preview_url` (ссылка на видео iTunes).
 - `starring`: `{"character": "имя персонажа"}`.
 - `follows` / `spin_off_of` / `adaptation_of`: могут содержать `note`.
 

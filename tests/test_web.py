@@ -44,6 +44,13 @@ async def _detail(client: AsyncClient, entity_id: int) -> dict[str, Any]:
     return response.json()
 
 
+async def _relations(client: AsyncClient, entity_id: int) -> str:
+    """Ленивый HTMX-фрагмент блока связей карточки сущности."""
+    response = await client.get(f"/entity/{entity_id}/relations")
+    assert response.status_code == 200, response.text
+    return response.text
+
+
 async def _lists(client: AsyncClient) -> list[dict[str, Any]]:
     response = await client.get("/api/v1/lists")
     assert response.status_code == 200, response.text
@@ -101,13 +108,17 @@ async def test_web_pages_and_not_found(client: AsyncClient) -> None:
     pages = [
         ("/", "Медиатека"),
         ("/search", "Фильтры"),
-        ("/search?section=video", "Кино и аниме"),
+        ("/search?section=video", "Фильмы и клипы"),
         ("/entity/new", "Новая сущность"),
         ("/lists", "Системные списки"),
         ("/stats", "Статистика"),
         ("/categories", "Категории"),
         ("/jobs", "Задания"),
         ("/import", "Импорт и обогащение"),
+        ("/settings", "Настройки"),
+        ("/settings/relations", "Связи"),
+        ("/settings/providers", "Провайдеры"),
+        ("/settings/interface", "Интерфейс"),
     ]
     for path, needle in pages:
         response = await client.get(path)
@@ -292,7 +303,11 @@ async def test_web_entity_card_actions(client: AsyncClient) -> None:
     assert "Без оценки" in html
     assert "Сущность пока не входит ни в один список." in html
     assert "Рецензий пока нет." in html
-    assert "Добавить связь" in html
+    # Блок связей скрыт под спойлером и подгружается HTMX только при открытии.
+    assert f'hx-get="/entity/{film_id}/relations"' in html
+    assert 'hx-trigger="toggle once"' in html
+    assert "Добавить связь" not in html
+    assert "Добавить связь" in await _relations(client, film_id)
     # Блок загрузки обложки — сразу под постером, выше рейтинга.
     assert html.index('class="entity-poster"') < html.index("Загрузить обложку") < html.index("rating-box")
     assert f"Довод (2020) — #{other_id}" in html  # подсказки datalist
@@ -472,19 +487,41 @@ async def test_web_entity_card_actions(client: AsyncClient) -> None:
     relation_location = _location(relation_response)
     assert _query(relation_location).get("notice") == "Связь добавлена"
     with_relation = await client.get(relation_location)
-    assert "В ролях" in with_relation.text
-    assert "роль: Дом Кобб" in with_relation.text
-    assert f'href="/entity/{person_id}"' in with_relation.text
-
-    # Обратная сторона связи видна на карточке персоны.
-    person_card = await client.get(f"/entity/{person_id}")
-    assert "Снимался в" in person_card.text
-    assert "Начало" in person_card.text
-
+    assert f'hx-get="/entity/{film_id}/relations"' in with_relation.text
+    film_relations_html = await _relations(client, film_id)
+    assert "В ролях" in film_relations_html
+    assert "роль: Дом Кобб" in film_relations_html
+    assert f'href="/entity/{person_id}"' in film_relations_html
     film_detail = await _detail(client, film_id)
     assert len(film_detail["relations"]) == 1
     relation_id = film_detail["relations"][0]["id"]
     assert film_detail["relations"][0]["attributes"] == {"character": "Дом Кобб"}
+    # Редактирование связи прямо в карточке: позиция и атрибуты.
+    relation_edit = await _post(
+        client,
+        f"/relations/{relation_id}/edit",
+        {
+            "next": f"/entity/{film_id}",
+            "position": "5",
+            "attributes": '{"character": "Кобб"}',
+        },
+    )
+    assert _query(_location(relation_edit)).get("notice") == "Связь обновлена"
+    edited_relations_html = await _relations(client, film_id)
+    assert "роль: Кобб" in edited_relations_html
+    assert 'value="5"' in edited_relations_html
+
+    # Обратная сторона связи видна на карточке персоны.
+    person_card = await client.get(f"/entity/{person_id}")
+    assert person_card.status_code == 200
+    person_relations_html = await _relations(client, person_id)
+    assert "Снимался в" in person_relations_html
+    assert "Начало" in person_relations_html
+
+    film_detail = await _detail(client, film_id)
+    assert len(film_detail["relations"]) == 1
+    assert film_detail["relations"][0]["attributes"] == {"character": "Кобб"}
+    assert film_detail["relations"][0]["position"] == 5
 
     # Ошибки добавления связи.
     bad_relation_type = await _post(
@@ -544,12 +581,14 @@ async def test_web_entity_card_actions(client: AsyncClient) -> None:
     )
     assert _query(_location(delete_relation)).get("notice") == "Связь удалена"
     assert f'href="/entity/{other_id}"' not in (await client.get(f"/entity/{film_id}")).text
+    assert f'href="/entity/{other_id}"' not in await _relations(client, film_id)
 
     delete_starring = await _post(client, f"/relations/{relation_id}/delete", {"next": f"/entity/{film_id}"})
     assert _query(_location(delete_starring)).get("notice") == "Связь удалена"
     film_after_relation_delete = await client.get(f"/entity/{film_id}")
     assert f'href="/entity/{person_id}"' not in film_after_relation_delete.text
-    assert ">В ролях <span" not in film_after_relation_delete.text
+    assert 'href="/entity/' + str(person_id) + '"' not in await _relations(client, film_id)
+    assert ">В ролях <span" not in await _relations(client, film_id)
 
     # ---- Постер ----
     upload = await _post(
@@ -590,7 +629,7 @@ async def test_web_entity_card_actions(client: AsyncClient) -> None:
     # Персона осталась, но без связи.
     person_after = await client.get(f"/entity/{person_id}")
     assert person_after.status_code == 200
-    assert "снимался в" not in person_after.text
+    assert "снимался в" not in (await _relations(client, person_id)).lower()
 
 
 async def test_web_music_cards(client: AsyncClient) -> None:
@@ -674,13 +713,16 @@ async def test_web_music_cards(client: AsyncClient) -> None:
     assert "2-1" in album_with_track.text
     assert album_with_track.text.index("The Game of Love") < album_with_track.text.index("Motherboard")
 
-    # Карточка песни: входит в оба альбома.
+    # Карточка песни: входит в оба альбома (связи подгружаются лениво).
     song_card = await client.get(f"/entity/{song1['id']}")
     assert song_card.status_code == 200
     song_html = song_card.text
-    assert "Входит в" in song_html
-    assert f'href="/entity/{album1["id"]}"' in song_html
-    assert f'href="/entity/{album2["id"]}"' in song_html
+    assert f'hx-get="/entity/{song1["id"]}/relations"' in song_html
+    assert "Входит в" not in song_html
+    song_relations = await _relations(client, song1["id"])
+    assert "Входит в" in song_relations
+    assert f'href="/entity/{album1["id"]}"' in song_relations
+    assert f'href="/entity/{album2["id"]}"' in song_relations
     assert "265" in song_html
 
     # Карточка исполнителя: альбомы спойлерами с треками.
@@ -756,12 +798,13 @@ async def test_web_series_franchise_audiobook_cards(client: AsyncClient) -> None
     assert f'action="/entity/{series["id"]}/episodes"' in series_html
 
     # Эпизоды не попадают в обычные группы связей сериала.
-    assert "Входит в" not in series_html
+    assert "Входит в" not in await _relations(client, series["id"])
 
     episode_card = await client.get(f"/entity/{ep1['id']}")
     assert episode_card.status_code == 200
-    assert "Входит в" in episode_card.text
-    assert "Ручной сериал" in episode_card.text
+    episode_relations = await _relations(client, ep1["id"])
+    assert "Входит в" in episode_relations
+    assert "Ручной сериал" in episode_relations
 
     # ---- Франшиза и экранизация ----
     franchise = await _create(client, category="franchise", title="Трилогия", meta={"genres": ["Фантастика"]})
@@ -795,8 +838,12 @@ async def test_web_series_franchise_audiobook_cards(client: AsyncClient) -> None
     assert franchise_html.index('href="/entity/' + str(film["id"])) < franchise_html.index(
         'href="/entity/' + str(book["id"])
     )
+    # В «Составе» есть форма добавления существующей сущности.
+    assert "Добавить в коллекцию" in franchise_html
+    assert f'action="/entity/{franchise["id"]}/relations"' in franchise_html
     # Состав не дублируется в общих группах связей.
     assert ">Содержит <span" not in franchise_html
+    assert ">Содержит <span" not in await _relations(client, franchise["id"])
 
     # Экранизация: фильм → книга.
     adaptation = await _post(
@@ -810,14 +857,18 @@ async def test_web_series_franchise_audiobook_cards(client: AsyncClient) -> None
     )
     assert _query(_location(adaptation)).get("notice") == "Связь добавлена"
     film_card = await client.get(f"/entity/{film['id']}")
-    assert "Является экранизацией" in film_card.text
-    assert "Матрица: Книга" in film_card.text
+    assert film_card.status_code == 200
+    film_relations = await _relations(client, film["id"])
+    assert "Является экранизацией" in film_relations
+    assert "Матрица: Книга" in film_relations
     book_card = await client.get(f"/entity/{book['id']}")
-    assert "Имеет экранизацию" in book_card.text
-    assert "Матрица" in book_card.text
-    # Книга входит во франшизу (обратная сторона contains) и имеет экранизацию.
-    assert "Входит в" in book_card.text
-    assert "Трилогия" in book_card.text
+    assert book_card.status_code == 200
+    book_relations = await _relations(client, book["id"])
+    assert "Имеет экранизацию" in book_relations
+    assert "Матрица" in book_relations
+    # Книга входит в коллекцию (обратная сторона contains) и имеет экранизацию.
+    assert "Входит в" in book_relations
+    assert "Трилогия" in book_relations
 
     # Удаление элемента франшизы через кнопку в секции «Состав».
     franchise_detail = await _detail(client, franchise["id"])
@@ -875,9 +926,10 @@ async def test_web_series_franchise_audiobook_cards(client: AsyncClient) -> None
     assert "Матрица: Книга" in audio_html
     assert "Оригинальное описание книги." in audio_html
     assert "из книги-первоисточника" in audio_html
-    assert "Читает" in audio_html
-    assert "Игорь Князев" in audio_html
-    assert "Имеет вариант" in (await client.get(f"/entity/{book['id']}")).text
+    audio_relations = await _relations(client, audiobook["id"])
+    assert "Читает" in audio_relations
+    assert "Игорь Князев" in audio_relations
+    assert "Имеет вариант" in await _relations(client, book["id"])
 
     # Своё описание аудиокниги имеет приоритет над описанием книги.
     patch = await client.patch(
@@ -969,11 +1021,12 @@ async def test_web_import_and_jobs(client: AsyncClient, monkeypatch: pytest.Monk
     assert "Начало" in film_html
     assert "Кобб — талантливый вор, крадущий идеи." in film_html
     assert "Боевик, Фантастика" in film_html
-    assert "Снят режиссёром" in film_html
-    assert "Кристофер Нолан" in film_html
-    assert ">В ролях <span" in film_html
-    assert "роль: Дом Кобб" in film_html
-    assert "Написан сценаристом" in film_html
+    film_relations = await _relations(client, film_entity_id)
+    assert "Снят режиссёром" in film_relations
+    assert "Кристофер Нолан" in film_relations
+    assert ">В ролях <span" in film_relations
+    assert "роль: Дом Кобб" in film_relations
+    assert "Написан сценаристом" in film_relations
     assert re.search(r'<img src="/media/[^"]+" class="poster-img poster-lg"', film_html)
     assert "8.4" in film_html  # внешний рейтинг TMDB
 
@@ -1109,7 +1162,7 @@ async def test_web_import_and_jobs(client: AsyncClient, monkeypatch: pytest.Monk
     enriched_card = await client.get(f"/entity/{manual['id']}")
     assert "Кобб — талантливый вор, крадущий идеи." in enriched_card.text
     assert "Боевик, Фантастика" in enriched_card.text
-    assert "В ролях" in enriched_card.text
+    assert "В ролях" in await _relations(client, manual["id"])
     assert re.search(r'<img src="/media/[^"]+" class="poster-img poster-lg"', enriched_card.text)
     jobs_page_after = await client.get("/jobs")
     assert "succeeded" in jobs_page_after.text
@@ -1381,7 +1434,7 @@ async def test_web_lists_categories_and_stats(client: AsyncClient) -> None:
     game_id = _entity_id_from_location(game_location)
     game_card = await client.get(game_location)
     assert "Компьютерные игры" in game_card.text
-    assert "Франшиза" in game_card.text
+    assert "Коллекция" in game_card.text
     assert "RPG, Фэнтези" in game_card.text
     search_custom = await client.get("/search?category=kompyuternye-igry")
     assert _card_titles(search_custom.text) == ["Игра 1"]
@@ -1435,7 +1488,7 @@ async def test_web_lists_categories_and_stats(client: AsyncClient) -> None:
     stats_html = stats.text
     assert "Статистика" in stats_html
     assert "По разделам" in stats_html
-    assert "Кино и аниме" in stats_html
+    assert "Фильмы и клипы" in stats_html
     assert "По категориям" in stats_html
     assert 'href="/search?category=film"' in stats_html
     assert "Популярные жанры" in stats_html
@@ -1640,9 +1693,11 @@ async def test_web_merge_route(client: AsyncClient) -> None:
 
 async def test_web_header_and_relation_order(client: AsyncClient) -> None:
     html = (await client.get("/search?section=video")).text
-    assert 'href="/search?section=video">Кино/Аниме</a>' in html
-    assert ">Кино и аниме</a>" not in html
+    assert 'href="/search?section=video">Фильмы/Клипы</a>' in html
+    assert ">Фильмы и клипы</a>" not in html
+    assert 'href="/search?section=groups">Коллекции</a>' in html
     assert "navbar-brand" not in html
+    assert 'href="/settings"' in html and "⚙" in html
     assert "DWMB v0.2 — локальная медиатека" in html  # название осталось в футере
 
     director = await _create(client, category="person", title="Режиссёр")
@@ -1653,7 +1708,7 @@ async def test_web_header_and_relation_order(client: AsyncClient) -> None:
     await _relate(client, film["id"], "starring", actor["id"])
     await _relate(client, film["id"], "directed_by", director["id"])
     await _relate(client, film["id"], "related_to", other["id"])
-    card = (await client.get(f"/entity/{film['id']}")).text
+    card = await _relations(client, film["id"])
     assert card.index(">Связано с <") < card.index(">Снят режиссёром <") < card.index(">В ролях <")
 
 
@@ -1668,7 +1723,7 @@ async def test_web_import_htmx_bulk_and_franchise(
     film_category = cats["film"]["id"]
     hx = {"HX-Request": "true"}
 
-    # Поиск коллекций TMDB для категории «Франшиза»: чекбоксы и bulk-форма.
+    # Поиск коллекций TMDB для категории «Коллекция»: чекбоксы и bulk-форма.
     found = await _post(
         client,
         "/import/search",
@@ -1682,7 +1737,7 @@ async def test_web_import_htmx_bulk_and_franchise(
     assert found.status_code == 200
     assert "Моана. Коллекция" in found.text
     assert "collection:10" in found.text
-    assert "Франшиза" in found.text
+    assert "Коллекция" in found.text
     assert f'value="tmdb|collection:10|franchise|{franchise_category}"' in found.text
     assert 'hx-post="/import/apply-bulk"' in found.text
     assert 'hx-target="#provider-bulk-status"' in found.text
@@ -1834,3 +1889,235 @@ async def test_web_artist_album_search_and_bulk_load(
     status_html = (await client.get(f"/jobs/{job_id}/status")).text
     assert "succeeded" in status_html
     assert f"/entity/{album_item['id']}" in status_html
+
+
+async def test_web_settings_hub_relations_and_providers(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "")
+    monkeypatch.setattr(settings, "google_books_api_key", "")
+
+    film = await _create(client, category="film", title="Начало", year=2010)
+    person = await _create(client, category="person", title="Кристофер Нолан")
+    other = await _create(client, category="film", title="Довод", year=2020)
+    await _relate(
+        client,
+        film["id"],
+        "directed_by",
+        person["id"],
+        position=2,
+        attributes={"role": "Режиссёр"},
+    )
+
+    hub = await client.get("/settings")
+    assert hub.status_code == 200
+    assert "Настройки" in hub.text
+    assert 'href="/settings/relations"' in hub.text
+    assert 'href="/settings/providers"' in hub.text
+    assert 'href="/settings/interface"' in hub.text
+    assert "1 связей" in hub.text
+
+    rel_page = await client.get("/settings/relations")
+    assert rel_page.status_code == 200
+    assert "Начало" in rel_page.text
+    assert "Кристофер Нолан" in rel_page.text
+    assert "directed_by" in rel_page.text
+    assert "позиция 2" in rel_page.text
+    assert "Создать связь" in rel_page.text
+
+    filtered = await client.get("/settings/relations", params={"relation_type": "directed_by", "q": "Начало"})
+    assert "Кристофер Нолан" in filtered.text
+    empty_filter = await client.get("/settings/relations", params={"q": "Несуществующее"})
+    assert "Связей по заданному фильтру нет" in empty_filter.text
+
+    # Создание связи из настроек.
+    created = await _post(
+        client,
+        "/settings/relations",
+        {
+            "from_entity_ref": f"Начало — #{film['id']}",
+            "relation_type": "related_to",
+            "to_entity_ref": f"#{other['id']}",
+            "position": "3",
+            "attributes": '{"note": "связь"}',
+        },
+    )
+    assert _query(_location(created)).get("notice") == "Связь создана"
+    film_detail = await _detail(client, film["id"])
+    related_edge = next(rel for rel in film_detail["relations"] if rel["relation_type"] == "related_to")
+    assert related_edge["position"] == 3
+    assert related_edge["attributes"] == {"note": "связь"}
+
+    duplicate = await _post(
+        client,
+        "/settings/relations",
+        {
+            "from_entity_ref": f"#{film['id']}",
+            "relation_type": "related_to",
+            "to_entity_ref": f"#{other['id']}",
+        },
+    )
+    assert "уже существует" in _query(_location(duplicate)).get("error", "")
+    bad_type = await _post(
+        client,
+        "/settings/relations",
+        {"from_entity_ref": f"#{film['id']}", "relation_type": "nope", "to_entity_ref": f"#{other['id']}"},
+    )
+    assert "Выберите тип связи" in _query(_location(bad_type)).get("error", "")
+    bad_ref = await _post(
+        client,
+        "/settings/relations",
+        {"from_entity_ref": "нет такого", "relation_type": "related_to", "to_entity_ref": f"#{other['id']}"},
+    )
+    assert "Выберите сущность" in _query(_location(bad_ref)).get("error", "")
+    bad_json = await _post(
+        client,
+        "/settings/relations",
+        {
+            "from_entity_ref": f"#{film['id']}",
+            "relation_type": "related_to",
+            "to_entity_ref": f"#{person['id']}",
+            "attributes": "{oops",
+        },
+    )
+    assert "некорректный JSON" in _query(_location(bad_json)).get("error", "")
+    bad_position = await _post(
+        client,
+        "/settings/relations",
+        {
+            "from_entity_ref": f"#{film['id']}",
+            "relation_type": "related_to",
+            "to_entity_ref": f"#{person['id']}",
+            "position": "abc",
+        },
+    )
+    assert "Позиция должна быть целым числом" in _query(_location(bad_position)).get("error", "")
+
+    # Редактирование и удаление связи из настроек.
+    edited = await _post(
+        client,
+        f"/relations/{related_edge['id']}/edit",
+        {
+            "next": "/settings/relations",
+            "position": "4",
+            "attributes": '{"note": "обновлено"}',
+        },
+    )
+    edited_location = _location(edited)
+    assert _query(edited_location).get("notice") == "Связь обновлена"
+    edited_detail = await _detail(client, film["id"])
+    edited_edge = next(rel for rel in edited_detail["relations"] if rel["id"] == related_edge["id"])
+    assert edited_edge["position"] == 4
+    assert edited_edge["attributes"] == {"note": "обновлено"}
+    bad_edit = await _post(
+        client,
+        f"/relations/{related_edge['id']}/edit",
+        {"next": "/settings/relations", "attributes": "{oops"},
+    )
+    assert "некорректный JSON" in _query(_location(bad_edit)).get("error", "")
+    empty_edit = await _post(
+        client,
+        f"/relations/{related_edge['id']}/edit",
+        {"next": "/settings/relations"},
+    )
+    assert "Нет изменений" in _query(_location(empty_edit)).get("error", "")
+    missing_edit = await _post(
+        client,
+        "/relations/999999/edit",
+        {"next": "/settings/relations", "position": "1"},
+    )
+    assert "не найдена" in _query(_location(missing_edit)).get("error", "")
+    deleted = await _post(
+        client,
+        f"/relations/{related_edge['id']}/delete",
+        {"next": "/settings/relations"},
+    )
+    assert _query(_location(deleted)).get("notice") == "Связь удалена"
+    after_delete = await _detail(client, film["id"])
+    assert all(rel["id"] != related_edge["id"] for rel in after_delete["relations"])
+
+    # Страница провайдеров: статус ключей без утечки значений.
+    providers_page = await client.get("/settings/providers")
+    assert providers_page.status_code == 200
+    for label in ("TMDB", "Open Library", "Google Books", "MusicBrainz", "iTunes / Apple Music", "OMDb"):
+        assert label in providers_page.text
+    assert "GOOGLE_BOOKS_API_KEY" in providers_page.text
+    assert "TMDB_API_KEY" in providers_page.text
+    assert ">без ключа</span>" in providers_page.text
+    assert "Работает без ключа" in providers_page.text
+    assert "не настроен" in providers_page.text
+    assert "PROVIDER_REQUEST_TIMEOUT" in providers_page.text
+
+    monkeypatch.setattr(settings, "google_books_api_key", "super-secret-google-key")
+    providers_with_key = await client.get("/settings/providers")
+    assert "super-secret-google-key" not in providers_with_key.text
+    assert ">без ключа</span>" not in providers_with_key.text
+    assert "Работает без ключа" not in providers_with_key.text
+    assert "задана" in providers_with_key.text
+
+    interface_page = await client.get("/settings/interface")
+    assert interface_page.status_code == 200
+    assert "Раздел в разработке" in interface_page.text
+    assert settings.tz in interface_page.text
+
+
+async def test_web_artist_members_clip_card_and_lazy_relations(client: AsyncClient) -> None:
+    artist = await _create(client, category="artist", title="Lumen")
+    member = await _create(client, category="person", title="Рустем Булатов")
+    await _relate(
+        client,
+        artist["id"],
+        "member_of",
+        member["id"],
+        position=1,
+        attributes={"roles": ["вокал", "гитара"], "begin": "2007"},
+    )
+
+    artist_card = await client.get(f"/entity/{artist['id']}")
+    assert artist_card.status_code == 200
+    artist_html = artist_card.text
+    assert "Состав" in artist_html
+    assert "Рустем Булатов" in artist_html
+    assert "вокал" in artist_html and "гитара" in artist_html
+    assert "2007" in artist_html
+    assert "Изменить в настройках" in artist_html
+    # Участники не дублируются в ленивом блоке общих связей.
+    artist_relations = await _relations(client, artist["id"])
+    assert "Рустем Булатов" not in artist_relations
+
+    member_relations = await _relations(client, member["id"])
+    assert "Входит в состав" in member_relations
+    assert "Lumen" in member_relations
+
+    clip = await _create(
+        client,
+        category="clip",
+        title="Не сейчас!",
+        year=2020,
+        meta={
+            "release_date": "2020-06-08",
+            "duration_seconds": 218,
+            "genres": ["рок"],
+            "preview_url": "https://example.invalid/preview.mp4",
+        },
+    )
+    clip_card = await client.get(f"/entity/{clip['id']}")
+    assert clip_card.status_code == 200
+    clip_html = clip_card.text
+    assert 'class="badge category-badge"' in clip_html
+    assert "Клип" in clip_html
+    assert "2020-06-08" in clip_html
+    assert "218" in clip_html
+    assert "рок" in clip_html
+    assert "https://example.invalid/preview.mp4" in clip_html
+
+    await _relate(client, clip["id"], "performed_by", artist["id"])
+    clip_relations = await _relations(client, clip["id"])
+    assert "Исполняет" in clip_relations
+    assert "Lumen" in clip_relations
+
+    # Ленивый HTMX-фрагмент для несуществующей сущности отдаёт 404.
+    missing = await client.get("/entity/99999/relations")
+    assert missing.status_code == 404
+    assert "Сущность не найдена" in missing.text

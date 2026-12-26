@@ -94,7 +94,25 @@ async def test_relation_edit_delete_and_category_custom(client: AsyncClient) -> 
         )
     ).json()
     relation_id = detail["relations"][0]["id"]
-    # PATCH связи есть только в сервисе; проверим удаление.
+    patched = await client.patch(
+        f"/api/v1/relations/{relation_id}",
+        json={"position": 9, "attributes": {"note": "важно", "character": "Герой"}},
+    )
+    assert patched.status_code == 200, patched.text
+    patched_relation = next(rel for rel in patched.json()["relations"] if rel["id"] == relation_id)
+    assert patched_relation["position"] == 9
+    assert patched_relation["attributes"] == {"note": "важно", "character": "Герой"}
+    # Частичное обновление: можно изменить только атрибуты.
+    only_attributes = await client.patch(
+        f"/api/v1/relations/{relation_id}", json={"attributes": {"note": "обновлено"}}
+    )
+    assert only_attributes.status_code == 200, only_attributes.text
+    only_relation = next(rel for rel in only_attributes.json()["relations"] if rel["id"] == relation_id)
+    assert only_relation["position"] == 9
+    assert only_relation["attributes"] == {"note": "обновлено"}
+    missing_relation = await client.patch("/api/v1/relations/999999", json={"position": 1})
+    assert missing_relation.status_code == 404
+
     deleted = await client.delete(f"/api/v1/relations/{relation_id}")
     assert deleted.status_code == 204
     assert (await client.get(f"/api/v1/entities/{film['id']}")).json()["relations"] == []
@@ -124,6 +142,65 @@ async def test_relation_edit_delete_and_category_custom(client: AsyncClient) -> 
     assert (
         await client.patch(f"/api/v1/categories/{system_cat['id']}", json={"template": "series"})
     ).status_code == 422
+
+
+async def test_clip_member_of_and_collection_renaming(client: AsyncClient) -> None:
+    categories = {item["slug"]: item for item in (await client.get("/api/v1/categories")).json()}
+    assert categories["clip"]["name"] == "Клип"
+    assert categories["clip"]["template"] == "clip"
+    assert categories["clip"]["section"] == "video"
+    assert categories["clip"]["is_system"] is True
+    assert categories["franchise"]["name"] == "Коллекция"
+
+    artist = await _create(client, category="artist", title="Lumen")
+    member = await _create(client, category="person", title="Рустем Булатов")
+    clip = await _create(
+        client,
+        category="clip",
+        title="Не сейчас!",
+        year=2020,
+        meta={"release_date": "2020-06-08", "duration_seconds": 218, "genres": ["рок"]},
+    )
+    collection = await _create(client, category="franchise", title="Клипы Lumen")
+
+    member_rel = await client.post(
+        f"/api/v1/entities/{artist['id']}/relations",
+        json={
+            "relation_type": "member_of",
+            "to_entity_id": member["id"],
+            "position": 1,
+            "attributes": {"roles": ["вокал", "гитара"], "begin": "2007"},
+        },
+    )
+    assert member_rel.status_code == 200, member_rel.text
+    artist_relation = next(
+        rel for rel in member_rel.json()["relations"] if rel["relation_type"] == "member_of"
+    )
+    assert artist_relation["label"] == "состав"
+    assert artist_relation["attributes"]["roles"] == ["вокал", "гитара"]
+    member_detail = (await client.get(f"/api/v1/entities/{member['id']}")).json()
+    assert member_detail["relations"][0]["label"] == "входит в состав"
+
+    # Недопустимые направления member_of.
+    bad_member = await client.post(
+        f"/api/v1/entities/{member['id']}/relations",
+        json={"relation_type": "member_of", "to_entity_id": artist["id"]},
+    )
+    assert bad_member.status_code == 422
+
+    # Клип исполняется артистом и может входить в коллекцию.
+    performed = await client.post(
+        f"/api/v1/entities/{clip['id']}/relations",
+        json={"relation_type": "performed_by", "to_entity_id": artist["id"]},
+    )
+    assert performed.status_code == 200, performed.text
+    included = await client.post(
+        f"/api/v1/entities/{collection['id']}/relations",
+        json={"relation_type": "contains", "to_entity_id": clip["id"], "position": 1},
+    )
+    assert included.status_code == 200, included.text
+    assert clip["template"] == "clip"
+    assert clip["section"] == "video"
 
 
 async def test_lists_ratings_reviews(client: AsyncClient) -> None:

@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -108,6 +111,47 @@ class ProviderPayload:
         return result
 
 
+MAX_RETRY_AFTER = 30.0
+MAX_BACKOFF = 20.0
+DEFAULT_RETRIES = 5
+
+
+def parse_retry_after(value: str | None, *, now: datetime | None = None) -> float | None:
+    """Разбирает Retry-After: число секунд или HTTP-дату. Возвращает паузу 0..MAX_RETRY_AFTER."""
+    if not value:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            target = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if target is None:
+            return None
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=UTC)
+        current = now or datetime.now(UTC)
+        seconds = (target - current).total_seconds()
+    if seconds < 0:
+        return 0.0
+    return min(seconds, MAX_RETRY_AFTER)
+
+
+def backoff_delay(attempt: int, *, base: float = 0.8) -> float:
+    """Экспоненциальная пауза с небольшим джиттером для попытки attempt (с 1)."""
+    raw = min(base * (2 ** (attempt - 1)), MAX_BACKOFF)
+    jitter = random.uniform(0.0, max(0.05, raw * 0.25))
+    return min(raw + jitter, MAX_BACKOFF + 1.0)
+
+
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
 class Provider:
     name: str = ""
     requires_key: bool = False
@@ -128,42 +172,52 @@ class Provider:
         *,
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
-        retries: int = 3,
+        retries: int = DEFAULT_RETRIES,
     ) -> Any:
-        last_error: Exception | None = None
+        last_error: str | None = None
         for attempt in range(1, retries + 1):
             if self._limiter is not None:
                 await self._limiter.wait()
             try:
                 response = await self.client.get(url, params=params, headers=headers)
-            except httpx.HTTPError as exc:
-                last_error = exc
+            except httpx.TimeoutException as exc:
+                last_error = (
+                    f"{self.name}: превышено время ожидания ответа (таймаут, попытка {attempt} из {retries})"
+                )
                 if attempt < retries:
-                    await asyncio.sleep(0.6 * attempt)
+                    await _sleep(backoff_delay(attempt))
                     continue
-                raise ProviderError(f"{self.name}: сетевая ошибка ({exc})") from exc
+                raise ProviderError(last_error) from exc
+            except httpx.HTTPError as exc:
+                detail = str(exc).strip() or type(exc).__name__
+                last_error = f"{self.name}: сетевая ошибка ({detail}, попытка {attempt} из {retries})"
+                if attempt < retries:
+                    await _sleep(backoff_delay(attempt))
+                    continue
+                raise ProviderError(last_error) from exc
             if response.status_code == 404:
                 raise ProviderError(f"{self.name}: запись не найдена (404)")
             if response.status_code == 429 or response.status_code >= 500:
-                last_error = ProviderError(
-                    f"{self.name}: HTTP {response.status_code} (попытка {attempt} из {retries})"
+                if response.status_code == 429:
+                    reason = "превышен лимит запросов к провайдеру"
+                else:
+                    reason = "сервер провайдера временно недоступен"
+                last_error = (
+                    f"{self.name}: HTTP {response.status_code} — {reason} (попытка {attempt} из {retries})"
                 )
                 if attempt < retries:
-                    retry_after = response.headers.get("retry-after")
-                    try:
-                        delay = min(float(retry_after), 10.0) if retry_after else 1.2 * attempt
-                    except ValueError:
-                        delay = 1.2 * attempt
-                    await asyncio.sleep(delay)
+                    retry_after = parse_retry_after(response.headers.get("retry-after"))
+                    delay = retry_after if retry_after is not None else backoff_delay(attempt)
+                    await _sleep(delay)
                     continue
-                raise last_error
+                raise ProviderError(last_error)
             if response.status_code >= 400:
                 raise ProviderError(f"{self.name}: HTTP {response.status_code}: {response.text[:300]}")
             try:
                 return response.json()
             except ValueError as exc:
                 raise ProviderError(f"{self.name}: некорректный JSON в ответе") from exc
-        raise ProviderError(f"{self.name}: не удалось выполнить запрос ({last_error})")
+        raise ProviderError(last_error or f"{self.name}: не удалось выполнить запрос")
 
     async def search(
         self, query: str, *, template: str | None = None, limit: int = 10

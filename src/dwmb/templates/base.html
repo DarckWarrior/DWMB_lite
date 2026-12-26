@@ -19,11 +19,11 @@
     </button>
     <div class="collapse navbar-collapse" id="main-nav">
       <ul class="navbar-nav me-auto mb-2 mb-xl-0 main-nav">
-        <li class="nav-item"><a class="nav-link" href="/search?section=video">Кино/Аниме</a></li>
+        <li class="nav-item"><a class="nav-link" href="/search?section=video">Фильмы/Клипы</a></li>
         <li class="nav-item"><a class="nav-link" href="/search?section=books">Книги</a></li>
         <li class="nav-item"><a class="nav-link" href="/search?section=music">Музыка</a></li>
         <li class="nav-item"><a class="nav-link" href="/search?section=people">Люди</a></li>
-        <li class="nav-item"><a class="nav-link" href="/search?section=groups">Франшизы</a></li>
+        <li class="nav-item"><a class="nav-link" href="/search?section=groups">Коллекции</a></li>
         <li class="nav-item"><a class="nav-link" href="/lists">Списки</a></li>
         <li class="nav-item"><a class="nav-link" href="/stats">Статистика</a></li>
         <li class="nav-item"><a class="nav-link" href="/import">Импорт</a></li>
@@ -35,7 +35,10 @@
                value="{{ request.query_params.get('q', '') }}" placeholder="Поиск по медиатеке…" aria-label="Поиск">
         <button class="btn btn-sm btn-accent" type="submit">Найти</button>
       </form>
-      <a href="/entity/new" class="btn btn-sm btn-outline-light">+ Добавить</a>
+      <a href="/settings" class="btn btn-sm btn-outline-light settings-gear" title="Настройки" aria-label="Настройки">
+        <span aria-hidden="true">⚙</span>
+      </a>
+      <a href="/entity/new" class="btn btn-sm btn-outline-light ms-1">+ Добавить</a>
     </div>
   </nav>
 </header>

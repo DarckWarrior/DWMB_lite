@@ -29,6 +29,7 @@ from dwmb.schemas import (
     RatingRead,
     RatingSet,
     RelationCreate,
+    RelationUpdate,
     ReviewCreate,
     ReviewRead,
     SearchResponse,
@@ -152,6 +153,14 @@ async def entities_add_relation(
 ) -> EntityDetail:
     await entity_service.add_relation(session, entity_id, data)
     return await _detail(session, entity_id)
+
+
+@router.patch("/relations/{relation_id}", response_model=EntityDetail, tags=["relations"])
+async def relations_update(
+    relation_id: int, data: RelationUpdate, session: AsyncSession = Depends(get_db)
+) -> EntityDetail:
+    relation = await entity_service.update_relation(session, relation_id, data)
+    return await _detail(session, relation.from_entity_id)
 
 
 @router.delete("/relations/{relation_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["relations"])

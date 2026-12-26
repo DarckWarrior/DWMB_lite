@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Провайдеры — настройки — DWMB{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div>
+    <h1 class="page-title mb-1">Провайдеры</h1>
+    <p class="muted mb-0">Подключение внешних источников данных и статус ключей.</p>
+  </div>
+  <a href="/settings" class="btn btn-sm btn-outline-light ms-auto">← Настройки</a>
+</div>
+
+<div class="alert alert-secondary small">
+  Ключи и токены задаются в файле <code>.env</code> в корне проекта (пример — <code>.env.example</code>).
+  После изменения <code>.env</code> пересоберите контейнеры:
+  <code>docker compose -p dwmb_v02 up -d --build</code>.
+  Таймаут запросов к провайдерам: <strong>{{ provider_timeout }} с</strong> (<code>PROVIDER_REQUEST_TIMEOUT</code>).
+</div>
+
+<div class="provider-cards mb-4">
+  {% for p in providers %}
+  <div class="provider-card card-panel">
+    <div class="d-flex justify-content-between align-items-start gap-2">
+      <div class="fw-semibold">{{ p.label }}</div>
+      {% if p.configured and p.optional_key and not p.key_set %}
+        <span class="chip chip-warn">без ключа</span>
+      {% elif p.configured %}
+        <span class="chip chip-ok">настроен</span>
+      {% else %}
+        <span class="chip chip-warn">не настроен</span>
+      {% endif %}
+    </div>
+    <div class="muted small mt-1">{{ p.description }}</div>
+    <div class="muted small mt-1 font-monospace">{{ p.code }}</div>
+    {% if p.env_var %}
+      <div class="small mt-2 d-flex flex-wrap align-items-center gap-1">
+        <span>Переменная: <code>{{ p.env_var }}</code></span>
+        {% if p.optional_key %}<span class="muted">(необязательно)</span>{% endif %}
+        {% if p.key_set %}
+          <span class="chip chip-ok">задана</span>
+        {% else %}
+          <span class="chip chip-warn">не задана</span>
+        {% endif %}
+      </div>
+    {% else %}
+      <div class="small mt-2 muted">Ключ не требуется</div>
+    {% endif %}
+    {% if not p.key_set and p.env_var %}
+      {% if p.configured and p.optional_key %}
+        <div class="small mt-1 text-warning-emphasis">
+          Работает без ключа, но возможны лимиты. Укажите <code>{{ p.env_var }}</code> в <code>.env</code>
+          и пересоберите контейнеры.
+        </div>
+      {% else %}
+        <div class="small mt-1 text-warning-emphasis">
+          Укажите <code>{{ p.env_var }}</code> в <code>.env</code> и пересоберите контейнеры.
+        </div>
+      {% endif %}
+    {% endif %}
+    {% if p.templates %}
+      <div class="mt-2">
+        {% for tpl in p.templates %}<span class="chip me-1">{{ TEMPLATE_LABELS.get(tpl, tpl) }}</span>{% endfor %}
+      </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+<div class="card-panel">
+  <h2 class="section-heading mt-0">Как подключить провайдера</h2>
+  <ol class="small mb-0">
+    <li>Откройте <code>.env</code> и заполните нужную переменную (например, <code>TMDB_API_KEY</code> или <code>GOOGLE_BOOKS_API_KEY</code>).</li>
+    <li>Выполните <code>docker compose -p dwmb_v02 up -d --build</code> — контейнеры <code>web</code> и <code>worker</code> получат обновлённое окружение.</li>
+    <li>Вернитесь на страницу «Провайдеры» и убедитесь, что статус изменился на «настроен».</li>
+    <li>Импорт и обогащение доступны в разделе <a href="/import">Импорт</a>.</li>
+  </ol>
+</div>
+{% endblock %}

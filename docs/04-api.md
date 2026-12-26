@@ -89,9 +89,10 @@ curl -sS -X POST http://127.0.0.1:8000/api/v1/entities \
 | Метод | Путь | Тело / описание |
 |---|---|---|
 | POST | `/entities/{id}/relations` | `{"relation_type": "starring", "to_entity_id": 7, "position": null, "attributes": {"character": "Дом Кобб"}}` → `EntityDetail` |
+| PATCH | `/relations/{relation_id}` | `RelationUpdate`: `{"position": 5, "attributes": {"character": "Кобб"}}` (переданные поля заменяют значения; `position: null` и `attributes: {}` очищают) → `EntityDetail` исходной сущности `from_entity_id`; 404, если связи нет |
 | DELETE | `/relations/{relation_id}` | удалить ребро (204) |
 
-Проверяется допустимость пары шаблонов (`domain.validate_relation_templates`), запрещены самосвязи, дубли ребра `(from, to, type)` дают 409. После изменения обновляются поисковые документы обеих сущностей.
+Проверяется допустимость пары шаблонов (`domain.validate_relation_templates`), запрещены самосвязи, дубли ребра `(from, to, type)` дают 409. После изменения обновляются поисковые документы обеих сущностей. Для `member_of` (исполнитель → персона) допустимы атрибуты `roles` (список), `begin`, `end`, `ended`.
 
 ## Оценки
 
@@ -178,9 +179,9 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 | POST | `/providers/load-episodes/async` | то же тело → `202 JobRead` с заданием `load_episodes` (рекомендуется для агента) |
 | POST | `/admin/reindex` | `202 JobRead` — пересобрать все поисковые документы |
 
-`ProviderSearchRequest`: `query` (обязательно), `template` или `category_id`/`category` (уточняют провайдера и подсказку шаблона), `provider` (если не задан — опрашиваются все подходящие провайдеры шаблона), `limit` (1..50, по умолчанию 10). Кандидат: `provider`, `external_id`, `title`, `subtitle`, `year`, `image_url`, `template`, `score`. Для шаблона `franchise` TMDB ищет коллекции (`/search/collection`), `external_id` кандидата — `collection:{id}`.
+`ProviderSearchRequest`: `query` (обязательно), `template` или `category_id`/`category` (уточняют провайдера и подсказку шаблона), `provider` (если не задан — опрашиваются все подходящие провайдеры шаблона), `limit` (1..50, по умолчанию 10). Кандидат: `provider`, `external_id`, `title`, `subtitle`, `year`, `image_url`, `template`, `score`. Для шаблона `franchise` TMDB ищет коллекции (`/search/collection`), `external_id` кандидата — `collection:{id}`. Для шаблона `clip` доступен провайдер `itunes`: кандидат `clip:{trackId}`, `subtitle` — исполнитель, `image_url` — обложка клипа. Для `artist`/`album`/`song` — MusicBrainz.
 
-`ProviderApplyRequest`: `provider`, `external_id`, `entity_id` (обновить существующую) **или** `category_id`/`category` (создать; иначе первая подходящая сущность по внешнему ID или категория по умолчанию), `template` (необязательная подсказка шаблона, если не удаётся определить по категории/сущности; например `franchise` для `collection:{id}`), `mode` (`fill_empty` — заполнять только пустые поля и не трогать ручные значения; `overwrite` — перезаписать поля провайдера), `download_media` (по умолчанию `true`). Для TMDB-коллекции (`collection:{id}`) создаётся сущность-франшиза с описанием/обложкой и связями `contains` на фильмы состава (части тоже создаются/обновляются с постерами). При `download_media: true` обложки связанных сущностей (фото персон из `profile_path`, постеры частей) сохраняются локально.
+`ProviderApplyRequest`: `provider`, `external_id`, `entity_id` (обновить существующую) **или** `category_id`/`category` (создать; иначе первая подходящая сущность по внешнему ID или категория по умолчанию), `template` (необязательная подсказка шаблона, если не удаётся определить по категории/сущности; например `franchise` для `collection:{id}`, `clip` для `itunes`), `mode` (`fill_empty` — заполнять только пустые поля и не трогать ручные значения; `overwrite` — перезаписать поля провайдера), `download_media` (по умолчанию `true`). Для TMDB-коллекции (`collection:{id}`) создаётся сущность-коллекция (`franchise`) с описанием/обложкой и связями `contains` на фильмы состава (части тоже создаются/обновляются с постерами; части без названия или даты выпуска, например пустые анонсы-заглушки, отбрасываются, позиции перенумеровываются). Для исполнителя MusicBrainz (`artist` MBID) дополнительно создаются участники (`person`, связь `member_of` с ролями/годами); если обложки нет — ищется портрет в Deezer. У альбома сохранённая обложка распространяется на связанные песни; если при импорте песни у неё нет обложки, берётся обложка альбома из локального файла или `poster_url`. При `download_media: true` обложки связанных сущностей (фото персон из `profile_path`, постеры частей коллекции, обложки клипов/исполнителей) сохраняются локально.
 
 Отчёт `report`: `action` (`created`/`updated`), `entity_id`, `title`, `created_fields`, `updated_fields`, `titles_added`, `external_ids_added`, `relations_created`, `relations_existing`, `relations_invalid`, `related_entities_created`, `media_action` (`stored`/`skipped`/`failed`/`no_image`), `media_path`, `warnings`.
 
@@ -199,7 +200,8 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
   "items": [
     {"provider": "tmdb", "external_id": "movie:27205", "category": "film"},
     {"provider": "tmdb", "external_id": "tv:1396", "category": "series"},
-    {"provider": "tmdb", "external_id": "collection:10", "category": "franchise", "template": "franchise"},
+    {"provider": "tmdb", "external_id": "collection:1241984", "category": "franchise", "template": "franchise"},
+    {"provider": "itunes", "external_id": "clip:1516825825", "category": "clip"},
     {"provider": "musicbrainz", "external_id": "release-group:...", "category": "album"}
   ],
   "mode": "fill_empty",
@@ -233,7 +235,9 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 
 ## Веб-интерфейс
 
-Страницы: `/` (главная), `/search`, `/entity/new`, `/entity/{id}`, `/entity/{id}/edit`, `/lists`, `/lists/{ref}`, `/stats`, `/categories`, `/jobs`, `/import`. Обычные формы отправляют POST и отвечают редиректом `303` с `?notice=` / `?error=`. HTMX-эндпоинты импорта (`HX-Request: true` → HTML-партиал, без перезагрузки страницы; без заголовка — прежний редирект): `POST /import/search`, `POST /import/apply` (статус и ссылка на карточку в новом окне), `POST /import/apply-bulk` (массовый импорт отмеченных чекбоксами кандидатов в фоновом задании `import_batch`, до 100 записей), `POST /import/batch`, `POST /import/resolve` (в `resolve` у каждого кандидата свой чекбокс и bulk-форма). Значения чекбоксов: `provider|external_id|template|category_id`.
+Страницы: `/` (главная), `/search` (разделы «Фильмы и клипы», «Книги», «Музыка», «Люди», «Коллекции», «Другое»), `/entity/new`, `/entity/{id}`, `/entity/{id}/edit`, `/lists`, `/lists/{ref}`, `/stats`, `/categories`, `/jobs`, `/import`, `/settings` (хаб настроек), `/settings/relations` (список/фильтр/создание/редактирование/удаление связей), `/settings/providers` (статус ключей и провайдеров без раскрытия значений, инструкции по `.env`), `/settings/interface` (задел). Обычные формы отправляют POST и отвечают редиректом `303` с `?notice=` / `?error=`. HTMX-эндпоинты импорта (`HX-Request: true` → HTML-партиал, без перезагрузки страницы; без заголовка — прежний редирект): `POST /import/search`, `POST /import/apply` (статус и ссылка на карточку в новом окне), `POST /import/apply-bulk` (массовый импорт отмеченных чекбоксами кандидатов в фоновом задании `import_batch`, до 100 записей), `POST /import/batch`, `POST /import/resolve` (в `resolve` у каждого кандидата свой чекбокс и bulk-форма). Значения чекбоксов: `provider|external_id|template|category_id`.
+
+Карточка сущности: блок связей — `<details>` с `hx-get="/entity/{id}/relations"` и `hx-trigger="toggle once"`; `GET /entity/{id}/relations` отдаёт партиал `partials/entity_relations.html` (группы связей, формы редактирования `POST /relations/{relation_id}/edit` с `next`, `position`, `attributes` и удаления, форма добавления связи). Удаление — `POST /relations/{relation_id}/delete`. В «Составе» коллекции есть inline-форма добавления существующей сущности (`POST /entity/{id}/relations` с `relation_type=contains` и `to_entity_ref`). В карточке исполнителя — блок «Состав» из `member_of`, альбомы-спойлеры с треками. В настройках создание связи — `POST /settings/relations` (`from_entity_ref`, `relation_type`, `to_entity_ref`, `position`, `attributes`).
 
 Карточка исполнителя: `POST /entity/{id}/artist-releases` (HTMX-партиал со списком альбомов из MusicBrainz с чекбоксами; кнопка «Найти и загрузить альбомы и песни»), `POST /entity/{id}/load-releases` (выбранные `selected` → фоновое задание `import_batch`: альбомы со всеми треками; HTMX-партиал со статусом задания). Статус задания для HTMX-опроса: `GET /jobs/{id}/status` (партиал `job_status`: при `queued`/`running` содержит `hx-get` каждые 2 с, после завершения — ссылки на созданные сущности).
 

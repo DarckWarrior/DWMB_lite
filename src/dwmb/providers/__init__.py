@@ -13,6 +13,7 @@ from dwmb.providers.base import (
     ProviderUnavailableError,
 )
 from dwmb.providers.books import GoogleBooksProvider, OpenLibraryProvider
+from dwmb.providers.itunes import ItunesProvider
 from dwmb.providers.musicbrainz import MusicBrainzProvider
 from dwmb.providers.omdb import OmdbProvider
 from dwmb.providers.tmdb import TmdbProvider
@@ -23,6 +24,7 @@ PROVIDER_CLASSES: dict[str, type[Provider]] = {
     "googlebooks": GoogleBooksProvider,
     "musicbrainz": MusicBrainzProvider,
     "omdb": OmdbProvider,
+    "itunes": ItunesProvider,
 }
 
 
@@ -41,7 +43,7 @@ PROVIDER_INFO: dict[str, ProviderInfo] = {
     "tmdb": ProviderInfo(
         code="tmdb",
         label="TMDB",
-        description="Фильмы, сериалы, коллекции-франшизы, мультфильмы, аниме (основной источник для видео)",
+        description="Фильмы, сериалы, коллекции, мультфильмы, аниме (основной источник для видео)",
         env_var="TMDB_API_KEY",
         templates=("movie", "series", "episode", "franchise"),
     ),
@@ -67,6 +69,13 @@ PROVIDER_INFO: dict[str, ProviderInfo] = {
         env_var="MUSICBRAINZ_USER_AGENT",
         templates=("artist", "album", "song"),
     ),
+    "itunes": ProviderInfo(
+        code="itunes",
+        label="iTunes / Apple Music",
+        description="Музыкальные клипы: поиск, обложка, ссылка на видео и исполнитель (без ключа)",
+        env_var="",
+        templates=("clip",),
+    ),
     "omdb": ProviderInfo(
         code="omdb",
         label="OMDb",
@@ -88,13 +97,14 @@ TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
     "album": ("musicbrainz",),
     "song": ("musicbrainz",),
     "franchise": ("tmdb",),
+    "clip": ("itunes",),
     "person": (),
 }
 
 
 def providers_for_template(template: str | None) -> list[str]:
     if not template:
-        return ["tmdb", "openlibrary", "googlebooks", "musicbrainz"]
+        return ["tmdb", "openlibrary", "googlebooks", "musicbrainz", "itunes"]
     return list(TEMPLATE_PROVIDERS.get(template, ()))
 
 

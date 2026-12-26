@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
 
 
-async def _existing_asset(session: AsyncSession, entity_id: int, role: str) -> MediaAsset | None:
+async def existing_asset(session: AsyncSession, entity_id: int, role: str = "poster") -> MediaAsset | None:
     return await session.scalar(
         select(MediaAsset)
         .where(MediaAsset.entity_id == entity_id, MediaAsset.role == role)
@@ -34,7 +34,7 @@ async def store_image_bytes(
     replace: bool = False,
 ) -> MediaAsset | None:
     """Сохраняет изображение локально и создаёт запись media_assets (без commit)."""
-    existing = await _existing_asset(session, entity.id, role)
+    existing = await existing_asset(session, entity.id, role)
     if existing is not None and not replace:
         return existing
     storage = get_storage()
@@ -80,7 +80,7 @@ async def fetch_and_store_image(
     """Скачивает обложку по URL. Возвращает (asset, предупреждение)."""
     if not url:
         return None, None
-    existing = await _existing_asset(session, entity.id, role)
+    existing = await existing_asset(session, entity.id, role)
     if existing is not None and not replace:
         return existing, None
     try:
@@ -115,3 +115,32 @@ async def delete_entity_media(session: AsyncSession, entity_id: int) -> None:
         storage.delete(asset.path)
         storage.delete(asset.thumbnail_path)
     await session.execute(delete(MediaAsset).where(MediaAsset.entity_id == entity_id))
+
+
+async def copy_image_asset(
+    session: AsyncSession,
+    source: MediaAsset,
+    target: Entity,
+    *,
+    role: str = "poster",
+    replace: bool = False,
+) -> MediaAsset | None:
+    """Копирует локальный файл обложки одной сущности другой (без скачивания из сети)."""
+    existing = await existing_asset(session, target.id, role)
+    if existing is not None and not replace:
+        return existing
+    storage = get_storage()
+    try:
+        data = storage.resolve(source.path).read_bytes()
+    except (MediaError, OSError) as exc:
+        logger.info("Не удалось прочитать обложку %s: %s", source.path, exc)
+        return None
+    return await store_image_bytes(
+        session,
+        target,
+        data,
+        role=role,
+        provider=source.provider,
+        source_url=source.source_url,
+        replace=replace,
+    )

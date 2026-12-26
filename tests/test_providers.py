@@ -2,20 +2,23 @@ from __future__ import annotations
 
 import io
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 from httpx import AsyncClient
 from PIL import Image
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dwmb.config import get_settings
-from dwmb.db.models import SourceRecord
+from dwmb.db.models import Entity, MediaAsset, SourceRecord
 from dwmb.db.session import get_sessionmaker
-from dwmb.providers.base import ProviderError
+from dwmb.providers import base as provider_base
+from dwmb.providers.base import Provider, ProviderError, parse_retry_after
 from dwmb.providers.books import GoogleBooksProvider, OpenLibraryProvider
+from dwmb.providers.itunes import ItunesProvider
 from dwmb.providers.musicbrainz import MusicBrainzProvider
 from dwmb.providers.tmdb import TmdbProvider
 from dwmb.services import enrichment
@@ -173,6 +176,14 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                             "overview": "Новое путешествие.",
                             "poster_path": "/moana2.jpg",
                         },
+                        {
+                            "id": 1647287,
+                            "title": "Моана 3",
+                            "original_title": "Moana 3",
+                            "release_date": "",
+                            "overview": "Заглушка без даты.",
+                            "poster_path": None,
+                        },
                     ],
                 }
             )
@@ -208,6 +219,112 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
             )
         return _json({"status_message": "unexpected"}, status=500)
     if host == "coverartarchive.org":
+        if "missing" in path:
+            return _json({"error": "Not found"}, status=404)
+        return _image()
+    if host == "api.deezer.com":
+        if path == "/search/artist":
+            query = request.url.params.get("q", "")
+            if "Daft" in query:
+                return _json(
+                    {
+                        "data": [
+                            {
+                                "name": "Daft Punk Tribute",
+                                "nb_fan": 10,
+                                "nb_album": 1,
+                                "picture_xl": "https://cdn-images.deezer.com/artist/wrong.jpg",
+                            },
+                            {
+                                "name": "Daft Punk",
+                                "nb_fan": 500000,
+                                "nb_album": 9,
+                                "picture_xl": "https://cdn-images.deezer.com/artist/daft.jpg",
+                            },
+                            {
+                                "name": "daft punk",
+                                "nb_fan": 100,
+                                "nb_album": 2,
+                                "picture_medium": "https://cdn-images.deezer.com/artist/small.jpg",
+                            },
+                        ]
+                    }
+                )
+            if "Lumen" in query:
+                return _json(
+                    {
+                        "data": [
+                            {
+                                "name": "Lumen",
+                                "nb_fan": 12345,
+                                "nb_album": 7,
+                                "picture_xl": "https://cdn-images.deezer.com/artist/lumen.jpg",
+                            }
+                        ]
+                    }
+                )
+            return _json({"data": []})
+        return _json({"error": "unexpected"}, status=404)
+    if host == "cdn-images.deezer.com":
+        return _image()
+    if host == "itunes.apple.com":
+        if path == "/search":
+            term = request.url.params.get("term", "")
+            if "Не сейчас" not in term:
+                return _json({"resultCount": 0, "results": []})
+            return _json(
+                {
+                    "resultCount": 1,
+                    "results": [
+                        {
+                            "wrapperType": "track",
+                            "kind": "music-video",
+                            "trackId": 1516825825,
+                            "trackName": "Не сейчас!",
+                            "artistId": 555,
+                            "artistName": "Lumen",
+                            "artistViewUrl": "https://music.apple.com/ru/artist/lumen/555",
+                            "collectionId": 777,
+                            "collectionName": "Клипы Lumen",
+                            "trackViewUrl": "https://music.apple.com/ru/video/1516825825",
+                            "previewUrl": "https://example.invalid/preview.mp4",
+                            "artworkUrl100": "https://is1-ssl.mzstatic.com/image/100x100bb.jpg",
+                            "releaseDate": "2020-06-08T07:00:00Z",
+                            "primaryGenreName": "Rock",
+                            "trackTimeMillis": 218323,
+                        }
+                    ],
+                }
+            )
+        if path == "/lookup":
+            item_id = request.url.params.get("id")
+            if item_id == "1516825825":
+                return _json(
+                    {
+                        "resultCount": 1,
+                        "results": [
+                            {
+                                "wrapperType": "track",
+                                "kind": "music-video",
+                                "trackId": 1516825825,
+                                "trackName": "Не сейчас!",
+                                "artistId": 555,
+                                "artistName": "Lumen",
+                                "artistViewUrl": "https://music.apple.com/ru/artist/lumen/555",
+                                "trackViewUrl": "https://music.apple.com/ru/video/1516825825",
+                                "previewUrl": "https://example.invalid/preview.mp4",
+                                "artworkUrl100": "https://is1-ssl.mzstatic.com/image/100x100bb.jpg",
+                                "releaseDate": "2020-06-08T07:00:00Z",
+                                "primaryGenreName": "Rock",
+                                "longDescription": "Концертный клип группы Lumen.",
+                                "trackTimeMillis": 218323,
+                            }
+                        ],
+                    }
+                )
+            return _json({"resultCount": 0, "results": []})
+        return _json({"error": "unexpected"}, status=404)
+    if host == "is1-ssl.mzstatic.com":
         return _image()
     if host == "musicbrainz.org":
         if path == "/ws/2/artist/artist-1":
@@ -219,6 +336,63 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                     "type": "Group",
                     "country": "FR",
                     "life-span": {"begin": "1993-01-01"},
+                    "relations": [
+                        {
+                            "type": "member of band",
+                            "direction": "backward",
+                            "artist": {
+                                "id": "person-1",
+                                "name": "Thomas Bangalter",
+                                "sort-name": "Bangalter, Thomas",
+                                "type": "Person",
+                            },
+                            "attributes": ["guitar"],
+                            "begin": "1993-01-01",
+                            "ended": False,
+                        },
+                        {
+                            "type": "member of band",
+                            "direction": "backward",
+                            "artist": {
+                                "id": "person-2",
+                                "name": "Guy-Manuel de Homem-Christo",
+                                "type": "Person",
+                            },
+                            "attributes": ["synthesizer"],
+                            "begin": "1993-01-01",
+                            "ended": False,
+                        },
+                        {
+                            "type": "member of band",
+                            "direction": "backward",
+                            "artist": {
+                                "id": "group-other",
+                                "name": "Не человек",
+                                "type": "Group",
+                            },
+                            "attributes": [],
+                        },
+                        {
+                            "type": "url",
+                            "url": {"resource": "https://example.invalid/daft"},
+                        },
+                    ],
+                }
+            )
+        if path == "/ws/2/recording/rec-1":
+            return _json(
+                {
+                    "id": "rec-1",
+                    "title": "Give Life Back to Music",
+                    "length": 265000,
+                    "first-release-date": "2013-05-17",
+                    "artist-credit": [
+                        {
+                            "name": "Daft Punk",
+                            "artist": {"id": "artist-1", "name": "Daft Punk", "sort-name": "Daft Punk"},
+                        }
+                    ],
+                    "releases": [{"title": "Random Access Memories"}],
                 }
             )
         if path == "/ws/2/artist":
@@ -547,6 +721,8 @@ async def test_tmdb_collection_franchise_and_artist_releases(
         assert [r.position for r in payload.related] == [1, 2]
         assert all(r.image_url for r in payload.related)
 
+        # В коллекцию не попадает пустая заглушка «Моана 3» без даты.
+        assert all("Моана 3" not in r.title for r in payload.related)
         franchise, report = await enrichment.apply_provider_item(
             db_session,
             settings,
@@ -558,6 +734,7 @@ async def test_tmdb_collection_franchise_and_artist_releases(
         assert report["action"] == "created"
         assert report["related_entities_created"] == 2
         assert report["relations_created"] == 2
+        assert await db_session.scalar(select(func.count(Entity.id)).where(Entity.title == "Моана 3")) == 0
         detail = await get_entity_detail(db_session, franchise.id)
         assert detail.template == "franchise"
         assert detail.description and "Моаны" in detail.description
@@ -599,6 +776,23 @@ async def test_tmdb_collection_franchise_and_artist_releases(
             client=client,
         )
         assert artist_report["action"] == "created"
+        assert artist_report["related_entities_created"] == 2
+        assert artist_report["relations_created"] == 2
+        assert artist_report["media_action"] == "stored"
+        artist_detail = await get_entity_detail(db_session, artist.id)
+        assert len(artist_detail.media) == 1
+        assert artist_detail.media[0].provider == "deezer"
+        assert artist_detail.poster_path == artist_detail.media[0].path
+        assert artist_detail.poster_url and "daft.jpg" in artist_detail.poster_url
+        members = {
+            rel.entity.title: rel for rel in artist_detail.relations if rel.relation_type == "member_of"
+        }
+        assert set(members) == {"Thomas Bangalter", "Guy-Manuel de Homem-Christo"}
+        assert members["Thomas Bangalter"].entity.template == "person"
+        assert members["Thomas Bangalter"].direction == "out"
+        assert members["Thomas Bangalter"].label == "состав"
+        assert members["Thomas Bangalter"].attributes["roles"] == ["guitar"]
+        assert members["Thomas Bangalter"].attributes["begin"] == "1993-01-01"
         found = await enrichment.search_artist_releases(db_session, settings, entity_id=artist.id, limit=10)
         assert found["artist_mbid"] == "artist-1"
         assert found["artist_name"] == "Daft Punk"
@@ -642,6 +836,37 @@ async def test_apply_album_songs_artist_and_reuse(db_session: AsyncSession) -> N
     assert song_detail.meta["duration_seconds"] == 265
     assert song_detail.relations[0].direction == "in"
     assert song_detail.relations[0].relation_type == "contains"
+    # Обложка альбома скопирована песням треклиста.
+    assert len(song_detail.media) == 1
+    assert song_detail.poster_path == song_detail.media[0].path
+    assert (settings.media_dir / song_detail.media[0].path).read_bytes() == PNG_DATA
+    second_song = await get_entity_detail(db_session, songs[1].entity.id)
+    assert len(second_song.media) == 1
+    assert second_song.poster_path == second_song.media[0].path
+
+    # Если у песни пропала обложка, обогащение песни берёт обложку альбома.
+    for asset in list(song_detail.media):
+        (settings.media_dir / asset.path).unlink(missing_ok=True)
+    await db_session.execute(delete(MediaAsset).where(MediaAsset.entity_id == songs[0].entity.id))
+    await db_session.execute(
+        Entity.__table__.update().where(Entity.id == songs[0].entity.id).values(poster_url=None)
+    )
+    await db_session.commit()
+    async with mock_client() as client_song:
+        _, song_report = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="musicbrainz",
+            external_id="rec-1",
+            entity_id=songs[0].entity.id,
+            template="song",
+            client=client_song,
+        )
+    assert song_report["media_action"] == "stored"
+    repaired_song = await get_entity_detail(db_session, songs[0].entity.id)
+    assert len(repaired_song.media) == 1
+    assert repaired_song.poster_path == repaired_song.media[0].path
+    assert (settings.media_dir / repaired_song.media[0].path).read_bytes() == PNG_DATA
 
     # Второй альбом: артист и трек rec-1 переиспользуются, новый только трек rec-9.
     async with mock_client() as client2:
@@ -657,7 +882,8 @@ async def test_apply_album_songs_artist_and_reuse(db_session: AsyncSession) -> N
     assert report2["related_entities_created"] == 1
     assert report2["relations_created"] == 3
     # Артист и песня rec-1 не задублированы: 2 альбома + 3 песни + 1 артист.
-    assert await db_session.scalar(select(func.count(SourceRecord.id))) == 2
+    # SourceRecord: два альбома и ручное обогащение песни rec-1.
+    assert await db_session.scalar(select(func.count(SourceRecord.id))) == 3
 
 
 async def test_apply_book_and_enrich_with_google_books(db_session: AsyncSession) -> None:
@@ -734,8 +960,218 @@ async def test_musicbrainz_provider_mapping() -> None:
         assert album.meta["track_count"] == 2
         assert album.image_url and album.image_url.endswith("/rel-1/front-500")
         assert {r.template for r in album.related} == {"artist", "song"}
+
+        artist = await mb.fetch("artist-1", template="artist")
+        assert artist.template == "artist"
+        assert artist.title == "Daft Punk"
+        members = [r for r in artist.related if r.relation_type == "member_of"]
+        assert {m.title for m in members} == {"Thomas Bangalter", "Guy-Manuel de Homem-Christo"}
+        assert all(m.template == "person" for m in members)
+        thomas = next(m for m in members if m.title == "Thomas Bangalter")
+        assert thomas.attributes["roles"] == ["guitar"]
+        assert thomas.attributes["begin"] == "1993-01-01"
+        assert thomas.external_ids[0].external_id == "person-1"
+        assert [m.position for m in members] == [1, 2]
         with pytest.raises(ProviderError):
             await mb.fetch("rel-1")
+
+
+async def test_itunes_clip_provider_and_apply(db_session: AsyncSession) -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        itunes = ItunesProvider(settings, client)
+        assert await itunes.search("Не сейчас", template="movie") == []
+        candidates = await itunes.search("Не сейчас", template="clip", limit=5)
+        assert len(candidates) == 1
+        candidate = candidates[0]
+        assert candidate.provider == "itunes"
+        assert candidate.external_id == "clip:1516825825"
+        assert candidate.title == "Не сейчас!"
+        assert candidate.subtitle == "Lumen"
+        assert candidate.year == 2020
+        assert candidate.template == "clip"
+        assert candidate.image_url and "600x600bb" in candidate.image_url
+
+        payload = await itunes.fetch("clip:1516825825")
+        assert payload.template == "clip"
+        assert payload.title == "Не сейчас!"
+        assert payload.year == 2020
+        assert payload.description and "Концертный клип" in payload.description
+        assert payload.meta["release_date"] == "2020-06-08"
+        assert payload.meta["duration_seconds"] == 218
+        assert payload.meta["genres"] == ["Rock"]
+        assert payload.meta["preview_url"] == "https://example.invalid/preview.mp4"
+        assert payload.image_url and "600x600bb" in payload.image_url
+        assert len(payload.related) == 1
+        related = payload.related[0]
+        assert related.title == "Lumen"
+        assert related.template == "artist"
+        assert related.relation_type == "performed_by"
+        assert related.external_ids[0].provider == "itunes"
+        assert related.external_ids[0].external_id == "artist:555"
+        with pytest.raises(ProviderError):
+            await itunes.fetch("clip:not-a-number")
+
+        clip, report = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="itunes",
+            external_id="clip:1516825825",
+            category="clip",
+            client=client,
+        )
+        assert report["action"] == "created"
+        assert report["related_entities_created"] == 1
+        assert report["relations_created"] == 1
+        assert report["media_action"] == "stored"
+        detail = await get_entity_detail(db_session, clip.id)
+        assert detail.template == "clip"
+        assert detail.category.slug == "clip"
+        assert detail.meta["duration_seconds"] == 218
+        assert len(detail.media) == 1
+        assert detail.poster_path == detail.media[0].path
+        relation = next(rel for rel in detail.relations if rel.relation_type == "performed_by")
+        assert relation.entity.title == "Lumen"
+        assert relation.entity.template == "artist"
+        artist_detail = await get_entity_detail(db_session, relation.entity.id)
+        # Исполнитель клипа без обложки получил портрет из Deezer.
+        assert len(artist_detail.media) == 1
+        assert artist_detail.media[0].provider == "deezer"
+        assert artist_detail.poster_path == artist_detail.media[0].path
+
+
+async def test_provider_retry_after_backoff_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings()
+
+    def make_client(handler: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(provider_base, "_sleep", fake_sleep)
+    monkeypatch.setattr(provider_base, "backoff_delay", lambda attempt: float(attempt))
+
+    # Retry-After числом: пауза ровно по заголовку, затем успех.
+    calls = {"count": 0}
+
+    def handler_429_then_ok(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return httpx.Response(429, headers={"retry-after": "2.5"})
+        return _json({"ok": True})
+
+    async with make_client(handler_429_then_ok) as client:
+        provider = Provider(settings, client)
+        provider.name = "dummy"
+        assert await provider._get_json("https://example.test/data") == {"ok": True}
+    assert calls["count"] == 2
+    assert sleeps == [2.5]
+
+    # 5xx повторяется с экспоненциальным backoff (подменён на номер попытки).
+    sleeps.clear()
+    calls["count"] = 0
+
+    def handler_503(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        if calls["count"] < 3:
+            return httpx.Response(503)
+        return _json({"ok": True})
+
+    async with make_client(handler_503) as client:
+        provider = Provider(settings, client)
+        provider.name = "dummy"
+        assert await provider._get_json("https://example.test/data") == {"ok": True}
+    assert sleeps == [1.0, 2.0]
+
+    # Исчерпаны все 5 попыток: Retry-After ограничен 30 секундами, сообщение понятное.
+    sleeps.clear()
+    attempts = {"count": 0}
+
+    def handler_always_429(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        return httpx.Response(429, headers={"retry-after": "100"})
+
+    async with make_client(handler_always_429) as client:
+        provider = Provider(settings, client)
+        provider.name = "googlebooks"
+        with pytest.raises(ProviderError) as excinfo:
+            await provider._get_json("https://example.test/data")
+    assert attempts["count"] == 5
+    assert sleeps == [30.0, 30.0, 30.0, 30.0]
+    message = str(excinfo.value)
+    assert "googlebooks" in message
+    assert "HTTP 429" in message
+    assert "превышен лимит запросов" in message
+    assert "попытка 5 из 5" in message
+
+    # Таймауты.
+    sleeps.clear()
+
+    def handler_timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    async with make_client(handler_timeout) as client:
+        provider = Provider(settings, client)
+        provider.name = "tmdb"
+        with pytest.raises(ProviderError) as timeout_exc:
+            await provider._get_json("https://example.test/data", retries=3)
+    assert sleeps == [1.0, 2.0]
+    assert "превышено время ожидания" in str(timeout_exc.value)
+    assert "таймаут, попытка 3 из 3" in str(timeout_exc.value)
+
+    # Сетевые ошибки.
+    sleeps.clear()
+
+    def handler_network(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route", request=request)
+
+    async with make_client(handler_network) as client:
+        provider = Provider(settings, client)
+        provider.name = "openlibrary"
+        with pytest.raises(ProviderError) as network_exc:
+            await provider._get_json("https://example.test/data", retries=2)
+    assert sleeps == [1.0]
+    assert "сетевая ошибка" in str(network_exc.value)
+    assert "no route" in str(network_exc.value)
+    assert "попытка 2 из 2" in str(network_exc.value)
+
+    # 404 и 400 не повторяются.
+    sleeps.clear()
+
+    def handler_404(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    async with make_client(handler_404) as client:
+        provider = Provider(settings, client)
+        provider.name = "tmdb"
+        with pytest.raises(ProviderError, match="запись не найдена"):
+            await provider._get_json("https://example.test/data")
+    assert sleeps == []
+
+    def handler_400(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text="bad request")
+
+    async with make_client(handler_400) as client:
+        provider = Provider(settings, client)
+        provider.name = "tmdb"
+        with pytest.raises(ProviderError, match="HTTP 400"):
+            await provider._get_json("https://example.test/data")
+    assert sleeps == []
+
+    # Разбор Retry-After: число, HTTP-дата, ограничения.
+    assert parse_retry_after("7") == 7.0
+    assert parse_retry_after("999") == provider_base.MAX_RETRY_AFTER
+    assert parse_retry_after("-5") == 0.0
+    assert parse_retry_after("garbage") is None
+    assert parse_retry_after(None) is None
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    assert parse_retry_after("Thu, 01 Jan 2026 12:00:10 GMT", now=now) == 10.0
+    assert parse_retry_after("Thu, 01 Jan 2026 11:59:00 GMT", now=now) == 0.0
 
 
 async def test_provider_search_api_and_apply_endpoint(

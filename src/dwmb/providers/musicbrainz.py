@@ -219,8 +219,55 @@ class MusicBrainzProvider(Provider):
             "MusicBrainz: укажите категорию (Исполнитель, Альбом или Песня) для загрузки по MBID"
         )
 
+    @staticmethod
+    def _member_relations(data: dict[str, Any], artist_mbid: str) -> list[RelatedEntity]:
+        """Участники группы из artist-rels MusicBrainz (тип «member of band»)."""
+        relations: list[RelatedEntity] = []
+        seen: set[str] = set()
+        for relation in data.get("relations") or []:
+            if relation.get("type") != "member of band":
+                continue
+            other = relation.get("artist") or {}
+            member_mbid = other.get("id")
+            if not member_mbid or member_mbid == artist_mbid or member_mbid in seen:
+                continue
+            other_type = other.get("type")
+            if other_type and other_type != "Person":
+                continue
+            seen.add(member_mbid)
+            roles = dedupe_strings(
+                [str(item).strip() for item in (relation.get("attributes") or []) if str(item).strip()]
+            )
+            attributes: dict[str, Any] = {}
+            if roles:
+                attributes["roles"] = roles
+            if relation.get("begin"):
+                attributes["begin"] = str(relation["begin"])
+            if relation.get("end"):
+                attributes["end"] = str(relation["end"])
+            if relation.get("ended"):
+                attributes["ended"] = True
+            titles: list[ProviderTitle] = []
+            sort_name = (other.get("sort-name") or "").strip()
+            if sort_name and sort_name != other.get("name"):
+                titles.append(ProviderTitle(sort_name, None, "sort_name"))
+            relations.append(
+                RelatedEntity(
+                    title=(other.get("name") or member_mbid).strip(),
+                    template="person",
+                    relation_type="member_of",
+                    external_ids=[
+                        ProviderExternalId("musicbrainz", member_mbid, f"{MB_WEB}/artist/{member_mbid}")
+                    ],
+                    titles=titles,
+                    position=len(relations) + 1,
+                    attributes=attributes,
+                )
+            )
+        return relations
+
     async def fetch_artist(self, mbid: str) -> ProviderPayload:
-        data = await self._mb(f"artist/{mbid}", params={"inc": "genres+tags+url-rels"})
+        data = await self._mb(f"artist/{mbid}", params={"inc": "artist-rels+genres+tags+url-rels"})
         name = data.get("name") or mbid
         lifespan = data.get("life-span") or {}
         begin = _year_from_date(lifespan.get("begin"))
@@ -237,6 +284,7 @@ class MusicBrainzProvider(Provider):
         titles: list[ProviderTitle] = []
         if data.get("sort-name") and data.get("sort-name") != name:
             titles.append(ProviderTitle(data["sort-name"], None, "sort_name"))
+        related = self._member_relations(data, mbid)
         return ProviderPayload(
             provider=self.name,
             external_id=mbid,
@@ -248,6 +296,7 @@ class MusicBrainzProvider(Provider):
             meta=meta,
             titles=titles,
             external_ids=[ProviderExternalId("musicbrainz", mbid, f"{MB_WEB}/artist/{mbid}")],
+            related=related,
             raw=data,
         )
 

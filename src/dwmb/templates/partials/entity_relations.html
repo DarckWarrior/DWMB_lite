@@ -1,0 +1,84 @@
+{% from "_macros.html" import poster %}
+<details class="card-panel entity-relations" open>
+  <summary>Связи{% if relations_count %} <span class="muted small fw-normal">{{ relations_count }}</span>{% endif %}</summary>
+  <div class="entity-relations-body">
+    {% for group in relation_groups %}
+    <section class="related-section relation-group">
+      <h3 class="section-heading">{{ group.label|cap }} <span class="muted small fw-normal">{{ group.entries|length }}</span></h3>
+      <div class="related-list">
+        {% for rel in group.entries %}
+        <div class="related-item relation-row">
+          <a href="/entity/{{ rel.entity.id }}" class="related-main">
+            <span class="related-poster">{{ poster(rel.entity, 'poster-xs') }}</span>
+            <span class="related-text">
+              <span class="related-title">{{ rel.entity.title }}</span>
+              <span class="muted small">
+                {{ rel.entity.category_name }}{% if rel.entity.year %} · {{ rel.entity.year }}{% endif %}{% if rel.extra %} · {{ rel.extra }}{% endif %}
+              </span>
+            </span>
+          </a>
+          <details class="relation-edit-details">
+            <summary title="Изменить связь">✎</summary>
+            <form method="post" action="/relations/{{ rel.id }}/edit" class="relation-edit-form mt-2">
+              <input type="hidden" name="next" value="/entity/{{ entity_id }}">
+              <div class="row g-2">
+                <div class="col-md-3">
+                  <label class="form-label small">Позиция</label>
+                  <input name="position" type="number" class="form-control form-control-sm"
+                         value="{{ rel.position if rel.position is not none else '' }}">
+                </div>
+                <div class="col-md-9">
+                  <label class="form-label small">Метаданные связи (JSON)</label>
+                  <textarea name="attributes" rows="2" class="form-control form-control-sm font-monospace">{{ rel.attributes_json }}</textarea>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-sm btn-outline-light mt-2">Сохранить связь</button>
+            </form>
+          </details>
+          <form method="post" action="/relations/{{ rel.id }}/delete"
+                onsubmit="return confirm('Удалить связь?')">
+            <input type="hidden" name="next" value="/entity/{{ entity_id }}">
+            <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Удалить связь">×</button>
+          </form>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    {% else %}
+      <p class="muted mb-2">Связей пока нет.</p>
+    {% endfor %}
+
+    <details class="inline-details relation-add-inline mt-3">
+      <summary>Добавить связь</summary>
+      <form method="post" action="/entity/{{ entity_id }}/relations" class="row g-2 mt-2">
+        <input type="hidden" name="next" value="/entity/{{ entity_id }}">
+        <div class="col-md-4">
+          <label class="form-label small">Тип связи</label>
+          <select name="relation_type" class="form-select form-select-sm" required>
+            {% for choice in relation_choices %}
+              <option value="{{ choice.code }}">{{ choice.label }} ({{ choice.code }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label small">Связанная сущность</label>
+          <input name="to_entity_ref" list="entity-options" class="form-control form-control-sm"
+                 placeholder="Начните вводить название или #ID" required autocomplete="off">
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small">Позиция</label>
+          <input name="position" type="number" class="form-control form-control-sm" placeholder="—">
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+          <button type="submit" class="btn btn-sm btn-accent w-100">Добавить</button>
+        </div>
+        <div class="col-12">
+          <label class="form-label small">Метаданные связи (JSON, необязательно)</label>
+          <textarea name="attributes" rows="1" class="form-control form-control-sm font-monospace"
+                    placeholder='{"season_number": 1, "episode_number": 1}'></textarea>
+        </div>
+      </form>
+      <p class="form-text mb-0 mt-1">Для эпизодов сериала и треков альбома можно указать сезон/номер; для актёров — роль в поле character; для участников группы — roles, begin, end.</p>
+    </details>
+  </div>
+</details>

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Интерфейс — настройки — DWMB{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div>
+    <h1 class="page-title mb-1">Интерфейс</h1>
+    <p class="muted mb-0">Настройки отображения медиатеки.</p>
+  </div>
+  <a href="/settings" class="btn btn-sm btn-outline-light ms-auto">← Настройки</a>
+</div>
+
+<section class="card-panel">
+  <h2 class="section-heading mt-0">Раздел в разработке</h2>
+  <p class="mb-2">
+    Здесь появятся настройки темы, плотности карточек и отображения разделов.
+    Сейчас интерфейс использует тёмную тему по умолчанию.
+  </p>
+  <table class="chars-table mb-0">
+    <tbody>
+      <tr><th>Часовой пояс отображения</th><td>{{ timezone }}</td></tr>
+      <tr><th>Тема</th><td>Тёмная</td></tr>
+    </tbody>
+  </table>
+</section>
+{% endblock %}

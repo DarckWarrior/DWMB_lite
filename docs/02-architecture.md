@@ -71,10 +71,12 @@ src/dwmb/
     jobs.py            создание/захват/выполнение заданий
     errors.py          доменные исключения (400/404/409/422)
   providers/
-    base.py            контракт провайдера, ProviderPayload, ProviderCandidate
-    tmdb.py            TMDB (видео, аниме, эпизоды, люди)
+    base.py            контракт провайдера, ProviderPayload, ProviderCandidate, ретраи
+    tmdb.py            TMDB (видео, аниме, эпизоды, люди, коллекции)
     books.py           Open Library и Google Books
-    musicbrainz.py     MusicBrainz + Cover Art Archive
+    musicbrainz.py     MusicBrainz + Cover Art Archive (включая состав групп)
+    itunes.py          iTunes Search API (музыкальные клипы)
+    deezer.py          Deezer (поиск портрета исполнителя для обложки)
     omdb.py            внешние рейтинги OMDb
     __init__.py        реестр провайдеров, HTTP-клиент, конфигурация
   api/
@@ -138,11 +140,11 @@ scripts/               резервное копирование, нагрузо
 - Атрибуты (жанры, страны, длительность, ISBN, номера сезона/эпизода) — поля `meta` (JSONB) и колонки `year`, `end_year`, `description`, а не рёбра.
 - Связи — направленные типизированные рёбра `entity_relations` с `position` и `attributes` (JSONB).
 - Иерархия:
-  - `franchise --contains--> franchise | movie | series | book | audiobook | episode` (порядок в `position`);
+  - `franchise --contains--> franchise | movie | series | clip | book | audiobook | episode` (порядок в `position`);
   - `series --contains--> episode` (`attributes.season_number`, `episode_number`);
   - `album --contains--> song` (`attributes.disc_number`, `track_number`, `duration_seconds`; `position` — резервный порядок);
   - `audiobook --variant_of--> book`.
-- Люди (`person`, `artist`) — полноценные сущности: `directed_by`, `written_by`, `starring` (`attributes.character`), `narrated_by`, `authored_by`, `performed_by`.
+- Люди (`person`, `artist`) — полноценные сущности: `directed_by`, `written_by`, `starring` (`attributes.character`), `narrated_by`, `authored_by`, `performed_by` (альбом/песня/клип → исполнитель), `member_of` (исполнитель → персона, состав группы с `roles`/`begin`/`end`).
 - Полный список типов связей и допустимых шаблонов: `GET /api/v1/relation-types` и `domain.py`.
 
 ### Визуализация в карточке
@@ -151,12 +153,18 @@ scripts/               резервное копирование, нагрузо
 
 - **Сериал**: загруженные эпизоды группируются по сезонам, сортируются по `(season_number, episode_number)`; кнопка постановки задания `load_episodes`.
 - **Альбом**: треклист из `contains` с номером диска/трека и длительностью (из атрибутов ребра или `meta.duration_seconds` песни).
-- **Исполнитель**: входящие `performed_by` от альбомов — список `<details>`-спойлеров «Альбомы» с вложенным треклистом.
-- **Франшиза**: секция «Состав» из исходящих `contains` по порядку `position`, с кнопкой удаления элемента.
+- **Исполнитель**: блок «Состав» (исходящие `member_of` на персон с ролями и годами), входящие `performed_by` от альбомов — список `<details>`-спойлеров «Альбомы» с вложенным треклистом; ссылка «Изменить в настройках».
+- **Коллекция** (`franchise`): секция «Состав» из исходящих `contains` по порядку `position`, с удалением элемента и inline-формой «Добавить в коллекцию» (существующая сущность через `to_entity_ref`).
+- **Клип** (`clip`): жанры, дата выхода, длительность, ссылка превью; исполнитель — через `performed_by`.
 - **Аудиокнига**: блок «Вариант книги»; если своего описания нет — показывается описание книги-первоисточника с пометкой.
 - **Песня**: блок «Входит в» со списком альбомов.
+- **Общие связи**: блок «Связи» скрыт под спойлером (`<details>`) и лениво подгружается HTMX-запросом `GET /entity/{id}/relations` только при открытии; внутри — редактирование позиции/JSON-атрибутов и удаление, форма добавления связи.
 
-Съеденные специальными блоками рёбра не дублируются в общих группах связей.
+Съеденные специальными блоками рёбра не дублируются в общих группах связей. Порядок групп общих связей фиксирован (`RELATION_GROUP_ORDER`: связанные/состав → режиссёры → сценаристы → авторы → актёры → рассказчики).
+
+### Настройки
+
+Страница `/settings` — хаб с шестерёнкой в шапке: `/settings/relations` (список связей с фильтрами по типу и названию, создание, редактирование и удаление), `/settings/providers` (статус ключей и инструкции по `.env` без раскрытия значений), `/settings/interface` (задел на настройки интерфейса).
 
 ## Хранилище медиа
 

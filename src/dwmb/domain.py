@@ -10,11 +10,11 @@ class SectionDef:
 
 
 SECTIONS: tuple[SectionDef, ...] = (
-    SectionDef("video", "Кино и аниме"),
+    SectionDef("video", "Фильмы и клипы"),
     SectionDef("books", "Книги"),
     SectionDef("music", "Музыка"),
     SectionDef("people", "Люди"),
-    SectionDef("groups", "Группировки"),
+    SectionDef("groups", "Коллекции"),
     SectionDef("other", "Другое"),
 )
 SECTION_LABELS: dict[str, str] = {s.code: s.label for s in SECTIONS}
@@ -31,20 +31,23 @@ TEMPLATES: tuple[TemplateDef, ...] = (
     TemplateDef("movie", "Фильм", "video"),
     TemplateDef("series", "Сериал", "video"),
     TemplateDef("episode", "Эпизод", "video"),
+    TemplateDef("clip", "Клип", "video"),
     TemplateDef("book", "Книга", "books"),
     TemplateDef("audiobook", "Аудиокнига", "books"),
     TemplateDef("artist", "Исполнитель", "music"),
     TemplateDef("album", "Альбом", "music"),
     TemplateDef("song", "Песня", "music"),
     TemplateDef("person", "Персона", "people"),
-    TemplateDef("franchise", "Франшиза", "groups"),
+    TemplateDef("franchise", "Коллекция", "groups"),
 )
 TEMPLATE_LABELS: dict[str, str] = {t.code: t.label for t in TEMPLATES}
 TEMPLATE_CODES: frozenset[str] = frozenset(TEMPLATE_LABELS)
 TEMPLATE_SECTIONS: dict[str, str] = {t.code: t.section or "other" for t in TEMPLATES}
 
-WORK_TEMPLATES: frozenset[str] = frozenset({"movie", "series", "episode", "book", "audiobook", "song"})
-VIDEO_TEMPLATES: frozenset[str] = frozenset({"movie", "series", "episode"})
+WORK_TEMPLATES: frozenset[str] = frozenset(
+    {"movie", "series", "episode", "clip", "book", "audiobook", "song"}
+)
+VIDEO_TEMPLATES: frozenset[str] = frozenset({"movie", "series", "episode", "clip"})
 BOOK_TEMPLATES: frozenset[str] = frozenset({"book", "audiobook"})
 MUSIC_TEMPLATES: frozenset[str] = frozenset({"artist", "album", "song"})
 
@@ -66,6 +69,7 @@ DEFAULT_CATEGORIES: tuple[CategorySeed, ...] = (
     CategorySeed("anime-film", "Аниме-фильм", "video", "movie"),
     CategorySeed("anime-series", "Аниме-сериал", "video", "series"),
     CategorySeed("episode", "Эпизод", "video", "episode"),
+    CategorySeed("clip", "Клип", "video", "clip"),
     CategorySeed("book", "Книга", "books", "book"),
     CategorySeed("textbook", "Учебник", "books", "book"),
     CategorySeed("audiobook", "Аудиокнига", "books", "audiobook"),
@@ -73,7 +77,7 @@ DEFAULT_CATEGORIES: tuple[CategorySeed, ...] = (
     CategorySeed("album", "Альбом", "music", "album"),
     CategorySeed("song", "Песня", "music", "song"),
     CategorySeed("person", "Персона", "people", "person"),
-    CategorySeed("franchise", "Франшиза", "groups", "franchise"),
+    CategorySeed("franchise", "Коллекция", "groups", "franchise"),
 )
 
 
@@ -95,7 +99,7 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         "входит в",
         hierarchical=True,
         allowed_from=frozenset({"franchise", "series", "album"}),
-        description="Иерархия: франшиза → произведения, сериал → эпизоды, альбом → песни",
+        description="Иерархия: коллекция → произведения, сериал → эпизоды, альбом → песни",
     ),
     "variant_of": RelationTypeDef(
         "variant_of",
@@ -134,9 +138,17 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         "performed_by",
         "исполняется",
         "исполняет",
-        allowed_from=frozenset({"album", "song"}),
+        allowed_from=frozenset({"album", "song", "clip"}),
         allowed_to=frozenset({"artist"}),
-        description="Исполнитель альбома или песни",
+        description="Исполнитель альбома, песни или клипа",
+    ),
+    "member_of": RelationTypeDef(
+        "member_of",
+        "состав",
+        "входит в состав",
+        allowed_from=frozenset({"artist"}),
+        allowed_to=frozenset({"person"}),
+        description="Участник группы или исполнительского коллектива",
     ),
     "authored_by": RelationTypeDef(
         "authored_by",
@@ -195,7 +207,15 @@ def validate_relation_templates(relation_type: str, from_template: str, to_templ
         return False
     if definition.code == "contains":
         if from_template == "franchise":
-            return to_template in {"franchise", "movie", "series", "book", "audiobook", "episode"}
+            return to_template in {
+                "franchise",
+                "movie",
+                "series",
+                "clip",
+                "book",
+                "audiobook",
+                "episode",
+            }
         if from_template == "series":
             return to_template == "episode"
         if from_template == "album":
@@ -290,6 +310,8 @@ FIELD_LABELS: dict[str, str] = {
     "imdb_votes": "Голосов IMDb",
     "metascore": "Metascore",
     "awards": "Награды",
+    "preview_url": "Превью",
+    "preview_video_url": "Превью",
 }
 
 
@@ -345,6 +367,11 @@ TEMPLATE_FIELDS: dict[str, tuple[TemplateField, ...]] = {
         TemplateField("episode_number", "Номер эпизода", "number"),
         TemplateField("air_date", "Дата эфира"),
         TemplateField("runtime_minutes", "Длительность, мин", "number"),
+    ),
+    "clip": (
+        TemplateField("genres", "Жанры", "list"),
+        TemplateField("release_date", "Дата выхода"),
+        TemplateField("duration_seconds", "Длительность, сек", "number"),
     ),
     "book": (
         TemplateField("genres", "Жанры", "list"),

@@ -312,13 +312,14 @@ class TmdbProvider(Provider):
         data = await self._request(f"/collection/{collection_id}", params={"language": "ru-RU"})
         title = (data.get("name") or "").strip() or f"Коллекция TMDB {collection_id}"
         related: list[RelatedEntity] = []
-        for position, part in enumerate(data.get("parts") or [], start=1):
+        for part in data.get("parts") or []:
             part_id = part.get("id")
-            if not part_id:
-                continue
             part_title = (part.get("title") or part.get("original_title") or "").strip()
-            if not part_title:
-                part_title = f"Фильм TMDB {part_id}"
+            release_date = str(part.get("release_date") or "").strip()
+            # В TMDB встречаются анонсированные/пустые заглушки без названия или даты
+            # (например «Моана 3» без release_date) — такие части не импортируем.
+            if not part_id or not part_title or not safe_year(release_date):
+                continue
             original = (part.get("original_title") or "").strip()
             titles: list[ProviderTitle] = []
             if original and original.casefold() != part_title.casefold():
@@ -328,13 +329,13 @@ class TmdbProvider(Provider):
                     title=part_title,
                     template="movie",
                     relation_type="contains",
-                    year=safe_year(part.get("release_date")),
+                    year=safe_year(release_date),
                     description=(part.get("overview") or "").strip() or None,
                     external_ids=[
                         ProviderExternalId("tmdb", f"movie:{part_id}", f"{TMDB_WEB_BASE}/movie/{part_id}")
                     ],
                     titles=titles,
-                    position=position,
+                    position=len(related) + 1,
                     image_url=_image_url(part.get("poster_path")),
                 )
             )

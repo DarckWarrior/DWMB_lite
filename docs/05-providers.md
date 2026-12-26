@@ -6,11 +6,12 @@
 
 - Каждый адаптер реализует `Provider` (`providers/base.py`): `search(query, template, limit)` → `list[ProviderCandidate]`, `fetch(external_id, template)` → `ProviderPayload`.
 - `ProviderPayload` содержит нормализованные поля (`title`, `description`, `year`, `end_year`, `poster_url`, `meta`, `titles`, `external_ids`), список связанных сущностей `related` (`RelatedEntity`: шаблон, тип связи, позиция, атрибуты, внешние ID, метаданные) и `raw` — исходный ответ.
-- HTTP-клиент — `httpx.AsyncClient` с таймаутом `PROVIDER_REQUEST_TIMEOUT` (по умолчанию 25 с), User-Agent из `MUSICBRAINZ_USER_AGENT`. Повторы при 429/5xx/сетевых ошибках с экспоненциальной паузой (учитывается `Retry-After`), для 429 — до нескольких попыток.
+- HTTP-клиент — `httpx.AsyncClient` с таймаутом `PROVIDER_REQUEST_TIMEOUT` (по умолчанию 25 с), User-Agent из `MUSICBRAINZ_USER_AGENT`. Ретраи `Provider._get_json`: до 5 попыток (`DEFAULT_RETRIES=5`) при 429, 5xx, таймаутах и сетевых ошибках; экспоненциальная пауза с джиттером (`backoff_delay`, максимум 20 с), для 429/503 учитывается `Retry-After` (число секунд или HTTP-дата, ограничение 30 с). 400/404 и прочие 4xx не повторяются. Сообщения об ошибках понятные: «превышен лимит запросов к провайдеру», «сервер провайдера временно недоступен», «превышено время ожидания ответа», «сетевая ошибка» с номером попытки.
 - Сырые ответы кэшируются в `source_records` (уникальность `entity_id, provider, external_id`), повторный импорт обновляет кэш.
 - При импорте `related`-сущности ищутся по внешнему ID, затем по нормализованному названию/шаблону; при отсутствии создаются. Дубли не создаются. Недопустимые связи пропускаются с предупреждением в отчёте.
 - `mode=fill_empty` (по умолчанию) не перезаписывает ручные значения и уже заполненные поля; `mode=overwrite` перезаписывает поля провайдера (описание, год, `poster_url`, ключи `meta`, обложку).
-- Обложка скачивается при `download_media=true`: проверяется Pillow, сохраняется оригинал + превью 420×630, в БД — `media_assets`; при `overwrite` заменяется. Для связанных сущностей (фото персон из TMDB `profile_path`, постеры частей коллекций и т. п.) обложки тоже сохраняются локально (`fetch_and_store_image(..., replace=False)`): уже загруженный файл повторно не скачивается, пустая обложка персоны заполняется при следующем импорте/обновлении фильма.
+- Обложка скачивается при `download_media=true`: проверяется Pillow, сохраняется оригинал + превью 420×630, в БД — `media_assets`; при `overwrite` заменяется. Для связанных сущностей (фото персон из TMDB `profile_path`, постеры частей коллекций, обложки клипов, портреты исполнителей и т. п.) обложки тоже сохраняются локально (`fetch_and_store_image(..., replace=False)`): уже загруженный файл повторно не скачивается, пустая обложка персоны заполняется при следующем импорте/обновлении фильма.
+- Фолбэки обложек: у исполнителя без обложки ищется портрет в Deezer (точное совпадение нормализованного имени, при равенстве — больше фанатов/альбомов, `picture_xl`); у песни без обложки берётся локальный файл обложки альбома (`copy_image_asset`) или скачивается `poster_url` альбома; сохранённая обложка альбома распространяется на все связанные с ним песни без обложек.
 - Ошибки провайдера не роняют пакет: элемент попадает в `errors` отчёта, остальные продолжают обрабатываться.
 
 ## TMDB — основной для видео
@@ -22,7 +23,7 @@
 - **Загрузка:** 
   - `movie:{id}` — `/movie/{id}?language=ru-RU&append_to_response=credits,external_ids,images,release_dates`; название, оригинальное название, описание, год, длительность, жанры, страны, студия, возрастной рейтинг, постер `w500`, внешние ID (`imdb`), связанные люди: режиссёры (`directed_by`), сценаристы (`written_by`), актёры (`starring`, `attributes.character`). У людей из `credits`/`created_by` берётся `profile_path` → `image_url` (обложка персоны).
   - `tv:{id}` — `/tv/{id}?...&append_to_response=credits,external_ids,content_ratings,images`; плюс `seasons_count`, `episodes_count`, статус, сеть; связанные люди аналогично.
-  - `collection:{id}` (шаблон `franchise`) — `/collection/{id}?language=ru-RU`: название, описание (`overview`), постер коллекции; `parts` → связанные фильмы (`movie`, связь `contains`, `position` по порядку, год, описание, постер `image_url`, внешние ID `tmdb movie:{id}`). Связь франшиза → фильм допустима (`contains`), части создаются/обновляются при импорте.
+  - `collection:{id}` (шаблон `franchise`, отображается как «Коллекция») — `/collection/{id}?language=ru-RU`: название, описание (`overview`), постер коллекции; `parts` → связанные фильмы (`movie`, связь `contains`, `position` по порядку, год, описание, постер `image_url`, внешние ID `tmdb movie:{id}`). Связь коллекция → фильм допустима (`contains`), части создаются/обновляются при импорте. Пустые заглушки без названия или `release_date` (например, анонсированная «Моана 3» с пустой датой) отбрасываются, позиции оставшихся частей перенумеровываются подряд. В карточке коллекции состав можно дополнять существующими сущностями и удалять лишние.
   - Эпизоды отдельно: `fetch_tv_season(tv_id, season_number)` → `/tv/{id}/season/{n}`; каждый эпизод — `ProviderPayload` шаблона `episode` с `season_number`, `episode_number`, `air_date`, длительностью и связью `contains` от сериала.
 - **Внешние ID TMDB** всегда с префиксом типа: `movie:27205`, `tv:1396`, `episode:1396:1:1` (для эпизодов при импорте сезона используется `episode:{tv_id}:{season}:{episode}`).
 - **Аниме:** отдельной категории в TMDB нет; при импорте аниме укажите категорию `anime-film`/`anime-series` (она задаёт шаблон `movie`/`series`), и сущность не попадёт в поиск по `film`/`series`.
@@ -54,12 +55,27 @@
   - `album` → `/release-group?query=...` (кандидат: release-group MBID, название, исполнитель, год, обложка CAA `front-500`);
   - `song` → `/recording?query=...` (кандидат: recording MBID, название, исполнитель).
 - **Загрузка (`fetch` требует `template`!):**
-  - `artist` → `/artist/{mbid}?inc=genres+tags+url-rels`: имя, годы активности, страна, жанры, уточнение. Полная дискография **не** загружается автоматически.
+  - `artist` → `/artist/{mbid}?inc=artist-rels+genres+tags+url-rels`: имя, годы активности, страна, жанры, уточнение; состав группы — отношения MusicBrainz `member of band` (`artist` типа Person) преобразуются в связанные сущности `person` со связью `member_of` (`attributes`: `roles` из `attributes`, `begin`, `end`, `ended`) и внешним ID MusicBrainz. Несколько участников создаются/переиспользуются без дублей. Обложка: Cover Art Archive (если у исполнителя она есть), иначе портрет из Deezer.
   - `album` → `/release/{mbid}?inc=recordings+artist-credits+labels+release-groups+genres+tags`: название, дата, лейбл, тип релиза, жанры, длительность, `track_count`/`disc_count`; связанные: исполнитель (`performed_by`) и треки (`contains` с `disc_number`, `track_number`, `duration_seconds`, `position`). Обложка — Cover Art Archive `https://coverartarchive.org/release/{mbid}/front-500`.
-  - `song` → `/recording/{mbid}?inc=artist-credits+releases+genres+tags+isrcs`: название, длительность, жанры, исполнитель (`performed_by`), список релизов в `meta.appears_on`.
+  - `song` → `/recording/{mbid}?inc=artist-credits+releases+genres+tags+isrcs`: название, длительность, жанры, исполнитель (`performed_by`), список релизов в `meta.appears_on`. Если у песни нет своей обложки, берётся обложка альбома, в который она входит; при сохранении обложки альбома она копируется всем его песням без обложки.
+- **Обложки:** сохранённая обложка альбома копируется песням треклиста (локальный файл, без повторного скачивания); если Cover Art Archive отдаёт 404/ошибку, альбом остаётся без локального файла, но песня может получить обложку из другого альбома, где она встречается.
 - **Важно:** для альбома `external_id` — MBID релиза (`release`); поиск альбомов (`/release`) возвращает именно его. Для песен — MBID записи (`recording`). Один и тот же `recording` может входить в несколько альбомов: при импорте трек ищется по внешнему ID и не дублируется, а ребро `contains` добавляется к каждому альбому с собственными `disc_number`/`track_number`.
 - **Автопоиск альбомов исполнителя:** `services.enrichment.search_artist_releases(session, settings, entity_id=..., limit=50)` находит MBID исполнителя из `external_ids` (`provider="musicbrainz"`) либо ищет артиста в MusicBrainz (порог сходства названия ≥ 0.8) и запрашивает `/release?query=arid:{artist_mbid}`; кандидаты сортируются по году (новые сверху) и названию. В веб-карточке исполнителя кнопка «Найти и загрузить альбомы и песни» показывает список с чекбоксами, а `POST /entity/{id}/load-releases` ставит фоновое задание `import_batch` на выбранные альбомы (каждый альбом — вместе со всеми треками).
 - **Правило наполнения:** по умолчанию добавляются только явно перечисленные альбомы; полная дискография — только по явной команде пользователя. Плоские списки треков (100–200) лучше группировать по альбомам/исполнителям, чтобы не терять связи.
+
+## iTunes / Apple Music — клипы
+
+- **Ключ:** не требуется.
+- **Шаблон:** `clip` (системная категория «Клип», раздел «Фильмы и клипы»).
+- **Поиск:** `GET https://itunes.apple.com/search?term=...&media=musicVideo&entity=musicVideo&country=RU&limit=...`; `external_id` кандидата — `clip:{trackId}`, `subtitle` — исполнитель, `year` из `releaseDate`, `image_url` — обложка (`artworkUrl100` заменяется на `600x600bb`).
+- **Загрузка:** `GET /lookup?id={trackId}&entity=musicVideo&country=RU`: название (`trackName`), описание (`longDescription`/`shortDescription`), год и `meta.release_date` (`YYYY-MM-DD`), `meta.duration_seconds` из `trackTimeMillis`, `meta.genres` из `primaryGenreName`, `meta.preview_url` (`previewUrl`), обложка; внешний ID `itunes clip:{trackId}` + URL `trackViewUrl`. Связанная сущность — исполнитель (`related`, шаблон `artist`, связь `performed_by`, внешний ID `itunes artist:{artistId}` + `artistViewUrl`), при совпадении названия переиспользуется существующий `artist` (например, Lumen), без дубля.
+- **Обложка** клипа скачивается локально (`posters/{id}/...`); у исполнителя без обложки срабатывает фолбэк Deezer.
+
+## Deezer — портреты исполнителей (вспомогательный)
+
+- **Ключ:** не требуется. Не участвует в `/providers` и поиске кандидатов; используется сервисом обогащения `DeezerCoverProvider.find_artist_image`.
+- **Запрос:** `GET https://api.deezer.com/search/artist?q={name}&limit=10`; выбирается только точное совпадение нормализованного имени (при равенстве — максимум `nb_fan`, затем `nb_album`), берётся `picture_xl` (запасные `picture_big`/`picture_medium`).
+- **Когда:** при импорте/обогащении исполнителя, у которого после MusicBrainz/Cover Art Archive нет локальной обложки; портрет сохраняется в `media_assets` с `provider=deezer`.
 
 ## OMDb — внешние рейтинги (опционально)
 
@@ -85,7 +101,11 @@ curl -sS http://127.0.0.1:8000/api/v1/providers | python -m json.tool
 
 ## Тестирование без сети
 
-В тестах HTTP-транспорт подменяется: `monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())`, где `mock_client()` использует `httpx.MockTransport` с обработчиком из `tests/test_providers.py` (фикстуры TMDB, Open Library, Google Books, MusicBrainz, OMDb, PNG-обложка). Для провайдеров с ключом в тестах задаётся `settings.tmdb_api_key = "test-key"` и т. п.
+В тестах HTTP-транспорт подменяется: `monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())`, где `mock_client()` использует `httpx.MockTransport` с обработчиком из `tests/test_providers.py` (фикстуры TMDB, Open Library, Google Books, MusicBrainz с `artist-rels`/`member of band`, iTunes, Deezer, OMDb, PNG-обложка). Для провайдеров с ключом в тестах задаётся `settings.tmdb_api_key = "test-key"` и т. п. Ретраи проверяются отдельным тестом с подменой `provider_base._sleep` и `backoff_delay` (429 + `Retry-After`, 5xx, таймауты, сетевые ошибки, 400/404).
+
+## Проверка конфигурации в интерфейсе
+
+Страница `/settings/providers` показывает провайдеров, переменные окружения и статус ключа (`задана` / `не задана`, «без ключа» для опционального ключа) без раскрытия значений; там же подсказки, какие переменные добавить в `.env` и пересобрать контейнеры (`docker compose up -d --build`).
 
 ## Добавление нового провайдера
 

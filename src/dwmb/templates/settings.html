@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Настройки — DWMB{% endblock %}
+
+{% block content %}
+<h1 class="page-title mb-1">Настройки</h1>
+<p class="muted mb-4">Связи, подключение провайдеров и оформление медиатеки.</p>
+
+<div class="settings-grid">
+  <a href="/settings/relations" class="card-panel settings-card">
+    <div class="settings-card-icon" aria-hidden="true">⇄</div>
+    <div>
+      <div class="settings-card-title">Связи</div>
+      <div class="muted small mt-1">Создание, редактирование и удаление связей между сущностями.</div>
+      <div class="small mt-2"><span class="chip">{{ relations_total }} связей</span></div>
+    </div>
+  </a>
+  <a href="/settings/providers" class="card-panel settings-card">
+    <div class="settings-card-icon" aria-hidden="true">☁</div>
+    <div>
+      <div class="settings-card-title">Провайдеры</div>
+      <div class="muted small mt-1">Статус ключей и инструкции по подключению внешних источников.</div>
+      <div class="small mt-2">
+        <span class="chip {% if providers_configured == providers_total %}chip-ok{% else %}chip-warn{% endif %}">
+          настроено {{ providers_configured }} из {{ providers_total }}
+        </span>
+      </div>
+    </div>
+  </a>
+  <a href="/settings/interface" class="card-panel settings-card">
+    <div class="settings-card-icon" aria-hidden="true">🎨</div>
+    <div>
+      <div class="settings-card-title">Интерфейс</div>
+      <div class="muted small mt-1">Настройки отображения и темы (раздел зарезервирован).</div>
+      <div class="small mt-2"><span class="chip">скоро</span></div>
+    </div>
+  </a>
+</div>
+
+<p class="muted small mt-4 mb-0">
+  Настройки провайдеров задаются в файле <code>.env</code> рядом с проектом; после изменения ключей пересоберите и перезапустите контейнеры.
+</p>
+{% endblock %}

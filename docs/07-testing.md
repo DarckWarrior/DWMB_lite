@@ -30,51 +30,56 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (30 тестов)
+## Что покрыто (35 тестов)
 
 ### `tests/test_core_api.py` (4)
 
 - `test_health` — `/healthz`.
-- `test_default_categories_and_lists` — 15 системных категорий, 9 списков, справочник типов связей.
+- `test_default_categories_and_lists` — системные категории (включая `clip` и переименованную `franchise` → «Коллекция»), 9 списков, справочник типов связей (включая `member_of`).
 - `test_create_entity_dedup_and_detail` — создание сущности, альтернативные названия, внешние ID, 409 `possible_duplicate`, `force=true`, `POST /dedup/check`.
 - `test_anime_not_in_film_search` — аниме-фильм не попадает в поиск по категории `film`, но находится по `anime-film` и разделу `video`.
 
-### `tests/test_features.py` (5)
+### `tests/test_features.py` (6)
 
 - `test_relations_rules_and_cycles` — допустимые пары шаблонов, запрет самосвязей/недопустимых рёбер/дублей, `related_to`.
-- `test_relation_edit_delete_and_category_custom` — пользовательская категория, удаление связи, защита системной категории.
+- `test_relation_edit_delete_and_category_custom` — пользовательская категория, `PATCH /relations/{id}` (позиция/атрибуты, частичное обновление, 404), удаление связи, защита системной категории.
+- `test_clip_member_of_and_collection_renaming` — системные категории «Клип»/«Коллекция», `member_of` (artist → person, обратная подпись «входит в состав»), запрет неверного направления, `performed_by` для клипа, `contains` коллекции с клипом.
 - `test_lists_ratings_reviews` — пользовательские списки, bulk-добавление, даты членства, оценки 1..10, рецензии (ручные/внешние/с `external_id`), системные списки.
 - `test_search_filters_fuzzy_and_sort` — FTS, фильтры (категория, раздел, годы, жанр, страна, список, оценка, персона), нечёткий поиск (опечатки), сортировки, пагинация.
 - `test_merge_entities` — `POST /entities/merge`: перенос связей/названий/внешних ID/рецензий/списков/медиа, удаление источника, пересборка документов.
 
-### `tests/test_providers.py` (9)
+### `tests/test_providers.py` (11)
 
-Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client`; фикстуры повторяют ответы TMDB, Open Library, Google Books, MusicBrainz и OMDb, PNG-обложка генерируется Pillow.
+Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client`; фикстуры повторяют ответы TMDB (включая пустую часть коллекции «Моана 3» без даты), Open Library, Google Books, MusicBrainz (включая `member of band`), iTunes, Deezer и OMDb, PNG-обложка генерируется Pillow.
 
 - `test_tmdb_provider_mapping` — поиск/загрузка фильма и сериала TMDB.
 - `test_apply_tmdb_creates_people_media_and_protects_manual` — создание людей, связей, сохранение обложки и превью; обложки персон (`profile_path`) скачиваются локально; `fill_empty` не перезаписывает ручные поля, `overwrite` перезаписывает.
-- `test_tmdb_collection_franchise_and_artist_releases` — поиск/загрузка коллекции TMDB (`collection:10`) как франшизы с описанием/обложкой и связями `contains` на части; идемпотентный повтор; поиск релизов исполнителя MusicBrainz (`arid:{mbid}`) с сортировкой по году.
-- `test_apply_album_songs_artist_and_reuse` — альбом, треки, исполнитель; повторный импорт переиспользует песни, новый альбом добавляет своё ребро `contains` с номерами.
+- `test_tmdb_collection_franchise_and_artist_releases` — поиск/загрузка коллекции TMDB (`collection:10`) как коллекции (`franchise`) с описанием/обложкой и связями `contains` на части; пустая часть без названия/даты отбрасывается, позиции перенумерованы; идемпотентный повтор; поиск релизов исполнителя MusicBrainz (`arid:{mbid}`) с сортировкой по году.
+- `test_apply_album_songs_artist_and_reuse` — альбом, треки, исполнитель; обложка альбома копируется песням; песня без обложки восстанавливает её из альбома при обогащении; повторный импорт переиспользует песни, новый альбом добавляет своё ребро `contains` с номерами.
 - `test_apply_book_and_enrich_with_google_books` — книга из Open Library + обогащение из Google Books (страницы, ISBN, издательство).
-- `test_openlibrary_and_googlebooks_providers_mapping`, `test_musicbrainz_provider_mapping` — маппинг провайдеров.
+- `test_openlibrary_and_googlebooks_providers_mapping`, `test_musicbrainz_provider_mapping` — маппинг провайдеров; `fetch_artist` возвращает участников `member_of` с ролями/годами и внешними ID.
+- `test_itunes_clip_provider_and_apply` — поиск/загрузка клипа iTunes (`clip:1516825825`), метаданные (жанр, дата, длительность, превью), обложка, связь `performed_by` с исполнителем и фолбэк обложки исполнителя из Deezer.
+- `test_provider_retry_after_backoff_and_errors` — `_get_json`: `Retry-After` числом и HTTP-датой, 5xx с экспоненциальным backoff, лимит попыток и 30 с, таймауты, сетевые ошибки, 404/400 без повторов, парсинг `parse_retry_after`.
 - `test_provider_search_api_and_apply_endpoint` — `/providers`, `/providers/search`, `/providers/apply`, `/providers/enrich` (задание), `/providers/load-episodes` и `/providers/load-episodes/async`, OMDb-рейтинги.
 - `test_import_batch_dry_run_commit_idempotent_and_resolve` — `dry_run` ничего не пишет, commit создаёт, повторный импорт обновляет, `/import/resolve`, пакетный endpoint и фоновое задание `import_batch`.
 
-### `tests/test_web.py` (12)
+### `tests/test_web.py` (14)
 
-- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, статика, 404.
+- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`), статика, 404.
 - `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование, ошибки валидации.
-- `test_web_entity_card_actions` — рейтинг, рецензии, списки, связи, загрузка постера, удаление.
-- `test_web_music_cards` — карточка исполнителя (спойлеры альбомов с треками), альбома, песни.
-- `test_web_series_franchise_audiobook_cards` — сериал (загрузка эпизодов заданием и отображение по сезонам), франшиза (состав и порядок), аудиокнига (вариант книги, описание первоисточника).
+- `test_web_entity_card_actions` — рейтинг, рецензии, списки, связи (ленивый блок и партиал, добавление/редактирование/удаление через UI), загрузка постера, удаление.
+- `test_web_music_cards` — карточка исполнителя (спойлеры альбомов с треками), альбома, песни (ленивые связи «Входит в»).
+- `test_web_series_franchise_audiobook_cards` — сериал (загрузка эпизодов заданием и отображение по сезонам), коллекция (состав, порядок и inline-добавление существующей сущности), аудиокнига (вариант книги, описание первоисточника).
 - `test_web_import_and_jobs` — HTMX-импорт (`/import/search`, `/import/apply`, `/import/batch` dry-run и commit, `/import/resolve`), enrich-задание, `load_episodes`, reindex, удаление задания.
 - `test_web_lists_categories_and_stats` — создание/переименование/удаление списков, даты членства, категории, статистика и ссылки на поиск.
 - `test_web_search_filters_fuzzy_and_pagination` — поиск через UI, фильтры, сортировки, пагинация.
 - `test_web_merge_route` — объединение дублей из UI.
-- `test_web_header_and_relation_order` — пункт меню «Кино/Аниме» без бренда в шапке, единый порядок групп связей (связанные, режиссёры, актёры).
-- `test_web_import_htmx_bulk_and_franchise` — поиск коллекций TMDB для франшизы, HTMX-импорт без перехода на карточку (ссылка в новом окне), массовый импорт отмеченных чекбоксов заданием `import_batch`, опрос `/jobs/{id}/status`, локальные обложки персон.
+- `test_web_header_and_relation_order` — пункты меню «Фильмы/Клипы» и «Коллекции», шестерёнка настроек, единый порядок групп связей (связанные, режиссёры, актёры) в ленивом партиале.
+- `test_web_import_htmx_bulk_and_franchise` — поиск коллекций TMDB для категории «Коллекция», HTMX-импорт без перехода на карточку (ссылка в новом окне), массовый импорт отмеченных чекбоксов заданием `import_batch`, опрос `/jobs/{id}/status`, локальные обложки персон.
 - `test_web_artist_album_search_and_bulk_load` — карточка исполнителя: поиск альбомов (`/artist-releases`), загрузка выбранных альбомов с треками (`/load-releases` → `import_batch`), статус задания со ссылками.
-- В `test_web_entity_card_actions` проверяются: блок «Загрузить обложку» сразу под постером (выше рейтинга), списки одной строкой с tooltip даты и без формы даты в карточке (даты редактируются только на странице списка).
+- `test_web_settings_hub_relations_and_providers` — хаб настроек, `/settings/relations` (фильтры, создание/ошибки/редактирование/удаление связи), `/settings/providers` (статус ключей без раскрытия значения, «без ключа»/«задана»), `/settings/interface`.
+- `test_web_artist_members_clip_card_and_lazy_relations` — блок «Состав» исполнителя (`member_of` с ролями/годами), обратная сторона у персоны, карточка клипа (`release_date`, длительность, жанры, превью, `performed_by`), ленивые связи и 404 партиала.
+- В `test_web_entity_card_actions` проверяются: блок «Загрузить обложку» сразу под постером (выше рейтинга), списки одной строкой с tooltip даты и без формы даты в карточке (даты редактируются только на странице списка), отсутствие групп связей в первичном HTML карточки.
 
 ## CI
 
@@ -102,7 +107,7 @@ docker compose -p dwmb-smoke logs migrate
 docker compose -p dwmb-smoke down -v
 ```
 
-Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `b9dcb7fd878b`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB v0.2"}`.
+Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `c7a1e4f2b9d0`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB v0.2"}`.
 
 ## Нагрузочный тест
 

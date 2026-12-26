@@ -33,6 +33,7 @@ from dwmb.providers import (
     providers_for_template,
 )
 from dwmb.providers.base import ProviderPayload, RelatedEntity
+from dwmb.providers.deezer import DeezerCoverProvider
 from dwmb.providers.musicbrainz import MusicBrainzProvider
 from dwmb.providers.omdb import OmdbProvider
 from dwmb.providers.tmdb import TmdbProvider
@@ -55,7 +56,7 @@ from dwmb.services.entities import (
     resolve_category,
 )
 from dwmb.services.errors import DomainError
-from dwmb.services.media import fetch_and_store_image
+from dwmb.services.media import copy_image_asset, existing_asset, fetch_and_store_image
 from dwmb.services.search import refresh_search_document
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ DEFAULT_CATEGORY_BY_TEMPLATE: dict[str, str] = {
     "song": "song",
     "person": "person",
     "franchise": "franchise",
+    "clip": "clip",
 }
 
 _LATER_YEAR_TOLERANCE = 1
@@ -455,6 +457,131 @@ async def _apply_omdb_ratings(
     return warnings
 
 
+async def _ensure_artist_cover(
+    session: AsyncSession,
+    settings: Settings,
+    client: httpx.AsyncClient,
+    artist: Entity,
+    warnings: list[str],
+) -> Any:
+    """Если у исполнителя нет локальной обложки — ищет портрет в Deezer."""
+    existing = await existing_asset(session, artist.id, "poster")
+    if existing is not None:
+        return existing
+    try:
+        provider = DeezerCoverProvider(settings, client)
+        image_url = await provider.find_artist_image(artist.title)
+    except ProviderError as exc:
+        warnings.append(f"Обложка исполнителя «{artist.title}»: {exc}")
+        return None
+    if not image_url:
+        return None
+    asset, warning = await fetch_and_store_image(
+        session,
+        artist,
+        client,
+        image_url,
+        provider="deezer",
+        role="poster",
+        replace=False,
+    )
+    if warning:
+        warnings.append(f"Обложка исполнителя «{artist.title}»: {warning}")
+    if asset is not None:
+        if not artist.poster_url:
+            artist.poster_url = image_url
+            await session.flush()
+        return asset
+    return None
+
+
+async def _find_album_cover_for_song(
+    session: AsyncSession,
+    client: httpx.AsyncClient,
+    song: Entity,
+    warnings: list[str],
+) -> Any:
+    """Ищет обложку песни у альбомов, в которые она входит (сначала локальные файлы)."""
+    existing = await existing_asset(session, song.id, "poster")
+    if existing is not None:
+        return existing
+    albums = (
+        await session.scalars(
+            select(Entity)
+            .join(EntityRelation, EntityRelation.from_entity_id == Entity.id)
+            .join(Category, Category.id == Entity.category_id)
+            .where(
+                EntityRelation.to_entity_id == song.id,
+                EntityRelation.relation_type == "contains",
+                Category.template == "album",
+            )
+            .order_by(Entity.id)
+        )
+    ).all()
+    last_warning: str | None = None
+    for album in albums:
+        asset = await existing_asset(session, album.id, "poster")
+        if asset is not None:
+            copied = await copy_image_asset(session, asset, song)
+            if copied is not None:
+                if not song.poster_url:
+                    song.poster_url = album.poster_url or asset.source_url
+                    await session.flush()
+                return copied
+        if album.poster_url:
+            fetched, warning = await fetch_and_store_image(
+                session,
+                song,
+                client,
+                album.poster_url,
+                provider="album",
+                role="poster",
+                replace=False,
+            )
+            if fetched is not None:
+                if not song.poster_url:
+                    song.poster_url = album.poster_url
+                    await session.flush()
+                return fetched
+            if warning:
+                last_warning = warning
+    if last_warning:
+        warnings.append(f"Обложка песни «{song.title}»: не найдена у альбомов ({last_warning})")
+    return None
+
+
+async def _propagate_album_cover(
+    session: AsyncSession,
+    album: Entity,
+) -> int:
+    """Копирует локальную обложку альбома песням, у которых обложки ещё нет."""
+    asset = await existing_asset(session, album.id, "poster")
+    if asset is None:
+        return 0
+    songs = (
+        await session.scalars(
+            select(Entity)
+            .join(EntityRelation, EntityRelation.to_entity_id == Entity.id)
+            .where(
+                EntityRelation.from_entity_id == album.id,
+                EntityRelation.relation_type == "contains",
+            )
+            .order_by(EntityRelation.position, Entity.id)
+        )
+    ).all()
+    copied_count = 0
+    for song in songs:
+        if await existing_asset(session, song.id, "poster") is not None:
+            continue
+        copied = await copy_image_asset(session, asset, song)
+        if copied is not None:
+            copied_count += 1
+            if not song.poster_url:
+                song.poster_url = album.poster_url or asset.source_url
+                await session.flush()
+    return copied_count
+
+
 async def apply_provider_item(
     session: AsyncSession,
     settings: Settings,
@@ -656,6 +783,8 @@ async def apply_provider_item(
                 )
                 if related_media_warning:
                     warnings.append(f"Обложка «{related_entity.title}»: {related_media_warning}")
+            if download_media and related_entity.category.template == "artist":
+                await _ensure_artist_cover(session, settings, client, related_entity, warnings)
 
         # Обложка.
         if download_media and payload.image_url:
@@ -677,6 +806,25 @@ async def apply_provider_item(
                 warnings.append(media_warning)
         elif download_media and not payload.image_url:
             report["media_action"] = "no_image"
+
+        target_template = target.category.template
+        if download_media and target_template == "artist":
+            fallback_asset = await _ensure_artist_cover(session, settings, client, target, warnings)
+            if fallback_asset is not None:
+                report["media_path"] = fallback_asset.path
+                report["media_action"] = "stored"
+        elif download_media and target_template == "album":
+            if await existing_asset(session, target.id, "poster") is not None:
+                await _propagate_album_cover(session, target)
+        elif (
+            download_media
+            and target_template == "song"
+            and await existing_asset(session, target.id, "poster") is None
+        ):
+            fallback_asset = await _find_album_cover_for_song(session, client, target, warnings)
+            if fallback_asset is not None:
+                report["media_path"] = fallback_asset.path
+                report["media_action"] = "stored"
 
         await session.flush()
         await refresh_search_document(session, target.id)

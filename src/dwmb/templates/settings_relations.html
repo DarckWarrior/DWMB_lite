@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% from "_macros.html" import entity_datalist %}
+{% block title %}Связи — настройки — DWMB{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div>
+    <h1 class="page-title mb-1">Связи</h1>
+    <p class="muted mb-0">Редактирование графа связей всех сущностей.</p>
+  </div>
+  <a href="/settings" class="btn btn-sm btn-outline-light ms-auto">← Настройки</a>
+</div>
+
+<section class="card-panel mb-4">
+  <h2 class="section-heading mt-0">Добавить связь</h2>
+  <form method="post" action="/settings/relations" class="row g-2">
+    <div class="col-md-3">
+      <label class="form-label small">От сущности</label>
+      <input name="from_entity_ref" list="entity-options" class="form-control form-control-sm"
+             placeholder="Название или #ID" required autocomplete="off">
+    </div>
+    <div class="col-md-2">
+      <label class="form-label small">Тип связи</label>
+      <select name="relation_type" class="form-select form-select-sm" required>
+        {% for option in relation_type_options %}
+          <option value="{{ option.code }}">{{ option.label }} ({{ option.code }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label small">К сущности</label>
+      <input name="to_entity_ref" list="entity-options" class="form-control form-control-sm"
+             placeholder="Название или #ID" required autocomplete="off">
+    </div>
+    <div class="col-md-1">
+      <label class="form-label small">Позиция</label>
+      <input name="position" type="number" class="form-control form-control-sm" placeholder="—">
+    </div>
+    <div class="col-md-3 d-flex align-items-end">
+      <button type="submit" class="btn btn-sm btn-accent w-100">Создать связь</button>
+    </div>
+    <div class="col-12">
+      <label class="form-label small">Метаданные связи (JSON, необязательно)</label>
+      <input name="attributes" class="form-control form-control-sm font-monospace"
+             placeholder='{"character": "Дом Кобб"}'>
+    </div>
+  </form>
+</section>
+
+<section class="card-panel mb-4">
+  <form method="get" action="/settings/relations" class="row g-2 align-items-end">
+    <div class="col-md-4">
+      <label class="form-label small" for="rel-type-filter">Тип связи</label>
+      <select id="rel-type-filter" name="relation_type" class="form-select form-select-sm">
+        <option value="">Все типы</option>
+        {% for option in relation_type_options %}
+          <option value="{{ option.code }}" {% if relation_type == option.code %}selected{% endif %}>{{ option.label }} ({{ option.code }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-5">
+      <label class="form-label small" for="rel-q">Поиск по названию сущности</label>
+      <input id="rel-q" name="q" value="{{ q }}" class="form-control form-control-sm" placeholder="Название источника или цели">
+    </div>
+    <div class="col-md-3 d-flex gap-2">
+      <button type="submit" class="btn btn-sm btn-accent flex-grow-1">Фильтр</button>
+      {% if relation_type or q %}<a href="/settings/relations" class="btn btn-sm btn-outline-light">Сброс</a>{% endif %}
+    </div>
+  </form>
+</section>
+
+<h2 class="section-heading">
+  Найдено связей <span class="muted small fw-normal">{{ relations|length }}{% if relations|length >= 500 %} (показаны первые 500){% endif %}</span>
+</h2>
+
+{% if relations %}
+<div class="relations-admin-list">
+  {% for rel in relations %}
+  <article class="card-panel relation-admin-card">
+    <div class="relation-admin-main">
+      <div class="relation-admin-edge">
+        <a href="/entity/{{ rel.from.id }}">{{ rel.from.title }}</a>
+        <span class="relation-admin-arrow" title="{{ rel.type_label }}">→</span>
+        <span class="chip">{{ rel.type_label }}</span>
+        <span class="relation-admin-arrow">→</span>
+        <a href="/entity/{{ rel.to.id }}">{{ rel.to.title }}</a>
+      </div>
+      <div class="muted small mt-1">
+        <span class="font-monospace">{{ rel.relation_type }}</span>
+        · #{{ rel.id }}
+        {% if rel.position is not none %} · позиция {{ rel.position }}{% endif %}
+        {% if rel.attributes %} · <span class="font-monospace">{{ rel.attributes_json }}</span>{% endif %}
+      </div>
+    </div>
+    <details class="relation-edit-details relation-admin-edit">
+      <summary title="Редактировать">✎ Редактировать</summary>
+      <form method="post" action="/relations/{{ rel.id }}/edit" class="relation-edit-form mt-2">
+        <input type="hidden" name="next" value="/settings/relations">
+        <div class="row g-2">
+          <div class="col-md-3">
+            <label class="form-label small">Позиция</label>
+            <input name="position" type="number" class="form-control form-control-sm"
+                   value="{{ rel.position if rel.position is not none else '' }}">
+          </div>
+          <div class="col-md-9">
+            <label class="form-label small">Метаданные связи (JSON)</label>
+            <textarea name="attributes" rows="2" class="form-control form-control-sm font-monospace">{{ rel.attributes_json }}</textarea>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-sm btn-outline-light mt-2">Сохранить</button>
+      </form>
+    </details>
+    <form method="post" action="/relations/{{ rel.id }}/delete" class="relation-admin-delete"
+          onsubmit="return confirm('Удалить связь «{{ rel.type_label }}»?')">
+      <input type="hidden" name="next" value="/settings/relations">
+      <button type="submit" class="btn btn-sm btn-outline-danger">Удалить</button>
+    </form>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<p class="muted">Связей по заданному фильтру нет.</p>
+{% endif %}
+
+{{ entity_datalist(entity_options) }}
+{% endblock %}

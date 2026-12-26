@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from html import unescape
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -86,6 +87,24 @@ def _list_item_titles(html: str) -> list[str]:
         match.strip()
         for match in re.findall(r'<a href="/entity/\d+" class="list-item-title">(.*?)</a>', html, re.S)
     ]
+
+
+def _list_item_numbers(html: str) -> list[int]:
+    return [int(value) for value in re.findall(r'<div class="list-col-num muted">(\d+)</div>', html)]
+
+
+def _sort_links(html: str) -> dict[str, tuple[str, str]]:
+    """Возвращает field -> (href, текст) для кнопок сортировки в шапке таблицы."""
+    links: dict[str, tuple[str, str]] = {}
+    for match in re.finditer(
+        r'<a href="([^"]+)"[^>]*class="list-sort-btn[^"]*"[^>]*data-sort-field="([^"]+)"[^>]*>(.*?)</a>',
+        html,
+        re.S,
+    ):
+        href = unescape(match.group(1))
+        text = " ".join(unescape(re.sub(r"<[^>]+>", "", match.group(3))).split())
+        links[match.group(2)] = (href, text)
+    return links
 
 
 async def _run_next_job(client: AsyncClient, expected_type: str) -> dict[str, Any]:
@@ -1317,7 +1336,8 @@ async def test_web_lists_categories_and_stats(client: AsyncClient) -> None:
     assert _list_item_titles(list_with_item.text) == ["Фильм А"]
     assert 'value="2024-03-01"' in list_with_item.text
     assert "2005" in list_with_item.text
-    assert "Фильм · 2005" in list_with_item.text
+    assert 'class="list-col-category small">Фильм</div>' in list_with_item.text
+    assert 'class="list-col-year small">2005</div>' in list_with_item.text
 
     add_second = await _post(
         client,
@@ -1341,9 +1361,16 @@ async def test_web_lists_categories_and_stats(client: AsyncClient) -> None:
     await client.put(f"/api/v1/entities/{film_v['id']}/rating", json={"score": 9})
     by_rating_desc = await client.get(f"/lists/{custom_list['slug']}?sort=rating_desc")
     assert _list_item_titles(by_rating_desc.text) == ["Фильм В", "Фильм А"]
-    assert "Оценка ↓" in by_rating_desc.text and "Оценка ↑" in by_rating_desc.text
+    assert _sort_links(by_rating_desc.text)["rating"] == (
+        f"/lists/{custom_list['slug']}?sort=rating_asc",
+        "Оценка ↓",
+    )
     by_rating_asc = await client.get(f"/lists/{custom_list['slug']}?sort=rating_asc")
     assert _list_item_titles(by_rating_asc.text) == ["Фильм А", "Фильм В"]
+    assert _sort_links(by_rating_asc.text)["rating"] == (
+        f"/lists/{custom_list['slug']}?sort=rating_desc",
+        "Оценка ↑",
+    )
     api_rating_desc = await client.get(f"/api/v1/lists/{custom_list['slug']}", params={"sort": "rating_desc"})
     assert [item["entity"]["title"] for item in api_rating_desc.json()["items"]] == ["Фильм В", "Фильм А"]
     await client.delete(f"/api/v1/entities/{film_a['id']}/rating")
@@ -1542,6 +1569,224 @@ async def test_web_lists_categories_and_stats(client: AsyncClient) -> None:
     # Ссылка на категорию из статистики действительно фильтрует.
     linked = await client.get("/search?category=film")
     assert set(_card_titles(linked.text)) == {"Фильм А", "Фильм В"}
+
+
+async def test_web_list_sorting_filters_flags_numbering(client: AsyncClient) -> None:
+    beta = await _create(client, category="film", title="Бета", year=2010)
+    alpha = await _create(client, category="film", title="Альфа", year=2005)
+    gamma = await _create(client, category="series", title="Гамма", year=2020)
+    await client.put(f"/api/v1/entities/{beta['id']}/rating", json={"score": 9})
+    await client.put(f"/api/v1/entities/{alpha['id']}/rating", json={"score": 4})
+
+    created = await _post(client, "/lists", {"name": "Проверка списка"})
+    assert _query(_location(created)).get("notice") == "Список создан"
+    custom = next(item for item in await _lists(client) if item["name"] == "Проверка списка")
+    list_id = custom["id"]
+    slug = custom["slug"]
+    for entity, dated in ((beta, "2024-03-10"), (alpha, "2024-01-05"), (gamma, "2024-02-20")):
+        response = await _post(
+            client,
+            f"/lists/{list_id}/items",
+            {"next": f"/lists/{slug}", "entity_ref": f"#{entity['id']}", "dated_at": dated},
+        )
+        assert _query(_location(response)).get("notice") == "Добавлено в список"
+
+    page = await client.get(f"/lists/{slug}")
+    assert page.status_code == 200
+    assert _list_item_titles(page.text) == ["Бета", "Гамма", "Альфа"]
+    assert _list_item_numbers(page.text) == [1, 2, 3]
+    assert '<div class="list-col-num">№</div>' in page.text
+    assert "Записей: 3" in page.text
+
+    # Сортировки и выборки идут в том же порядке, что и поля в строках списка.
+    links = _sort_links(page.text)
+    assert list(links) == ["title", "rating", "category", "year", "dated", "to_download", "downloaded"]
+    assert [text for _, text in links.values()] == [
+        "Название",
+        "Оценка",
+        "Категория",
+        "Год",
+        "Дата ↓",
+        "Скачать",
+        "Скачано",
+    ]
+    filter_labels = [
+        unescape(label) for label in re.findall(r'<span class="filter-label">(.*?)</span>', page.text, re.S)
+    ]
+    assert filter_labels == ["Название", "Оценка", "Категория", "Год", "Дата", "Скачать", "Скачано"]
+    assert 'name="rating" value="9"' in page.text
+    assert 'name="category" value="film"' in page.text
+
+    # Сортировка по названию: одна кнопка, повторное нажатие меняет направление.
+    assert links["title"][0] == f"/lists/{slug}?sort=title_asc"
+    by_title_asc = await client.get(f"/lists/{slug}?sort=title_asc")
+    assert _list_item_titles(by_title_asc.text) == ["Альфа", "Бета", "Гамма"]
+    asc_links = _sort_links(by_title_asc.text)
+    assert asc_links["title"] == (f"/lists/{slug}?sort=title_desc", "Название ↑")
+    assert all(
+        "↑" not in text and "↓" not in text for field, (_, text) in asc_links.items() if field != "title"
+    )
+    by_title_desc = await client.get(asc_links["title"][0])
+    assert _list_item_titles(by_title_desc.text) == ["Гамма", "Бета", "Альфа"]
+    desc_links = _sort_links(by_title_desc.text)
+    assert desc_links["title"] == (f"/lists/{slug}?sort=title_asc", "Название ↓")
+    alias_title = await client.get(f"/lists/{slug}?sort=title")
+    assert _list_item_titles(alias_title.text) == ["Альфа", "Бета", "Гамма"]
+
+    # Сортировка по оценке: переключение одной кнопкой, без оценки — в конце.
+    assert desc_links["rating"][0] == f"/lists/{slug}?sort=rating_desc"
+    by_rating_desc = await client.get(desc_links["rating"][0])
+    assert _list_item_titles(by_rating_desc.text) == ["Бета", "Альфа", "Гамма"]
+    rating_desc_links = _sort_links(by_rating_desc.text)
+    assert rating_desc_links["rating"] == (f"/lists/{slug}?sort=rating_asc", "Оценка ↓")
+    by_rating_asc = await client.get(rating_desc_links["rating"][0])
+    assert _list_item_titles(by_rating_asc.text) == ["Альфа", "Бета", "Гамма"]
+    assert _sort_links(by_rating_asc.text)["rating"] == (
+        f"/lists/{slug}?sort=rating_desc",
+        "Оценка ↑",
+    )
+
+    # Остальные сортировки доступны из шапки таблицы.
+    by_year_desc = await client.get(f"/lists/{slug}?sort=year_desc")
+    assert _list_item_titles(by_year_desc.text) == ["Гамма", "Бета", "Альфа"]
+    by_category = await client.get(f"/lists/{slug}?sort=category_asc")
+    assert by_category.status_code == 200
+    assert len(_list_item_titles(by_category.text)) == 3
+    by_flags = await client.get(f"/lists/{slug}?sort=to_download_desc")
+    assert by_flags.status_code == 200
+
+    # Чекбоксы «Скачать» и «Скачано».
+    assert "Скачать: Бета" in page.text
+    assert "Скачано: Бета" in page.text
+    flag_set = await _post(
+        client,
+        f"/lists/{list_id}/items/{beta['id']}/flags",
+        {"next": f"/lists/{slug}?sort=title_asc", "field": "to_download", "value": "1"},
+    )
+    assert _location(flag_set) == f"/lists/{slug}?sort=title_asc"
+    flag_downloaded = await _post(
+        client,
+        f"/lists/{list_id}/items/{alpha['id']}/flags",
+        {"next": f"/lists/{slug}", "field": "downloaded", "value": "1"},
+    )
+    assert _location(flag_downloaded) == f"/lists/{slug}"
+    await _post(
+        client,
+        f"/lists/{list_id}/items/{alpha['id']}/flags",
+        {"next": f"/lists/{slug}", "field": "to_download", "value": "1"},
+    )
+    api_items = {
+        item["entity_id"]: item for item in (await client.get(f"/api/v1/lists/{list_id}")).json()["items"]
+    }
+    assert api_items[beta["id"]]["to_download"] is True
+    assert api_items[beta["id"]]["downloaded"] is False
+    assert api_items[alpha["id"]]["to_download"] is True
+    assert api_items[alpha["id"]]["downloaded"] is True
+    assert api_items[gamma["id"]]["to_download"] is False
+    assert api_items[gamma["id"]]["downloaded"] is False
+    # Установленная и снятая галочка.
+    await _post(
+        client,
+        f"/lists/{list_id}/items/{gamma['id']}/flags",
+        {"next": f"/lists/{slug}", "field": "to_download", "value": "1"},
+    )
+    gamma_items = {
+        item["entity_id"]: item for item in (await client.get(f"/api/v1/lists/{list_id}")).json()["items"]
+    }
+    assert gamma_items[gamma["id"]]["to_download"] is True
+    uncheck = await _post(
+        client,
+        f"/lists/{list_id}/items/{gamma['id']}/flags",
+        {"next": f"/lists/{slug}", "field": "to_download"},
+    )
+    assert _location(uncheck) == f"/lists/{slug}"
+    api_items = {
+        item["entity_id"]: item for item in (await client.get(f"/api/v1/lists/{list_id}")).json()["items"]
+    }
+    assert api_items[gamma["id"]]["to_download"] is False
+    bad_flag = await _post(
+        client,
+        f"/lists/{list_id}/items/{gamma['id']}/flags",
+        {"next": f"/lists/{slug}", "field": "unknown", "value": "1"},
+    )
+    assert "Неизвестное поле списка" in _query(_location(bad_flag)).get("error", "")
+
+    # Выборки по всем полям и пересчёт количества записей.
+    by_title = await client.get(f"/lists/{slug}", params={"title": "бет"})
+    assert _list_item_titles(by_title.text) == ["Бета"]
+    assert 'Найдено: <strong class="text-warning">1</strong> из 3' in by_title.text
+
+    by_rating_one = await client.get(f"/lists/{slug}", params=[("rating", "9")])
+    assert _list_item_titles(by_rating_one.text) == ["Бета"]
+    assert 'Найдено: <strong class="text-warning">1</strong> из 3' in by_rating_one.text
+    by_rating_two = await client.get(f"/lists/{slug}", params=[("rating", "9"), ("rating", "4")])
+    assert _list_item_titles(by_rating_two.text) == ["Бета", "Альфа"]
+    assert 'Найдено: <strong class="text-warning">2</strong> из 3' in by_rating_two.text
+    by_rating_none = await client.get(f"/lists/{slug}", params={"rating": "none"})
+    assert _list_item_titles(by_rating_none.text) == ["Гамма"]
+    by_rating_combo = await client.get(f"/lists/{slug}", params=[("rating", "9"), ("rating", "none")])
+    assert _list_item_titles(by_rating_combo.text) == ["Бета", "Гамма"]
+
+    by_category_one = await client.get(f"/lists/{slug}", params={"category": "series"})
+    assert _list_item_titles(by_category_one.text) == ["Гамма"]
+    by_category_multi = await client.get(
+        f"/lists/{slug}", params=[("category", "film"), ("category", "series")]
+    )
+    assert set(_list_item_titles(by_category_multi.text)) == {"Бета", "Альфа", "Гамма"}
+
+    by_year = await client.get(f"/lists/{slug}", params={"year_from": 2006, "year_to": 2015})
+    assert _list_item_titles(by_year.text) == ["Бета"]
+    by_dated = await client.get(
+        f"/lists/{slug}", params={"dated_from": "2024-02-01", "dated_to": "2024-02-28"}
+    )
+    assert _list_item_titles(by_dated.text) == ["Гамма"]
+    by_to_download = await client.get(f"/lists/{slug}", params={"to_download": "yes"})
+    assert _list_item_titles(by_to_download.text) == ["Бета", "Альфа"]
+    by_downloaded = await client.get(f"/lists/{slug}", params={"downloaded": "yes"})
+    assert _list_item_titles(by_downloaded.text) == ["Альфа"]
+    by_not_to_download = await client.get(f"/lists/{slug}", params={"to_download": "no"})
+    assert _list_item_titles(by_not_to_download.text) == ["Гамма"]
+    combined = await client.get(
+        f"/lists/{slug}",
+        params={"category": "film", "to_download": "yes", "downloaded": "yes"},
+    )
+    assert _list_item_titles(combined.text) == ["Альфа"]
+    assert 'Найдено: <strong class="text-warning">1</strong> из 3' in combined.text
+
+    # Сортировка, выборки и уведомления сохраняются в редиректах и ссылках.
+    filtered_next = f"/lists/{slug}?sort=title_desc&rating=9"
+    filtered_page = await client.get(filtered_next)
+    assert 'Найдено: <strong class="text-warning">1</strong> из 3' in filtered_page.text
+    filtered_links = _sort_links(filtered_page.text)
+    parsed_title = urlparse(filtered_links["title"][0])
+    assert parsed_title.path == f"/lists/{slug}"
+    assert parse_qs(parsed_title.query) == {"sort": ["title_asc"], "rating": ["9"]}
+    assert '<input type="hidden" name="sort" value="title_desc">' in filtered_page.text
+    date_update = await _post(
+        client,
+        f"/lists/{list_id}/items/{alpha['id']}/date",
+        {"next": filtered_next, "dated_at": "2024-04-02"},
+    )
+    date_location = _location(date_update)
+    assert date_location.count("?") == 1
+    date_query = parse_qs(urlparse(date_location).query)
+    assert date_query["sort"] == ["title_desc"]
+    assert date_query["rating"] == ["9"]
+    assert date_query["notice"] == ["Дата обновлена"]
+    flag_after_filter = await _post(
+        client,
+        f"/lists/{list_id}/items/{alpha['id']}/flags",
+        {"next": filtered_next, "field": "downloaded", "value": "1"},
+    )
+    assert _location(flag_after_filter) == filtered_next
+
+    # HTMX-запрос выборки возвращает только партиал результатов.
+    partial = await client.get(f"/lists/{slug}", params={"rating": "9"}, headers={"HX-Request": "true"})
+    assert partial.status_code == 200
+    assert "<html" not in partial.text
+    assert 'id="list-results"' in partial.text
+    assert 'Найдено: <strong class="text-warning">1</strong> из 3' in partial.text
+    assert _list_item_titles(partial.text) == ["Бета"]
 
 
 async def test_web_search_filters_fuzzy_and_pagination(client: AsyncClient) -> None:

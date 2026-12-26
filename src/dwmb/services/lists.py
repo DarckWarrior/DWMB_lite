@@ -1,20 +1,23 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
+from urllib.parse import urlencode
 
-from sqlalchemy import ColumnElement, delete, func, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from dwmb.db.models import Entity, ListItem, Review, UserList, UserRating
+from dwmb.db.models import Category, Entity, ListItem, Review, UserList, UserRating
 from dwmb.normalize import unique_slug
 from dwmb.schemas import (
     ListCreate,
     ListDetail,
-    ListItemDateUpdate,
     ListItemRead,
+    ListItemUpdate,
     ListRead,
     ListUpdate,
     RatingRead,
@@ -23,6 +26,261 @@ from dwmb.schemas import (
 )
 from dwmb.services.entities import get_entity, to_mini
 from dwmb.services.errors import ConflictError, NotFoundError, ValidationError
+
+DEFAULT_LIST_SORT = "dated_desc"
+LIST_SORT_FIELDS: tuple[tuple[str, str], ...] = (
+    ("title", "Название"),
+    ("rating", "Оценка"),
+    ("category", "Категория"),
+    ("year", "Год"),
+    ("dated", "Дата"),
+    ("to_download", "Скачать"),
+    ("downloaded", "Скачано"),
+)
+_SORT_OPTIONS: dict[str, tuple[str, str]] = {
+    "title_asc": ("title", "asc"),
+    "title_desc": ("title", "desc"),
+    "rating_desc": ("rating", "desc"),
+    "rating_asc": ("rating", "asc"),
+    "category_asc": ("category", "asc"),
+    "category_desc": ("category", "desc"),
+    "year_desc": ("year", "desc"),
+    "year_asc": ("year", "asc"),
+    "dated_desc": ("dated", "desc"),
+    "dated_asc": ("dated", "asc"),
+    "to_download_desc": ("to_download", "desc"),
+    "to_download_asc": ("to_download", "asc"),
+    "downloaded_desc": ("downloaded", "desc"),
+    "downloaded_asc": ("downloaded", "asc"),
+}
+_SORT_ALIASES = {"title": "title_asc"}
+_DEFAULT_SORT_DIRECTIONS = {
+    "title": "asc",
+    "rating": "desc",
+    "category": "asc",
+    "year": "desc",
+    "dated": "desc",
+    "to_download": "desc",
+    "downloaded": "desc",
+}
+
+
+@dataclass(frozen=True)
+class ListFilters:
+    title: str | None = None
+    ratings: tuple[int | None, ...] = ()
+    categories: tuple[str, ...] = ()
+    year_from: int | None = None
+    year_to: int | None = None
+    dated_from: date | None = None
+    dated_to: date | None = None
+    to_download: bool | None = None
+    downloaded: bool | None = None
+
+    @property
+    def active(self) -> bool:
+        return (
+            bool(self.title)
+            or bool(self.ratings)
+            or bool(self.categories)
+            or self.year_from is not None
+            or self.year_to is not None
+            or self.dated_from is not None
+            or self.dated_to is not None
+            or self.to_download is not None
+            or self.downloaded is not None
+        )
+
+    @property
+    def rating_values(self) -> tuple[str, ...]:
+        return tuple("none" if rating is None else str(rating) for rating in self.ratings)
+
+    @property
+    def to_download_param(self) -> str:
+        if self.to_download is None:
+            return ""
+        return "yes" if self.to_download else "no"
+
+    @property
+    def downloaded_param(self) -> str:
+        if self.downloaded is None:
+            return ""
+        return "yes" if self.downloaded else "no"
+
+
+def normalize_list_sort(sort: str | None) -> str:
+    value = (sort or "").strip()
+    value = _SORT_ALIASES.get(value, value)
+    return value if value in _SORT_OPTIONS else DEFAULT_LIST_SORT
+
+
+def list_sort_state(sort: str | None) -> tuple[str, str]:
+    return _SORT_OPTIONS[normalize_list_sort(sort)]
+
+
+def toggle_list_sort(sort: str | None, field: str) -> str:
+    current_field, current_direction = list_sort_state(sort)
+    if current_field == field:
+        direction = "asc" if current_direction == "desc" else "desc"
+    else:
+        direction = _DEFAULT_SORT_DIRECTIONS.get(field, "asc")
+    return f"{field}_{direction}"
+
+
+def _last(values: list[str]) -> str | None:
+    return values[-1] if values else None
+
+
+def _parse_int_filter(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    value = raw.strip()
+    if not value:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+def _parse_date_filter(raw: str | None) -> date | None:
+    if raw is None:
+        return None
+    value = raw.strip()
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def parse_flag_filter(value: str | bool | None) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    token = (value or "").strip().lower()
+    if token in {"yes", "true", "1", "on", "да"}:
+        return True
+    if token in {"no", "false", "0", "off", "нет"}:
+        return False
+    return None
+
+
+def parse_rating_filters(values: Iterable[str]) -> tuple[int | None, ...]:
+    ratings: list[int] = []
+    include_unrated = False
+    for raw in values:
+        for token in str(raw).split(","):
+            value = token.strip().lower()
+            if not value:
+                continue
+            if value in {"none", "no", "unrated", "без"}:
+                include_unrated = True
+                continue
+            parsed = _parse_int_filter(value)
+            if parsed is not None and 1 <= parsed <= 10 and parsed not in ratings:
+                ratings.append(parsed)
+    result: list[int | None] = []
+    result.extend(sorted(ratings))
+    if include_unrated:
+        result.append(None)
+    return tuple(result)
+
+
+def parse_category_filters(values: Iterable[str]) -> tuple[str, ...]:
+    categories: list[str] = []
+    for raw in values:
+        for token in str(raw).split(","):
+            slug = token.strip()
+            if slug and slug not in categories:
+                categories.append(slug)
+    return tuple(categories)
+
+
+def parse_list_filters(pairs: Iterable[tuple[str, str]]) -> ListFilters:
+    grouped: dict[str, list[str]] = {}
+    for key, value in pairs:
+        grouped.setdefault(key, []).append(value)
+    title = next((value.strip() for value in reversed(grouped.get("title", [])) if value.strip()), None)
+    return ListFilters(
+        title=title,
+        ratings=parse_rating_filters(grouped.get("rating", [])),
+        categories=parse_category_filters(grouped.get("category", [])),
+        year_from=_parse_int_filter(_last(grouped.get("year_from", []))),
+        year_to=_parse_int_filter(_last(grouped.get("year_to", []))),
+        dated_from=_parse_date_filter(_last(grouped.get("dated_from", []))),
+        dated_to=_parse_date_filter(_last(grouped.get("dated_to", []))),
+        to_download=parse_flag_filter(_last(grouped.get("to_download", []))),
+        downloaded=parse_flag_filter(_last(grouped.get("downloaded", []))),
+    )
+
+
+def list_query_pairs(sort: str | None = None, filters: ListFilters | None = None) -> list[tuple[str, str]]:
+    filters = filters or ListFilters()
+    pairs: list[tuple[str, str]] = []
+    sort_code = normalize_list_sort(sort)
+    if sort_code != DEFAULT_LIST_SORT:
+        pairs.append(("sort", sort_code))
+    if filters.title:
+        pairs.append(("title", filters.title))
+    for rating in filters.ratings:
+        pairs.append(("rating", "none" if rating is None else str(rating)))
+    for category in filters.categories:
+        pairs.append(("category", category))
+    if filters.year_from is not None:
+        pairs.append(("year_from", str(filters.year_from)))
+    if filters.year_to is not None:
+        pairs.append(("year_to", str(filters.year_to)))
+    if filters.dated_from is not None:
+        pairs.append(("dated_from", filters.dated_from.isoformat()))
+    if filters.dated_to is not None:
+        pairs.append(("dated_to", filters.dated_to.isoformat()))
+    if filters.to_download is not None:
+        pairs.append(("to_download", "yes" if filters.to_download else "no"))
+    if filters.downloaded is not None:
+        pairs.append(("downloaded", "yes" if filters.downloaded else "no"))
+    return pairs
+
+
+def list_detail_url(slug: str, sort: str | None = None, filters: ListFilters | None = None) -> str:
+    query = urlencode(list_query_pairs(sort, filters))
+    return f"/lists/{slug}?{query}" if query else f"/lists/{slug}"
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _filter_conditions(filters: ListFilters) -> list[ColumnElement[bool]]:
+    conditions: list[ColumnElement[bool]] = []
+    if filters.title:
+        conditions.append(Entity.title.ilike(f"%{_escape_like(filters.title)}%", escape="\\"))
+    if filters.ratings:
+        scores = [rating for rating in filters.ratings if rating is not None]
+        includes_unrated = None in filters.ratings
+        if scores and includes_unrated:
+            conditions.append(or_(UserRating.score.in_(scores), UserRating.entity_id.is_(None)))
+        elif scores:
+            conditions.append(UserRating.score.in_(scores))
+        else:
+            conditions.append(UserRating.entity_id.is_(None))
+    if filters.categories:
+        conditions.append(
+            Entity.category_id.in_(select(Category.id).where(Category.slug.in_(filters.categories)))
+        )
+    if filters.year_from is not None:
+        conditions.append(Entity.year >= filters.year_from)
+    if filters.year_to is not None:
+        conditions.append(Entity.year <= filters.year_to)
+    if filters.dated_from is not None:
+        conditions.append(ListItem.dated_at >= filters.dated_from)
+    if filters.dated_to is not None:
+        conditions.append(ListItem.dated_at <= filters.dated_to)
+    if filters.to_download is not None:
+        conditions.append(ListItem.to_download.is_(filters.to_download))
+    if filters.downloaded is not None:
+        conditions.append(ListItem.downloaded.is_(filters.downloaded))
+    return conditions
 
 
 def _list_read(user_list: UserList, entity_count: int = 0) -> ListRead:
@@ -63,52 +321,83 @@ async def get_list(session: AsyncSession, list_ref: int | str) -> UserList:
     return user_list
 
 
-async def get_list_detail(session: AsyncSession, list_ref: int | str, sort: str = "dated_desc") -> ListDetail:
+async def get_list_detail(
+    session: AsyncSession,
+    list_ref: int | str,
+    sort: str = DEFAULT_LIST_SORT,
+    filters: ListFilters | None = None,
+) -> ListDetail:
     user_list = await get_list(session, list_ref)
+    filters = filters or ListFilters()
     count = int(await session.scalar(select(func.count()).where(ListItem.list_id == user_list.id)) or 0)
+    conditions = [ListItem.list_id == user_list.id, *_filter_conditions(filters)]
     stmt = (
         select(ListItem, Entity)
         .join(Entity, Entity.id == ListItem.entity_id)
         .outerjoin(UserRating, UserRating.entity_id == Entity.id)
-        .where(ListItem.list_id == user_list.id)
+        .where(*conditions)
         .options(selectinload(Entity.media_assets), selectinload(Entity.rating), selectinload(Entity.titles))
     )
+    sort_field, sort_direction = list_sort_state(sort)
+    descending = sort_direction == "desc"
+    title_expr = func.lower(Entity.title)
+    category_name = select(Category.name).where(Category.id == Entity.category_id).scalar_subquery()
+    category_expr = func.lower(category_name)
     order: list[ColumnElement[Any]]
-    if sort == "dated_asc":
-        order = [ListItem.dated_at.asc(), Entity.id.asc()]
-    elif sort == "title":
-        order = [func.lower(Entity.title).asc(), Entity.id.asc()]
-    elif sort == "year_desc":
-        order = [Entity.year.desc().nulls_last(), func.lower(Entity.title).asc()]
-    elif sort == "year_asc":
-        order = [Entity.year.asc().nulls_last(), func.lower(Entity.title).asc()]
-    elif sort == "rating_desc":
+    if sort_field == "title":
+        order = [(title_expr.desc() if descending else title_expr.asc()), Entity.id.asc()]
+    elif sort_field == "rating":
+        score = UserRating.score.desc() if descending else UserRating.score.asc()
+        order = [score.nulls_last(), title_expr.asc(), Entity.id.asc()]
+    elif sort_field == "category":
         order = [
-            UserRating.score.desc().nulls_last(),
-            func.lower(Entity.title).asc(),
+            (category_expr.desc() if descending else category_expr.asc()),
+            title_expr.asc(),
             Entity.id.asc(),
         ]
-    elif sort == "rating_asc":
-        order = [
-            UserRating.score.asc().nulls_last(),
-            func.lower(Entity.title).asc(),
-            Entity.id.asc(),
-        ]
+    elif sort_field == "year":
+        year_expr = Entity.year.desc() if descending else Entity.year.asc()
+        order = [year_expr.nulls_last(), title_expr.asc(), Entity.id.asc()]
+    elif sort_field == "dated":
+        if descending:
+            order = [ListItem.dated_at.desc(), ListItem.created_at.desc(), Entity.id.desc()]
+        else:
+            order = [ListItem.dated_at.asc(), Entity.id.asc()]
+    elif sort_field == "to_download":
+        flag = ListItem.to_download.desc() if descending else ListItem.to_download.asc()
+        order = [flag, title_expr.asc(), Entity.id.asc()]
     else:
-        order = [ListItem.dated_at.desc(), ListItem.created_at.desc(), Entity.id.desc()]
+        flag = ListItem.downloaded.desc() if descending else ListItem.downloaded.asc()
+        order = [flag, title_expr.asc(), Entity.id.asc()]
     rows = (await session.execute(stmt.order_by(*order))).all()
     items = [
         ListItemRead(
             list_id=item.list_id,
             entity_id=item.entity_id,
             dated_at=item.dated_at,
+            to_download=item.to_download,
+            downloaded=item.downloaded,
             created_at=item.created_at,
             entity=to_mini(entity),
         )
         for item, entity in rows
     ]
     base = _list_read(user_list, count)
-    return ListDetail(**base.model_dump(), items=items)
+    return ListDetail(**base.model_dump(), filtered_count=len(items), items=items)
+
+
+async def list_filter_categories(session: AsyncSession, list_id: int) -> list[dict[str, str]]:
+    rows = (
+        await session.execute(
+            select(Category.slug, Category.name)
+            .join(Entity, Entity.category_id == Category.id)
+            .join(ListItem, ListItem.entity_id == Entity.id)
+            .where(ListItem.list_id == list_id)
+            .distinct()
+            .order_by(Category.name, Category.slug)
+        )
+    ).all()
+    return [{"slug": slug, "name": name} for slug, name in rows]
 
 
 async def create_list(session: AsyncSession, data: ListCreate) -> ListRead:
@@ -172,6 +461,8 @@ async def _list_item_read(
         list_id=item.list_id,
         entity_id=item.entity_id,
         dated_at=item.dated_at,
+        to_download=item.to_download,
+        downloaded=item.downloaded,
         created_at=item.created_at,
         entity=to_mini(entity),
     )
@@ -222,13 +513,21 @@ async def add_list_items_bulk(
     return {"requested": len(unique_ids), "added": len(valid), "missing": missing}
 
 
-async def update_list_item_date(
-    session: AsyncSession, list_id: int, entity_id: int, data: ListItemDateUpdate
+async def update_list_item(
+    session: AsyncSession, list_id: int, entity_id: int, data: ListItemUpdate
 ) -> ListItemRead:
     item = await session.get(ListItem, {"list_id": list_id, "entity_id": entity_id})
     if item is None:
         raise NotFoundError("Запись списка не найдена")
-    item.dated_at = data.dated_at
+    fields = data.model_fields_set
+    if "dated_at" in fields:
+        if data.dated_at is None:
+            raise ValidationError("Укажите дату")
+        item.dated_at = data.dated_at
+    if "to_download" in fields and data.to_download is not None:
+        item.to_download = data.to_download
+    if "downloaded" in fields and data.downloaded is not None:
+        item.downloaded = data.downloaded
     await session.commit()
     return await _list_item_read(session, list_id, entity_id)
 

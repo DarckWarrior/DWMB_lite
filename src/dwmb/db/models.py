@@ -302,6 +302,12 @@ class ListItem(Base):
         BigInteger, ForeignKey("entities.id", ondelete="CASCADE"), primary_key=True
     )
     dated_at: Mapped[date] = mapped_column(Date, nullable=False, server_default=text("CURRENT_DATE"))
+    to_download: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    downloaded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

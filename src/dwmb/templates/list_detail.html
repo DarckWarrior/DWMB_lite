@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import poster, rating_badge, entity_datalist %}
+{% from "_macros.html" import entity_datalist %}
 {% block title %}{{ list_data.name }} — DWMB{% endblock %}
 
 {% block content %}
@@ -9,7 +9,7 @@
     {% if list_data.description %}<p class="muted mb-1">{{ list_data.description }}</p>{% endif %}
     <div class="d-flex flex-wrap gap-2 align-items-center">
       <span class="chip">{{ "системный" if list_data.is_system else "пользовательский" }}</span>
-      <span class="muted small">Записей: {{ list_data.entity_count }}</span>
+      <span class="muted small">Всего в списке: {{ list_data.entity_count }}</span>
     </div>
   </div>
   <a href="/lists" class="btn btn-sm btn-outline-secondary">← Все списки</a>
@@ -34,48 +34,107 @@
   </form>
 </div>
 
-<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
-  <div class="muted small">Сортировка:</div>
-  <div class="btn-group btn-group-sm flex-wrap" role="group" aria-label="Сортировка">
-    {% for code, label in [("dated_desc", "Дата ↓"), ("dated_asc", "Дата ↑"), ("title", "Название"), ("year_desc", "Год ↓"), ("year_asc", "Год ↑"), ("rating_desc", "Оценка ↓"), ("rating_asc", "Оценка ↑")] %}
-      <a href="/lists/{{ list_data.slug }}?sort={{ code }}"
-         class="btn btn-outline-light{% if sort == code %} active{% endif %}">{{ label }}</a>
-    {% endfor %}
-  </div>
-</div>
-
-{% if list_data.items %}
-<div class="list-items">
-  {% for item in list_data.items %}
-  <div class="list-item card-panel">
-    <div class="list-item-poster">{{ poster(item.entity, 'poster-sm') }}</div>
-    <div class="list-item-main">
-      <a href="/entity/{{ item.entity.id }}" class="list-item-title">{{ item.entity.title }}</a>
-      <div class="muted small">
-        {{ item.entity.category_name }}{% if item.entity.year %} · {{ item.entity.year }}{% endif %}
-        {% if item.entity.rating %} · оценка {{ item.entity.rating }}/10{% endif %}
+<div class="card-panel mb-3 list-filter-panel">
+  <form id="list-filters" method="get" action="/lists/{{ list_data.slug }}"
+        hx-get="/lists/{{ list_data.slug }}" hx-target="#list-results" hx-swap="outerHTML"
+        hx-push-url="true" hx-trigger="change, keyup changed delay:400ms" hx-indicator="#list-filter-spinner">
+    <input type="hidden" name="sort" value="{{ sort }}">
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+      <h2 class="section-heading mt-0 mb-0">Выборка</h2>
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <span id="list-filter-spinner" class="htmx-indicator spinner-border spinner-border-sm text-warning" role="status" aria-hidden="true"></span>
+        <a class="btn btn-sm btn-outline-secondary" href="{{ clear_filters_url }}">Сбросить выборки</a>
+        <button type="submit" class="btn btn-sm btn-accent">Применить</button>
       </div>
     </div>
-    <div class="list-item-rating">{{ rating_badge(item.entity.rating) }}</div>
-    <form method="post" action="/lists/{{ list_data.id }}/items/{{ item.entity_id }}/date" class="list-item-date">
-      <input type="hidden" name="next" value="{{ next_path }}">
-      <input type="date" name="dated_at" value="{{ item.dated_at.isoformat() }}" class="form-control form-control-sm" aria-label="Дата">
-      <button type="submit" class="btn btn-sm btn-outline-secondary">OK</button>
-    </form>
-    <form method="post" action="/lists/{{ list_data.id }}/items/{{ item.entity_id }}/remove"
-          onsubmit="return confirm('Убрать «{{ item.entity.title|e }}» из списка?')">
-      <input type="hidden" name="next" value="{{ next_path }}">
-      <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Убрать из списка">Убрать</button>
-    </form>
-  </div>
-  {% endfor %}
+    <div class="list-filter-grid">
+      <label class="filter-field">
+        <span class="filter-label">Название</span>
+        <input type="search" name="title" value="{{ filters.title or '' }}" class="form-control form-control-sm" placeholder="содержит…">
+      </label>
+
+      <div class="filter-field">
+        <span class="filter-label">Оценка</span>
+        <details class="filter-multiselect" x-data="{ count: {{ filters.ratings|length }} }"
+                 @change="count = $el.querySelectorAll('input[type=checkbox]:checked').length">
+          <summary class="form-select form-select-sm">
+            <span x-text="count ? 'Выбрано: ' + count : 'Любая'">{{ "Выбрано: " ~ filters.ratings|length if filters.ratings else "Любая" }}</span>
+          </summary>
+          <div class="filter-menu">
+            {% for value, label in rating_options %}
+            <label class="filter-check">
+              <input type="checkbox" name="rating" value="{{ value }}" class="form-check-input"
+                     {% if value in filters.rating_values %}checked{% endif %}>
+              <span>{{ label }}</span>
+            </label>
+            {% endfor %}
+          </div>
+        </details>
+      </div>
+
+      <div class="filter-field">
+        <span class="filter-label">Категория</span>
+        <details class="filter-multiselect" x-data="{ count: {{ filters.categories|length }} }"
+                 @change="count = $el.querySelectorAll('input[type=checkbox]:checked').length">
+          <summary class="form-select form-select-sm">
+            <span x-text="count ? 'Выбрано: ' + count : 'Любая'">{{ "Выбрано: " ~ filters.categories|length if filters.categories else "Любая" }}</span>
+          </summary>
+          <div class="filter-menu">
+            {% for category in filter_categories %}
+            <label class="filter-check">
+              <input type="checkbox" name="category" value="{{ category.slug }}" class="form-check-input"
+                     {% if category.slug in filters.categories %}checked{% endif %}>
+              <span>{{ category.name }}</span>
+            </label>
+            {% else %}
+            <span class="muted small">В списке нет категорий.</span>
+            {% endfor %}
+          </div>
+        </details>
+      </div>
+
+      <div class="filter-field">
+        <span class="filter-label">Год</span>
+        <div class="filter-range">
+          <input type="number" name="year_from" value="{{ filters.year_from if filters.year_from is not none else '' }}"
+                 min="0" max="3000" class="form-control form-control-sm" placeholder="от" aria-label="Год от">
+          <input type="number" name="year_to" value="{{ filters.year_to if filters.year_to is not none else '' }}"
+                 min="0" max="3000" class="form-control form-control-sm" placeholder="до" aria-label="Год до">
+        </div>
+      </div>
+
+      <div class="filter-field">
+        <span class="filter-label">Дата</span>
+        <div class="filter-range">
+          <input type="date" name="dated_from" value="{{ filters.dated_from.isoformat() if filters.dated_from else '' }}"
+                 class="form-control form-control-sm" aria-label="Дата от">
+          <input type="date" name="dated_to" value="{{ filters.dated_to.isoformat() if filters.dated_to else '' }}"
+                 class="form-control form-control-sm" aria-label="Дата до">
+        </div>
+      </div>
+
+      <label class="filter-field">
+        <span class="filter-label">Скачать</span>
+        <select name="to_download" class="form-select form-select-sm">
+          <option value=""{% if filters.to_download_param == "" %} selected{% endif %}>Все</option>
+          <option value="yes"{% if filters.to_download_param == "yes" %} selected{% endif %}>Да</option>
+          <option value="no"{% if filters.to_download_param == "no" %} selected{% endif %}>Нет</option>
+        </select>
+      </label>
+
+      <label class="filter-field">
+        <span class="filter-label">Скачано</span>
+        <select name="downloaded" class="form-select form-select-sm">
+          <option value=""{% if filters.downloaded_param == "" %} selected{% endif %}>Все</option>
+          <option value="yes"{% if filters.downloaded_param == "yes" %} selected{% endif %}>Да</option>
+          <option value="no"{% if filters.downloaded_param == "no" %} selected{% endif %}>Нет</option>
+        </select>
+      </label>
+    </div>
+  </form>
 </div>
-{% else %}
-<div class="empty-state card-panel">
-  <p class="mb-1">Список пуст.</p>
-  <p class="muted small mb-0">Добавьте сущность формой выше или через карточку сущности.</p>
-</div>
-{% endif %}
+
+{% include "partials/list_results.html" %}
 
 <div class="row g-3 mt-4">
   <div class="col-md-6">

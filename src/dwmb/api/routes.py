@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
@@ -20,8 +21,8 @@ from dwmb.schemas import (
     ListDetail,
     ListItemAdd,
     ListItemBulkAdd,
-    ListItemDateUpdate,
     ListItemRead,
+    ListItemUpdate,
     ListRead,
     ListUpdate,
     MergeRequest,
@@ -237,9 +238,29 @@ async def lists_create(data: ListCreate, session: AsyncSession = Depends(get_db)
 async def lists_get(
     list_ref: str,
     sort: str = Query("dated_desc"),
+    title: str | None = None,
+    rating: list[str] | None = Query(None),
+    category: list[str] | None = Query(None),
+    year_from: int | None = None,
+    year_to: int | None = None,
+    dated_from: date | None = None,
+    dated_to: date | None = None,
+    to_download: bool | None = None,
+    downloaded: bool | None = None,
     session: AsyncSession = Depends(get_db),
 ) -> ListDetail:
-    return await list_service.get_list_detail(session, list_ref, sort=sort)
+    filters = list_service.ListFilters(
+        title=(title or "").strip() or None,
+        ratings=list_service.parse_rating_filters(rating or []),
+        categories=list_service.parse_category_filters(category or []),
+        year_from=year_from,
+        year_to=year_to,
+        dated_from=dated_from,
+        dated_to=dated_to,
+        to_download=to_download,
+        downloaded=downloaded,
+    )
+    return await list_service.get_list_detail(session, list_ref, sort=sort, filters=filters)
 
 
 @router.patch("/lists/{list_id}", response_model=ListRead, tags=["lists"])
@@ -273,10 +294,10 @@ async def lists_add_items_bulk(
 
 
 @router.patch("/lists/{list_id}/items/{entity_id}", response_model=ListItemRead, tags=["lists"])
-async def lists_update_item_date(
-    list_id: int, entity_id: int, data: ListItemDateUpdate, session: AsyncSession = Depends(get_db)
+async def lists_update_item(
+    list_id: int, entity_id: int, data: ListItemUpdate, session: AsyncSession = Depends(get_db)
 ) -> ListItemRead:
-    return await list_service.update_list_item_date(session, list_id, entity_id, data)
+    return await list_service.update_list_item(session, list_id, entity_id, data)
 
 
 @router.delete("/lists/{list_id}/items/{entity_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["lists"])

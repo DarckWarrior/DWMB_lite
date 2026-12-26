@@ -5,7 +5,7 @@ import re
 from collections import defaultdict
 from datetime import UTC, date, datetime, time
 from typing import Any, Literal
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Request
@@ -38,7 +38,7 @@ from dwmb.schemas import (
     ExternalIdInput,
     ImportBatchRequest,
     ListCreate,
-    ListItemDateUpdate,
+    ListItemUpdate,
     ListUpdate,
     ProviderApplyRequest,
     ProviderSearchRequest,
@@ -159,7 +159,10 @@ def _page_url(
         params["notice"] = notice
     if error:
         params["error"] = error
-    return f"{path}?{urlencode(params)}" if params else path
+    if not params:
+        return path
+    separator = "&" if "?" in path else "?"
+    return f"{path}{separator}{urlencode(params)}"
 
 
 def _redirect(
@@ -179,8 +182,17 @@ def _safe_next(value: Any, default: str) -> str:
 
 
 def _clean_next(value: str) -> str:
-    """Убирает notice/error из next-ссылки, чтобы не дублировать сообщения."""
-    return value.split("?", 1)[0] or "/"
+    """Убирает notice/error из next-ссылки, сохраняя сортировку и выборки."""
+    parsed = urlsplit(value)
+    if not parsed.query:
+        return value
+    pairs = [
+        (key, item)
+        for key, item in parse_qsl(parsed.query, keep_blank_values=True)
+        if key not in {"notice", "error"}
+    ]
+    query = urlencode(pairs, doseq=True)
+    return urlunsplit(("", "", parsed.path or "/", query, parsed.fragment))
 
 
 def _is_htmx(request: Request) -> bool:
@@ -1695,12 +1707,32 @@ async def list_item_date_update(
         dated_at = _parse_date_field(form, "dated_at")
         if dated_at is None:
             raise ValidationError("Укажите дату")
-        await lists_service.update_list_item_date(
-            session, list_id, entity_id, ListItemDateUpdate(dated_at=dated_at)
-        )
+        await lists_service.update_list_item(session, list_id, entity_id, ListItemUpdate(dated_at=dated_at))
     except DomainError as exc:
         return _redirect(next_path, error=exc.detail)
     return _redirect(next_path, notice="Дата обновлена")
+
+
+@router.post("/lists/{list_id}/items/{entity_id}/flags")
+async def list_item_flags_update(
+    list_id: int, entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _clean_next(_safe_next(form.get("next"), f"/lists/{list_id}"))
+    field = _form_text(form, "field")
+    raw_value = _form_text(form, "value").lower()
+    value = raw_value in {"1", "on", "true", "yes"}
+    if field == "to_download":
+        data = ListItemUpdate(to_download=value)
+    elif field == "downloaded":
+        data = ListItemUpdate(downloaded=value)
+    else:
+        return _redirect(next_path, error="Неизвестное поле списка")
+    try:
+        await lists_service.update_list_item(session, list_id, entity_id, data)
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path)
 
 
 @router.post("/lists/{list_id}/items/{entity_id}/remove")
@@ -1831,32 +1863,60 @@ async def list_create(request: Request, session: AsyncSession = Depends(get_db))
 async def list_detail_page(
     list_ref: str, request: Request, session: AsyncSession = Depends(get_db)
 ) -> HTMLResponse:
-    sort = request.query_params.get("sort") or "dated_desc"
-    if sort not in {
-        "dated_desc",
-        "dated_asc",
-        "title",
-        "year_desc",
-        "year_asc",
-        "rating_desc",
-        "rating_asc",
-    }:
-        sort = "dated_desc"
+    params = request.query_params
+    sort = lists_service.normalize_list_sort(params.get("sort"))
+    filters = lists_service.parse_list_filters(params.multi_items())
     try:
-        detail = await lists_service.get_list_detail(session, list_ref, sort=sort)
+        detail = await lists_service.get_list_detail(session, list_ref, sort=sort, filters=filters)
+        filter_categories = await lists_service.list_filter_categories(session, detail.id)
     except NotFoundError:
         return _render(request, "error.html", {"message": "Список не найден"}, status_code=404)
-    return _render(
-        request,
-        "list_detail.html",
-        {
-            "list_data": detail,
-            "entity_options": await _entity_options(session),
-            "sort": sort,
-            "next_path": f"/lists/{detail.slug}",
-            "active": "lists",
-        },
-    )
+    sort_field, sort_direction = lists_service.list_sort_state(sort)
+    sort_controls = []
+    for field, label in lists_service.LIST_SORT_FIELDS:
+        active = field == sort_field
+        next_sort = lists_service.toggle_list_sort(sort, field)
+        sort_controls.append(
+            {
+                "field": field,
+                "label": label,
+                "active": active,
+                "direction": sort_direction if active else "",
+                "arrow": ("↑" if sort_direction == "asc" else "↓") if active else "",
+                "code": next_sort,
+                "url": lists_service.list_detail_url(detail.slug, next_sort, filters),
+            }
+        )
+    next_path = lists_service.list_detail_url(detail.slug, sort, filters)
+    context: dict[str, Any] = {
+        "list_data": detail,
+        "entity_options": await _entity_options(session),
+        "sort": sort,
+        "filters": filters,
+        "filters_active": filters.active,
+        "filter_categories": filter_categories,
+        "rating_options": [
+            ("1", "1"),
+            ("2", "2"),
+            ("3", "3"),
+            ("4", "4"),
+            ("5", "5"),
+            ("6", "6"),
+            ("7", "7"),
+            ("8", "8"),
+            ("9", "9"),
+            ("10", "10"),
+            ("none", "Без оценки"),
+        ],
+        "sort_controls": sort_controls,
+        "next_path": next_path,
+        "clear_filters_url": lists_service.list_detail_url(detail.slug, sort, lists_service.ListFilters()),
+        "is_htmx": _is_htmx(request),
+        "active": "lists",
+    }
+    if _is_htmx(request):
+        return _render(request, "partials/list_results.html", context)
+    return _render(request, "list_detail.html", context)
 
 
 @router.post("/lists/{list_id}/update")

@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (41 тест)
+## Что покрыто (43 теста)
 
 ### `tests/test_core_api.py` (4)
 
@@ -39,12 +39,13 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_create_entity_dedup_and_detail` — создание сущности, альтернативные названия, внешние ID, 409 `possible_duplicate`, `force=true`, `POST /dedup/check`.
 - `test_anime_not_in_film_search` — аниме-фильм не попадает в поиск по категории `film`, но находится по `anime-film` и разделу `video`.
 
-### `tests/test_features.py` (7)
+### `tests/test_features.py` (8)
 
 - `test_relations_rules_and_cycles` — допустимые пары шаблонов, запрет самосвязей/недопустимых рёбер/дублей, `related_to`.
 - `test_relation_edit_delete_and_category_custom` — пользовательская категория, `PATCH /relations/{id}` (позиция/атрибуты, частичное обновление, 404), удаление связи, защита системной категории.
 - `test_clip_member_of_and_collection_renaming` — системные категории «Видео-Клип»/«AMV»/«Мульт-Клип»/«Коллекция», `member_of` (artist → person, обратная подпись «входит в состав»), запрет неверного направления, `performed_by` для клипа, `contains` коллекции с клипом.
 - `test_lists_ratings_reviews` — пользовательские списки, bulk-добавление, даты членства, оценки 1..10, рецензии (ручные/внешние/с `external_id`), системные списки.
+- `test_list_item_flags_filters_and_sorting` — API списков: флаги `to_download`/`downloaded` при добавлении и `PATCH` (частичное обновление, сброс, `dated_at: null` → 422, 404), выборки по названию, множественным оценкам (повтор и запятая, `none`), категориям, году, дате и флагам, `filtered_count`/`entity_count`, сортировки `title_asc`/`title_desc`, `rating_*`, `year_*`, `dated_asc`, `category_asc`, `to_download_desc`, `downloaded_desc`, неизвестная сортировка.
 - `test_search_filters_fuzzy_and_sort` — FTS, фильтры (категория, раздел, годы, жанр, страна, список, оценка, персона), нечёткий поиск (опечатки), сортировки, пагинация.
 - `test_merge_entities` — `POST /entities/merge`: перенос связей/названий/внешних ID/рецензий/списков/медиа, удаление источника, пересборка документов.
 - `test_editable_relation_types_crud_and_validation` — CRUD `/api/v1/relation-types`, создание пользовательского типа и использование в рёбрах, запрет дубля кода/сужения правил при существующих связях/удаления системного или используемого типа, особые пары `allowed_pairs`.
@@ -65,7 +66,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_import_batch_dry_run_commit_idempotent_and_resolve` — `dry_run` ничего не пишет, commit создаёт, повторный импорт обновляет, `/import/resolve`, пакетный endpoint и фоновое задание `import_batch`.
 - `test_music_cover_fallback_providers_and_import` — выбор обложки Deezer с проверкой исполнителя/названия, фолбэк iTunes (`C-4`/`C4`), импорт альбома с 404 Cover Art Archive и сохранением обложки Deezer + копированием песне, `ensure_music_cover` для отдельной песни.
 
-### `tests/test_web.py` (18)
+### `tests/test_web.py` (19)
 
 - `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`), статика, 404.
 - `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование, ошибки валидации.
@@ -73,7 +74,8 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_web_music_cards` — карточка исполнителя (спойлеры альбомов с треками), альбома, песни (ленивые связи «Входит в»).
 - `test_web_series_franchise_audiobook_cards` — сериал (загрузка эпизодов заданием и отображение по сезонам), коллекция (состав, порядок и inline-добавление существующей сущности), аудиокнига (вариант книги, описание первоисточника).
 - `test_web_import_and_jobs` — HTMX-импорт (`/import/search`, `/import/apply`, `/import/batch` dry-run и commit, `/import/resolve`), enrich-задание, `load_episodes`, reindex, удаление задания.
-- `test_web_lists_categories_and_stats` — создание/переименование/удаление списков, даты членства, категории, статистика и ссылки на поиск.
+- `test_web_lists_categories_and_stats` — создание/переименование/удаление списков, даты членства, раздельные столбцы категории и года, сортировка по оценке одной кнопкой (`rating_desc`/`rating_asc`), категории, статистика и ссылки на поиск.
+- `test_web_list_sorting_filters_flags_numbering` — страница списка: нумерация строк, порядок заголовков сортировки и полей выборок (Название, Оценка, Категория, Год, Дата, Скачать, Скачано), переключение направления сортировки по названию и оценке одной кнопкой со стрелкой, псевдоним `sort=title`, чекбоксы «Скачать»/«Скачано» (`POST .../flags`, снятие флага, ошибка неизвестного поля), выборки по всем полям, мультивыбор оценок/категорий, счётчик «Найдено X из Y», сохранение сортировки и выборок в ссылках и редиректах (`notice` через `&`, без второго `?`), HTMX-партиал результатов.
 - `test_web_search_filters_fuzzy_and_pagination` — поиск через UI, фильтры, сортировки, пагинация.
 - `test_web_merge_route` — объединение дублей из UI.
 - `test_web_header_and_relation_order` — выпадающие меню «Видео» (`group=films|series|cartoons|cartoon-series|anime-films|anime-series|video-clips|amv|cartoon-clips`), «Музыка» (`category=artist|album|song`), «Коллекции», шестерёнка с «Заданиями»/«Категориями», единый порядок групп связей (связанные, режиссёры, актёры) в полном партиале.
@@ -113,7 +115,7 @@ docker compose -p dwmb-smoke logs migrate
 docker compose -p dwmb-smoke down -v
 ```
 
-Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `f1a2b3c4d5e6`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB v0.2"}`.
+Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `b3c5d7e9f1a2`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB v0.2"}`.
 
 ## Нагрузочный тест
 

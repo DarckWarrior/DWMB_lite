@@ -1,0 +1,87 @@
+{% from "_macros.html" import poster, rating_badge %}
+<div id="list-results">
+  <div class="list-results-head">
+    <div class="muted small">
+      {% if filters_active %}
+        Найдено: <strong class="text-warning">{{ list_data.filtered_count }}</strong> из {{ list_data.entity_count }}
+      {% else %}
+        Записей: {{ list_data.entity_count }}
+      {% endif %}
+    </div>
+    <div class="muted small">Нажмите на название поля, чтобы изменить сортировку.</div>
+  </div>
+
+  {% if list_data.items %}
+  <div class="list-table-scroll">
+    <div class="list-table">
+      <div class="list-grid list-head-row">
+        <div class="list-col-num">№</div>
+        {% for ctrl in sort_controls %}
+        <div class="list-col-{{ ctrl.field }}">
+          <a href="{{ ctrl.url }}"
+             class="list-sort-btn{% if ctrl.active %} active{% endif %}"
+             data-sort-field="{{ ctrl.field }}"
+             title="Сортировка по полю «{{ ctrl.label }}»">{{ ctrl.label }}{% if ctrl.active %} <span class="sort-arrow" aria-hidden="true">{{ ctrl.arrow }}</span>{% endif %}</a>
+        </div>
+        {% endfor %}
+        <div class="list-col-actions" aria-hidden="true"></div>
+      </div>
+      {% for item in list_data.items %}
+      <div class="list-grid list-row card-panel" data-entity-id="{{ item.entity.id }}">
+        <div class="list-col-num muted">{{ loop.index }}</div>
+        <div class="list-col-title list-title-cell">
+          <div class="list-item-poster">{{ poster(item.entity, 'poster-sm') }}</div>
+          <a href="/entity/{{ item.entity.id }}" class="list-item-title">{{ item.entity.title }}</a>
+        </div>
+        <div class="list-col-rating">
+          {% if item.entity.rating %}{{ rating_badge(item.entity.rating) }}{% else %}<span class="muted">—</span>{% endif %}
+        </div>
+        <div class="list-col-category small">{{ item.entity.category_name }}</div>
+        <div class="list-col-year small">{{ item.entity.year or "—" }}</div>
+        <div class="list-col-dated">
+          <form method="post" action="/lists/{{ list_data.id }}/items/{{ item.entity_id }}/date" class="list-item-date">
+            <input type="hidden" name="next" value="{{ next_path }}">
+            <input type="date" name="dated_at" value="{{ item.dated_at.isoformat() }}" class="form-control form-control-sm" aria-label="Дата">
+            <button type="submit" class="btn btn-sm btn-outline-secondary">OK</button>
+          </form>
+        </div>
+        <div class="list-col-to_download list-flag-cell">
+          <form method="post" action="/lists/{{ list_data.id }}/items/{{ item.entity_id }}/flags">
+            <input type="hidden" name="next" value="{{ next_path }}">
+            <input type="hidden" name="field" value="to_download">
+            <input class="form-check-input" type="checkbox" name="value" value="1"{% if item.to_download %} checked{% endif %}
+                   onchange="this.form.submit()" aria-label="Скачать: {{ item.entity.title }}" title="Скачать">
+          </form>
+        </div>
+        <div class="list-col-downloaded list-flag-cell">
+          <form method="post" action="/lists/{{ list_data.id }}/items/{{ item.entity_id }}/flags">
+            <input type="hidden" name="next" value="{{ next_path }}">
+            <input type="hidden" name="field" value="downloaded">
+            <input class="form-check-input" type="checkbox" name="value" value="1"{% if item.downloaded %} checked{% endif %}
+                   onchange="this.form.submit()" aria-label="Скачано: {{ item.entity.title }}" title="Скачано">
+          </form>
+        </div>
+        <div class="list-col-actions">
+          <form method="post" action="/lists/{{ list_data.id }}/items/{{ item.entity_id }}/remove"
+                onsubmit="return confirm('Убрать «{{ item.entity.title|e }}» из списка?')">
+            <input type="hidden" name="next" value="{{ next_path }}">
+            <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Убрать из списка">Убрать</button>
+          </form>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% else %}
+  <div class="empty-state card-panel">
+    {% if filters_active %}
+      <p class="mb-1">По выбранным условиям ничего не найдено.</p>
+      <p class="muted small mb-2">Измените выборки или сбросьте их.</p>
+      <a class="btn btn-sm btn-outline-light" href="{{ clear_filters_url }}">Сбросить выборки</a>
+    {% else %}
+      <p class="mb-1">Список пуст.</p>
+      <p class="muted small mb-0">Добавьте сущность формой выше или через карточку сущности.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>

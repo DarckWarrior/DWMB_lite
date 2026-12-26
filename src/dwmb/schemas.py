@@ -329,19 +329,24 @@ class ListItemBulkAdd(BaseModel):
     dated_at: date | None = None
 
 
-class ListItemDateUpdate(BaseModel):
-    dated_at: date
+class ListItemUpdate(BaseModel):
+    dated_at: date | None = None
+    to_download: bool | None = None
+    downloaded: bool | None = None
 
 
 class ListItemRead(BaseModel):
     list_id: int
     entity_id: int
     dated_at: date
+    to_download: bool = False
+    downloaded: bool = False
     created_at: datetime
     entity: EntityMini
 
 
 class ListDetail(ListRead):
+    filtered_count: int = 0
     items: list[ListItemRead] = Field(default_factory=list)
 
 

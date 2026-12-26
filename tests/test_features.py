@@ -323,6 +323,147 @@ async def test_lists_ratings_reviews(client: AsyncClient) -> None:
     assert stats["total_reviews"] == 3
 
 
+async def test_list_item_flags_filters_and_sorting(client: AsyncClient) -> None:
+    beta = await _create(client, category="film", title="Бета", year=2010)
+    alpha = await _create(client, category="film", title="Альфа", year=2005)
+    gamma = await _create(client, category="series", title="Гамма", year=2020)
+    await client.put(f"/api/v1/entities/{beta['id']}/rating", json={"score": 9})
+    await client.put(f"/api/v1/entities/{alpha['id']}/rating", json={"score": 4})
+
+    created = await client.post("/api/v1/lists", json={"name": "Фильтры API"})
+    assert created.status_code == 201, created.text
+    list_id = created.json()["id"]
+    slug = created.json()["slug"]
+    for entity, dated in ((beta, "2024-03-10"), (alpha, "2024-01-05"), (gamma, "2024-02-20")):
+        response = await client.post(
+            f"/api/v1/lists/{list_id}/items",
+            json={"entity_id": entity["id"], "dated_at": dated},
+        )
+        assert response.status_code == 201, response.text
+        body = response.json()
+        assert body["to_download"] is False
+        assert body["downloaded"] is False
+
+    beta_flag = await client.patch(f"/api/v1/lists/{list_id}/items/{beta['id']}", json={"to_download": True})
+    assert beta_flag.status_code == 200, beta_flag.text
+    assert beta_flag.json()["to_download"] is True
+    assert beta_flag.json()["downloaded"] is False
+    alpha_flags = await client.patch(
+        f"/api/v1/lists/{list_id}/items/{alpha['id']}",
+        json={"to_download": True, "downloaded": True},
+    )
+    assert alpha_flags.status_code == 200, alpha_flags.text
+    assert alpha_flags.json()["to_download"] is True
+    assert alpha_flags.json()["downloaded"] is True
+    assert alpha_flags.json()["dated_at"] == "2024-01-05"
+
+    default = (await client.get(f"/api/v1/lists/{slug}")).json()
+    assert default["entity_count"] == 3
+    assert default["filtered_count"] == 3
+    assert [item["entity"]["title"] for item in default["items"]] == ["Бета", "Гамма", "Альфа"]
+    assert {item["entity_id"]: item["to_download"] for item in default["items"]} == {
+        beta["id"]: True,
+        alpha["id"]: True,
+        gamma["id"]: False,
+    }
+
+    def titles(payload: dict[str, Any]) -> list[str]:
+        return [item["entity"]["title"] for item in payload["items"]]
+
+    # Фильтры по одному полю, множественные значения и комбинации.
+    by_title = (await client.get(f"/api/v1/lists/{slug}", params={"title": "бет"})).json()
+    assert titles(by_title) == ["Бета"]
+    assert by_title["filtered_count"] == 1
+    assert by_title["entity_count"] == 3
+    one_rating = (await client.get(f"/api/v1/lists/{slug}", params={"rating": "9"})).json()
+    assert titles(one_rating) == ["Бета"]
+    assert one_rating["filtered_count"] == 1
+    two_ratings = (
+        await client.get(f"/api/v1/lists/{slug}", params=[("rating", "9"), ("rating", "4")])
+    ).json()
+    assert titles(two_ratings) == ["Бета", "Альфа"]
+    assert two_ratings["filtered_count"] == 2
+    comma_ratings = (await client.get(f"/api/v1/lists/{slug}", params={"rating": "9,4"})).json()
+    assert titles(comma_ratings) == ["Бета", "Альфа"]
+    unrated = (await client.get(f"/api/v1/lists/{slug}", params={"rating": "none"})).json()
+    assert titles(unrated) == ["Гамма"]
+    categories = (
+        await client.get(f"/api/v1/lists/{slug}", params=[("category", "film"), ("category", "series")])
+    ).json()
+    assert {title for title in titles(categories)} == {"Бета", "Альфа", "Гамма"}
+    year_range = (
+        await client.get(f"/api/v1/lists/{slug}", params={"year_from": 2006, "year_to": 2015})
+    ).json()
+    assert titles(year_range) == ["Бета"]
+    date_range = (
+        await client.get(
+            f"/api/v1/lists/{slug}",
+            params={"dated_from": "2024-02-01", "dated_to": "2024-02-28"},
+        )
+    ).json()
+    assert titles(date_range) == ["Гамма"]
+    to_download = (await client.get(f"/api/v1/lists/{slug}", params={"to_download": True})).json()
+    assert titles(to_download) == ["Бета", "Альфа"]
+    downloaded = (await client.get(f"/api/v1/lists/{slug}", params={"downloaded": True})).json()
+    assert titles(downloaded) == ["Альфа"]
+    not_downloaded = (await client.get(f"/api/v1/lists/{slug}", params={"to_download": False})).json()
+    assert titles(not_downloaded) == ["Гамма"]
+    combined = (
+        await client.get(
+            f"/api/v1/lists/{slug}",
+            params={"category": "film", "to_download": "true", "downloaded": "true"},
+        )
+    ).json()
+    assert titles(combined) == ["Альфа"]
+    assert combined["filtered_count"] == 1
+
+    # Сортировки по названию в обе стороны и по остальным полям.
+    title_asc = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "title_asc"})).json()
+    assert titles(title_asc) == ["Альфа", "Бета", "Гамма"]
+    title_desc = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "title_desc"})).json()
+    assert titles(title_desc) == ["Гамма", "Бета", "Альфа"]
+    rating_asc = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "rating_asc"})).json()
+    assert titles(rating_asc) == ["Альфа", "Бета", "Гамма"]
+    rating_desc = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "rating_desc"})).json()
+    assert titles(rating_desc) == ["Бета", "Альфа", "Гамма"]
+    year_desc = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "year_desc"})).json()
+    assert titles(year_desc) == ["Гамма", "Бета", "Альфа"]
+    year_asc = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "year_asc"})).json()
+    assert titles(year_asc) == ["Альфа", "Бета", "Гамма"]
+    dated_asc = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "dated_asc"})).json()
+    assert titles(dated_asc) == ["Альфа", "Гамма", "Бета"]
+    category_sorted = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "category_asc"})).json()
+    assert category_sorted["filtered_count"] == 3
+    by_to_download = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "to_download_desc"})).json()
+    assert titles(by_to_download) == ["Альфа", "Бета", "Гамма"]
+    by_downloaded = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "downloaded_desc"})).json()
+    assert titles(by_downloaded) == ["Альфа", "Бета", "Гамма"]
+    combined_sort = (
+        await client.get(f"/api/v1/lists/{slug}", params={"sort": "title_desc", "rating": "9"})
+    ).json()
+    assert titles(combined_sort) == ["Бета"]
+    assert combined_sort["filtered_count"] == 1
+    invalid_sort = (await client.get(f"/api/v1/lists/{slug}", params={"sort": "nope"})).json()
+    assert titles(invalid_sort) == ["Бета", "Гамма", "Альфа"]
+
+    # Частичное обновление флагов и даты; null-дата отклоняется.
+    cleared = await client.patch(
+        f"/api/v1/lists/{list_id}/items/{beta['id']}",
+        json={"to_download": False, "downloaded": False},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["to_download"] is False
+    assert cleared.json()["downloaded"] is False
+    dated = await client.patch(f"/api/v1/lists/{list_id}/items/{beta['id']}", json={"dated_at": "2024-03-12"})
+    assert dated.json()["dated_at"] == "2024-03-12"
+    assert dated.json()["to_download"] is False
+    assert dated.json()["downloaded"] is False
+    bad_date = await client.patch(f"/api/v1/lists/{list_id}/items/{beta['id']}", json={"dated_at": None})
+    assert bad_date.status_code == 422
+    missing = await client.patch(f"/api/v1/lists/{list_id}/items/999999", json={"downloaded": True})
+    assert missing.status_code == 404
+
+
 async def test_search_filters_fuzzy_and_sort(client: AsyncClient) -> None:
     film1 = await _create(
         client,

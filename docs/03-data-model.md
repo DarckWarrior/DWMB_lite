@@ -1,6 +1,6 @@
 # Модель данных
 
-Миграции: `alembic/versions/b9dcb7fd878b_initial_schema.py` — начальная схема (PostgreSQL 17, расширения `pg_trgm`, `unaccent`); `alembic/versions/c7a1e4f2b9d0_collections_and_clips.py` — переименование системной категории `franchise` в «Коллекция» и добавление системной категории `clip`; `alembic/versions/e4b7c2a9d1f3_editable_relation_types.py` — таблица `relation_types` с 13 системными типами связей; `alembic/versions/f1a2b3c4d5e6_clip_categories.py` — переименование категории `clip` в «Видео-Клип» и добавление системных категорий `amv` («AMV») и `cartoon-clip` («Мульт-Клип») с шаблоном `clip`. ORM-модели — `src/dwmb/db/models.py`. Актуальную схему всегда можно проверить через `uv run alembic check`.
+Миграции: `alembic/versions/b9dcb7fd878b_initial_schema.py` — начальная схема (PostgreSQL 17, расширения `pg_trgm`, `unaccent`); `alembic/versions/c7a1e4f2b9d0_collections_and_clips.py` — переименование системной категории `franchise` в «Коллекция» и добавление системной категории `clip`; `alembic/versions/e4b7c2a9d1f3_editable_relation_types.py` — таблица `relation_types` с 13 системными типами связей; `alembic/versions/f1a2b3c4d5e6_clip_categories.py` — переименование категории `clip` в «Видео-Клип» и добавление системных категорий `amv` («AMV») и `cartoon-clip` («Мульт-Клип») с шаблоном `clip`; `alembic/versions/b3c5d7e9f1a2_list_item_flags.py` — флаги `to_download` и `downloaded` у записей списков. ORM-модели — `src/dwmb/db/models.py`. Актуальную схему всегда можно проверить через `uv run alembic check`.
 
 ## Принципы
 
@@ -126,7 +126,7 @@
 ### `lists` и `list_items`
 
 - `lists`: `id`, `name` unique, `slug` unique, `description`, `is_system`, `system_code` unique (у системных), `created_at`, `updated_at`.
-- `list_items`: PK `(list_id, entity_id)`, `dated_at` date not null (по умолчанию `CURRENT_DATE`), `created_at`. FK с `ON DELETE CASCADE`. Индекс по `entity_id`.
+- `list_items`: PK `(list_id, entity_id)`, `dated_at` date not null (по умолчанию `CURRENT_DATE`), `to_download` bool not null default false («Скачать»), `downloaded` bool not null default false («Скачано»), `created_at`. FK с `ON DELETE CASCADE`. Индекс по `entity_id`.
 
 ### `entity_search_documents`
 

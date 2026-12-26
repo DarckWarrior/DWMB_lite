@@ -24,9 +24,9 @@ os.environ["SEED_DEMO_DATA"] = "false"
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 TRUNCATE_TABLES = (
-    "app_state, jobs, source_records, media_assets, list_items, reviews, user_ratings, "
-    "entity_search_documents, entity_titles, external_ids, entity_relations, entities, lists, "
-    "categories, relation_types"
+    "enrichment_attempts, app_state, jobs, source_records, media_assets, list_items, reviews, "
+    "user_ratings, entity_search_documents, entity_titles, external_ids, entity_relations, "
+    "entities, lists, categories, relation_types"
 )
 
 

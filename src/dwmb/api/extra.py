@@ -20,6 +20,7 @@ from dwmb.schemas import (
     ProviderApplyRequest,
     ProviderSearchRequest,
     ProviderSearchResponse,
+    RefreshMissingRequest,
     ResolveImportRequest,
 )
 from dwmb.services import database as database_service
@@ -245,6 +246,19 @@ async def admin_posters_reload(
 ) -> Any:
     request = data or PosterReloadRequest()
     return await jobs_service.create_job(session, "reload_posters", {"limit": request.limit})
+
+
+@router.post(
+    "/admin/refresh-missing",
+    response_model=JobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["admin"],
+)
+async def admin_refresh_missing(
+    data: RefreshMissingRequest,
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    return await jobs_service.create_job(session, "refresh_missing", data.model_dump())
 
 
 @router.get("/jobs", response_model=list[JobRead], tags=["jobs"])

@@ -237,7 +237,7 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 
 `JobRead`: `id`, `type`, `status` (`queued`/`running`/`succeeded`/`failed`), `payload`, `result`, `error`, `idempotency_key`, `created_at`, `started_at`, `finished_at`.
 
-Задание `load_episodes` ставится из веб-формы на карточке сериала (`POST /entity/{id}/episodes`); в REST API синхронный вариант — `POST /providers/load-episodes`. Задание `load_members` ставится из карточки исполнителя (`POST /entity/{id}/load-members`, payload `entity_id`, `selected_mbids`, `download_media`). Задание `reload_posters` ставится через `POST /admin/posters/reload` или форму на `/settings/posters` (payload `limit`, 1..1000). Воркер обрабатывает задания `enrich_batch`, `import_batch`, `load_episodes`, `load_members`, `reindex`, `reload_posters`.
+Задание `load_episodes` ставится из веб-формы на карточке сериала (`POST /entity/{id}/episodes`); в REST API синхронный вариант — `POST /providers/load-episodes`. Задание `load_members` ставится из карточки исполнителя (`POST /entity/{id}/load-members`, payload `entity_id`, `selected_mbids`, `download_media`). Задание `reload_posters` ставится через `POST /admin/posters/reload` или форму на `/settings/posters` (payload `limit`, 1..1000). Задание `refresh_missing` ставится через `POST /admin/refresh-missing` или формы `/settings/posters/enrich` и `/settings/relations/enrich`: `{"scope": "posters"|"relations", "limit": 25, "retry_failed": false}` (лимит 1..200). Воркер обрабатывает задания `enrich_batch`, `import_batch`, `load_episodes`, `load_members`, `reindex`, `reload_posters`, `refresh_missing`.
 
 ## Экспорт и импорт базы данных
 
@@ -281,6 +281,7 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 | GET | `/admin/posters/export?from_id=&to_id=` | ZIP-архив постеров: `Content-Type: application/zip`, `Content-Disposition: attachment; filename="dwmb-lite-posters-YYYYMMDD_HHMMSS.zip"`, `Cache-Control: no-store`, `X-Poster-Assets` — число ассетов; необязательный диапазон ID сущностей `from_id`/`to_id` |
 | POST | `/admin/posters/import` | `multipart/form-data`: поле `file` — ZIP-архив, необязательное поле `replace=true` — заменять существующие постеры → отчёт `{"status": "ok", "format": "dwmb-lite-posters", "format_version": 1, "total", "created", "updated", "skipped_existing", "skipped_missing_entity"}` |
 | POST | `/admin/posters/reload` | `{"limit": 100}` (`PosterReloadRequest`, 1..1000) → `202 JobRead` с заданием `reload_posters`: докачка отсутствующих файлов по сохранённым URL |
+| POST | `/admin/refresh-missing` | `{"scope": "posters"|"relations", "limit": 25, "retry_failed": false}` (`RefreshMissingRequest`, лимит 1..200) → `202 JobRead` с заданием `refresh_missing`: поиск недостающих обложек/связей у провайдеров по названию и году |
 
 Формат архива `dwmb-lite-posters` версии 1 — ZIP без пересжатия (`ZIP_STORED`) с `manifest.json` и файлами `posters/...`, `thumbs/...`:
 
@@ -326,6 +327,6 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 
 Веб-формы экспорта/импорта БД: `GET /settings/database/export` (скачивание файла) и `POST /settings/database/import` (`multipart/form-data`, поле `file`; при успехе — `303 /settings/database?notice=...`, при ошибке — `303 /settings/database?error=...`).
 
-Веб-формы постеров: `GET /settings/posters/export?from_id=&to_id=` (скачивание ZIP; ошибки диапазона — `303 /settings/posters?error=...`), `POST /settings/posters/import` (`multipart/form-data`: `file`, необязательный `replace=1`; успех/ошибка — редирект `303` на `/settings/posters` с `notice`/`error`), `POST /settings/posters/reload` (`limit` 1..1000 → задание `reload_posters`).
+Веб-формы постеров: `GET /settings/posters/export?from_id=&to_id=` (скачивание ZIP; ошибки диапазона — `303 /settings/posters?error=...`), `POST /settings/posters/import` (`multipart/form-data`: `file`, необязательный `replace=1`; успех/ошибка — редирект `303` на `/settings/posters` с `notice`/`error`), `POST /settings/posters/reload` (`limit` 1..1000 → задание `reload_posters`), `POST /settings/posters/enrich` (`scope=posters`, `limit` 1..200, `retry_failed=1` → задание `refresh_missing`, редирект на `/jobs`). Похожая форма `POST /settings/relations/enrich` создаёт задание `refresh_missing` с `scope=relations`.
 
 Административная переиндексация: `POST /admin/reindex`.

@@ -1,6 +1,6 @@
 # Модель данных
 
-Миграции: `alembic/versions/b9dcb7fd878b_initial_schema.py` — начальная схема (PostgreSQL 17, расширения `pg_trgm`, `unaccent`); `alembic/versions/c7a1e4f2b9d0_collections_and_clips.py` — переименование системной категории `franchise` в «Коллекция» и добавление системной категории `clip`; `alembic/versions/e4b7c2a9d1f3_editable_relation_types.py` — таблица `relation_types` с 13 системными типами связей; `alembic/versions/f1a2b3c4d5e6_clip_categories.py` — переименование категории `clip` в «Видео-Клип» и добавление системных категорий `amv` («AMV») и `cartoon-clip` («Мульт-Клип») с шаблоном `clip`; `alembic/versions/b3c5d7e9f1a2_list_item_flags.py` — флаги `to_download` и `downloaded` у записей списков; `alembic/versions/c4e8a1f2b6d9_app_state.py` — служебная таблица `app_state`. ORM-модели — `src/dwmb/db/models.py`. Актуальную схему всегда можно проверить через `uv run alembic check`.
+Миграции: `alembic/versions/b9dcb7fd878b_initial_schema.py` — начальная схема (PostgreSQL 17, расширения `pg_trgm`, `unaccent`); `alembic/versions/c7a1e4f2b9d0_collections_and_clips.py` — переименование системной категории `franchise` в «Коллекция» и добавление системной категории `clip`; `alembic/versions/e4b7c2a9d1f3_editable_relation_types.py` — таблица `relation_types` с 13 системными типами связей; `alembic/versions/f1a2b3c4d5e6_clip_categories.py` — переименование категории `clip` в «Видео-Клип» и добавление системных категорий `amv` («AMV») и `cartoon-clip` («Мульт-Клип») с шаблоном `clip`; `alembic/versions/b3c5d7e9f1a2_list_item_flags.py` — флаги `to_download` и `downloaded` у записей списков; `alembic/versions/c4e8a1f2b6d9_app_state.py` — служебная таблица `app_state`; `alembic/versions/e7b9c3d5f1a4_enrichment_attempts.py` — попытки массового поиска недостающих обложек/связей (`enrichment_attempts`). ORM-модели — `src/dwmb/db/models.py`. Актуальную схему всегда можно проверить через `uv run alembic check`.
 
 ## Принципы
 
@@ -95,6 +95,10 @@
 ### `app_state`
 
 Служебная таблица состояния приложения: `key` text PRIMARY KEY, `value` jsonb not null default `{}`, `updated_at` timestamptz. Используется для однократного демо-заполнения пустой БД (`key = 'demo_seed'`, значение содержит версию, признак `seeded` и счётчики). В JSON-экспорт `dwmb-lite-db` не входит; при импорте базы маркер сохраняется, поэтому импортированная пустая база автоматически не заполняется демо-данными.
+
+### `enrichment_attempts`
+
+Служебная таблица попыток фонового поиска недостающих данных: составной PRIMARY KEY `(entity_id, scope)` (`scope` — `posters` или `relations`), `status` (`matched`/`unmatched`/`ambiguous`/`error`), `provider`, `external_id`, `message`, `attempted_at`; FK `entity_id → entities.id ON DELETE CASCADE`. Нужна, чтобы повторные запуски `refresh_missing` не перепроверяли одни и те же неудачные записи; при импорте БД очищается каскадно вместе с сущностями. В JSON-экспорт `dwmb-lite-db` не входит.
 
 ### `media_assets`
 

@@ -1,0 +1,310 @@
+from __future__ import annotations
+
+import io
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+from httpx import AsyncClient
+from PIL import Image
+from sqlalchemy import func, select
+
+from dwmb.config import get_settings
+from dwmb.db.models import EnrichmentAttempt, EntityRelation, ExternalId
+from dwmb.db.session import get_sessionmaker
+from dwmb.services import refresh as refresh_service
+from dwmb.services.jobs import claim_next_job, execute_job
+
+PNG_BYTES = io.BytesIO()
+Image.new("RGB", (60, 90), (20, 120, 200)).save(PNG_BYTES, "PNG")
+PNG_DATA = PNG_BYTES.getvalue()
+
+MOVIE_DATA: dict[str, Any] = {
+    "id": 777,
+    "title": "Тестовый фильм",
+    "original_title": "Test Movie",
+    "original_language": "ja",
+    "overview": "Описание тестового фильма.",
+    "release_date": "2010-07-15",
+    "poster_path": "/poster.jpg",
+    "vote_average": 8.0,
+    "vote_count": 100,
+    "runtime": 95,
+    "genres": [{"name": "Аниме"}],
+    "production_countries": [{"name": "Япония"}],
+    "spoken_languages": [{"english_name": "Japanese"}],
+    "production_companies": [{"name": "Test Studio"}],
+    "external_ids": {"imdb_id": "tt0000777"},
+    "alternative_titles": {"titles": []},
+    "credits": {
+        "crew": [
+            {
+                "id": 42,
+                "name": "Тестовый Режиссёр",
+                "department": "Directing",
+                "job": "Director",
+                "profile_path": None,
+            }
+        ],
+        "cast": [],
+    },
+}
+
+
+def _mock_transport() -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        parsed = urlparse(str(request.url))
+        if parsed.hostname == "image.tmdb.org":
+            return httpx.Response(200, content=PNG_DATA, headers={"content-type": "image/png"})
+        if parsed.hostname == "api.themoviedb.org" and parsed.path == "/3/search/movie":
+            query = request.url.params.get("query", "")
+            if query == "Спорный фильм":
+                return httpx.Response(
+                    200,
+                    json={
+                        "page": 1,
+                        "results": [
+                            {
+                                "id": 801,
+                                "title": "Спорный фильм",
+                                "original_title": "Ambiguous One",
+                                "release_date": "2010-01-01",
+                                "poster_path": "/one.jpg",
+                                "popularity": 10.0,
+                            },
+                            {
+                                "id": 802,
+                                "title": "Спорный фильм",
+                                "original_title": "Ambiguous Two",
+                                "release_date": "2010-01-01",
+                                "poster_path": "/two.jpg",
+                                "popularity": 10.0,
+                            },
+                        ],
+                    },
+                )
+            if query != "Тестовый фильм":
+                return httpx.Response(200, json={"page": 1, "results": []})
+            return httpx.Response(
+                200,
+                json={
+                    "page": 1,
+                    "results": [
+                        {
+                            "id": 777,
+                            "title": "Тестовый фильм",
+                            "original_title": "Test Movie",
+                            "release_date": "2010-07-15",
+                            "poster_path": "/poster.jpg",
+                            "popularity": 50.0,
+                            "vote_average": 8.0,
+                            "vote_count": 100,
+                        }
+                    ],
+                },
+            )
+        if parsed.hostname == "api.themoviedb.org" and parsed.path == "/3/movie/777":
+            return httpx.Response(200, json=MOVIE_DATA)
+        return httpx.Response(404, json={"status_message": "not found"})
+
+    return httpx.MockTransport(handler)
+
+
+def _patch_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(refresh_service, "REFRESH_REQUEST_DELAY", 0)
+    monkeypatch.setattr(
+        refresh_service,
+        "make_http_client",
+        lambda _settings: httpx.AsyncClient(transport=_mock_transport()),
+    )
+
+
+async def _create(client: AsyncClient, **payload: Any) -> dict[str, Any]:
+    response = await client.post("/api/v1/entities", json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def _execute_job(client: AsyncClient, job_id: int) -> dict[str, Any]:
+    settings = get_settings()
+    async with get_sessionmaker()() as worker_session:
+        job = await claim_next_job(worker_session)
+        assert job is not None
+        assert job.id == job_id
+        await execute_job(worker_session, settings, job_id)
+    response = await client.get(f"/api/v1/jobs/{job_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_refresh_missing_posters_and_relations_via_api(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_http(monkeypatch)
+    settings = get_settings()
+    film = await _create(client, category="anime-film", title="Тестовый фильм", year=2010)
+    unknown = await _create(client, category="anime-film", title="Неизвестный фильм", year=2000)
+
+    posters_page = await client.get("/settings/posters")
+    assert posters_page.status_code == 200
+    assert "Найти и загрузить обложки (фон)" in posters_page.text
+    assert 'action="/settings/posters/enrich"' in posters_page.text
+    assert "2 без локальной обложки" in posters_page.text
+    relations_page = await client.get("/settings/relations")
+    assert relations_page.status_code == 200
+    assert "Найти и обновить связи (фон)" in relations_page.text
+    assert 'action="/settings/relations/enrich"' in relations_page.text
+    assert "2 без связей" in relations_page.text
+
+    created = await client.post(
+        "/api/v1/admin/refresh-missing",
+        json={"scope": "posters", "limit": 1},
+    )
+    assert created.status_code == 202, created.text
+    job_id = created.json()["id"]
+    job = await _execute_job(client, job_id)
+    assert job["status"] == "succeeded", job
+    result = job["result"]
+    assert result["scope"] == "posters"
+    assert result["processed"] == 1
+    assert result["succeeded"] == 1
+    assert result["posters_stored"] == 1
+    assert result["relations_created"] >= 1
+    assert result["unmatched"] == 0
+    assert result["remaining"] == 1
+    assert result["items"][0]["entity_id"] == film["id"]
+    assert result["items"][0]["provider"] == "tmdb"
+    assert result["items"][0]["external_id"] == "movie:777"
+
+    detail = (await client.get(f"/api/v1/entities/{film['id']}")).json()
+    assert detail["poster_path"]
+    assert (settings.media_dir / detail["poster_path"]).read_bytes() == PNG_DATA
+    assert any(
+        item["provider"] == "tmdb" and item["external_id"] == "movie:777" for item in detail["external_ids"]
+    )
+    assert any(
+        rel["relation_type"] == "directed_by" and rel["entity"]["title"] == "Тестовый Режиссёр"
+        for rel in detail["relations"]
+    )
+
+    # Следующий запуск (relations) берёт следующую ещё не проверенную запись — неизвестный фильм.
+    created_relations = await client.post(
+        "/api/v1/admin/refresh-missing",
+        json={"scope": "relations", "limit": 10},
+    )
+    assert created_relations.status_code == 202
+    job = await _execute_job(client, created_relations.json()["id"])
+    assert job["status"] == "succeeded", job
+    rel_result = job["result"]
+    assert rel_result["processed"] == 1
+    assert rel_result["unmatched"] == 1
+    assert rel_result["succeeded"] == 0
+    assert rel_result["items"][0]["entity_id"] == unknown["id"]
+    assert rel_result["remaining"] == 0
+    async with get_sessionmaker()() as session:
+        attempts = (
+            await session.scalars(
+                select(EnrichmentAttempt).where(EnrichmentAttempt.entity_id == unknown["id"])
+            )
+        ).all()
+        assert len(attempts) == 1
+        assert attempts[0].scope == "relations"
+        assert attempts[0].status == "unmatched"
+
+    # С retry_failed=true запись снова попадает в выборку.
+    retry = await client.post(
+        "/api/v1/admin/refresh-missing",
+        json={"scope": "relations", "limit": 10, "retry_failed": True},
+    )
+    assert retry.status_code == 202
+    retry_job = await _execute_job(client, retry.json()["id"])
+    assert retry_job["status"] == "succeeded", retry_job
+    assert retry_job["result"]["processed"] == 1
+    assert retry_job["result"]["unmatched"] == 1
+
+
+async def test_refresh_via_web_forms_and_relation_scope(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_http(monkeypatch)
+    film = await _create(client, category="anime-film", title="Тестовый фильм", year=2010)
+    # Загрузим обложку вручную, чтобы проверить именно обновление связей без замены постера.
+    upload = await client.post(
+        f"/api/v1/entities/{film['id']}/poster",
+        files={"file": ("poster.png", PNG_DATA, "image/png")},
+    )
+    assert upload.status_code == 200
+    before_detail = upload.json()
+    poster_path = before_detail["media"][0]["path"]
+
+    page = await client.get("/settings/relations")
+    assert page.status_code == 200
+    assert "1 без связей" in page.text
+    invalid = await client.post("/settings/relations/enrich", data={"limit": "0"}, follow_redirects=False)
+    assert invalid.status_code == 303
+    invalid_query = parse_qs(urlparse(str(invalid.headers["location"])).query)
+    assert "от 1 до 200" in invalid_query.get("error", [""])[0]
+
+    queued = await client.post(
+        "/settings/relations/enrich",
+        data={"limit": "25"},
+        follow_redirects=False,
+    )
+    assert queued.status_code == 303
+    queued_query = parse_qs(urlparse(str(queued.headers["location"])).query)
+    assert "поиск недостающих связей" in queued_query.get("notice", [""])[0]
+    jobs = (await client.get("/api/v1/jobs?limit=10")).json()
+    job_row = next(item for item in jobs if item["type"] == "refresh_missing")
+    assert job_row["payload"] == {"scope": "relations", "limit": 25, "retry_failed": False}
+    job = await _execute_job(client, job_row["id"])
+    assert job["status"] == "succeeded", job
+    result = job["result"]
+    assert result["scope"] == "relations"
+    assert result["processed"] == 1
+    assert result["succeeded"] == 1
+    assert result["relations_created"] >= 1
+    assert result["posters_stored"] == 0
+
+    detail = (await client.get(f"/api/v1/entities/{film['id']}")).json()
+    assert detail["poster_path"] == poster_path  # существующая обложка не заменена
+    assert any(rel["relation_type"] == "directed_by" for rel in detail["relations"])
+    async with get_sessionmaker()() as session:
+        assert await session.scalar(select(func.count(EntityRelation.id))) >= 1
+        assert await session.scalar(select(func.count(EnrichmentAttempt.entity_id))) == 1
+        ext = await session.scalar(
+            select(ExternalId).where(ExternalId.entity_id == film["id"], ExternalId.provider == "tmdb")
+        )
+        assert ext is not None and ext.external_id == "movie:777"
+
+
+async def test_refresh_missing_skips_ambiguous_candidates(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_http(monkeypatch)
+    film = await _create(client, category="anime-film", title="Спорный фильм", year=2010)
+    created = await client.post(
+        "/api/v1/admin/refresh-missing",
+        json={"scope": "posters", "limit": 10},
+    )
+    assert created.status_code == 202
+    job = await _execute_job(client, created.json()["id"])
+    assert job["status"] == "succeeded", job
+    result = job["result"]
+    assert result["processed"] == 1
+    assert result["succeeded"] == 0
+    assert result["ambiguous"] == 1
+    assert result["posters_stored"] == 0
+    assert result["unmatched"] == 0
+    detail = (await client.get(f"/api/v1/entities/{film['id']}")).json()
+    assert detail["media"] == []
+    assert detail["relations"] == []
+    assert detail["external_ids"] == []
+    async with get_sessionmaker()() as session:
+        attempt = await session.scalar(
+            select(EnrichmentAttempt).where(
+                EnrichmentAttempt.entity_id == film["id"],
+                EnrichmentAttempt.scope == "posters",
+            )
+        )
+        assert attempt is not None and attempt.status == "ambiguous"

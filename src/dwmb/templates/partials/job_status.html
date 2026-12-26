@@ -19,6 +19,11 @@
       {% if res.succeeded is defined %} · успешно: {{ res.succeeded }}{% endif %}
       {% if res.existing is defined %} · уже было: {{ res.existing }}{% endif %}
       {% if res.failed is defined %} · ошибок: {{ res.failed }}{% endif %}
+      {% if res.remaining is defined %} · осталось: {{ res.remaining }}{% endif %}
+      {% if res.posters_stored is defined %} · обложек: {{ res.posters_stored }}{% endif %}
+      {% if res.relations_created is defined %} · связей: {{ res.relations_created }}{% endif %}
+      {% if res.unmatched is defined %} · не найдено: {{ res.unmatched }}{% endif %}
+      {% if res.ambiguous is defined %} · неоднозначно: {{ res.ambiguous }}{% endif %}
       {% if res.rebuilt is defined %} · пересобрано: {{ res.rebuilt }}{% endif %}
     </div>
   {% endif %}

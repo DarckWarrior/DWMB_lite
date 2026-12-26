@@ -18,6 +18,7 @@ from dwmb.services.enrichment import (
 )
 from dwmb.services.errors import DomainError, NotFoundError
 from dwmb.services.posters import reload_missing_posters
+from dwmb.services.refresh import refresh_missing
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ JOB_TYPES = (
     "load_members",
     "reindex",
     "reload_posters",
+    "refresh_missing",
 )
 
 
@@ -135,6 +137,14 @@ async def execute_job(session: AsyncSession, settings: Settings, job_id: int) ->
                 session,
                 settings,
                 limit=int(payload.get("limit") or 100),
+            )
+        elif job.type == "refresh_missing":
+            result = await refresh_missing(
+                session,
+                settings,
+                scope=str(payload.get("scope") or "posters"),
+                limit=int(payload.get("limit") or 25),
+                retry_failed=bool(payload.get("retry_failed", False)),
             )
         else:
             raise DomainError(f"Неизвестный тип задания: {job.type}")

@@ -57,6 +57,7 @@ from dwmb.services import jobs as jobs_service
 from dwmb.services import lists as lists_service
 from dwmb.services import media as media_service
 from dwmb.services import posters as posters_service
+from dwmb.services import refresh as refresh_service
 from dwmb.services import relation_types as relation_types_service
 from dwmb.services import search as search_service
 from dwmb.services.errors import DomainError, DuplicateEntityError, NotFoundError, ValidationError
@@ -220,6 +221,7 @@ JOB_TYPE_LABELS: dict[str, str] = {
     "load_members": "Загрузка состава группы",
     "reindex": "Переиндексация поиска",
     "reload_posters": "Докачка постеров",
+    "refresh_missing": "Поиск недостающих обложек/связей",
 }
 
 
@@ -2141,6 +2143,8 @@ async def settings_relations_page(request: Request, session: AsyncSession = Depe
         {"code": definition.code, "label": definition.forward_label, "reverse": definition.reverse_label}
         for definition in ordered_definitions
     ]
+    settings = get_settings()
+    refresh_stats = await refresh_service.refresh_missing_stats(session, settings)
     return _render(
         request,
         "settings_relations.html",
@@ -2150,6 +2154,8 @@ async def settings_relations_page(request: Request, session: AsyncSession = Depe
             "relation_type": relation_type,
             "q": q,
             "entity_options": await _entity_options(session),
+            "refresh_stats": refresh_stats,
+            "providers_ready": bool(refresh_service.provider_templates_ready(settings)),
             "active": "settings",
         },
     )
@@ -2376,7 +2382,9 @@ def _optional_positive_int(value: str | None, *, label: str) -> int | None:
 
 @router.get("/settings/posters", response_class=HTMLResponse)
 async def settings_posters_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    settings = get_settings()
     stats = await posters_service.poster_stats(session)
+    refresh_stats = await refresh_service.refresh_missing_stats(session, settings)
     return _render(
         request,
         "settings_posters.html",
@@ -2384,6 +2392,8 @@ async def settings_posters_page(request: Request, session: AsyncSession = Depend
             "stats": stats,
             "export_version": posters_service.POSTERS_VERSION,
             "max_archive_mb": posters_service.MAX_POSTER_ARCHIVE_MB,
+            "refresh_stats": refresh_stats,
+            "providers_ready": bool(refresh_service.provider_templates_ready(settings)),
             "active": "settings",
         },
     )
@@ -2449,6 +2459,59 @@ async def settings_posters_reload(
         "/settings/posters",
         notice=f"Задание #{job.id} на докачку отсутствующих постеров поставлено в очередь",
     )
+
+
+def _parse_refresh_form(form: Any) -> tuple[int, bool]:
+    raw_limit = str(form.get("limit") or "25").strip()
+    try:
+        limit = int(raw_limit)
+    except ValueError as exc:
+        raise ValidationError("Лимит должен быть целым числом") from exc
+    if limit < 1 or limit > refresh_service.MAX_REFRESH_LIMIT:
+        raise ValidationError(f"Лимит должен быть от 1 до {refresh_service.MAX_REFRESH_LIMIT}")
+    retry_failed = str(form.get("retry_failed") or "").lower() in {"1", "true", "on", "yes"}
+    return limit, retry_failed
+
+
+async def _create_refresh_job(
+    request: Request,
+    session: AsyncSession,
+    *,
+    scope: str,
+    error_path: str,
+) -> RedirectResponse:
+    form = await request.form()
+    try:
+        limit, retry_failed = _parse_refresh_form(form)
+    except DomainError as exc:
+        return _redirect(error_path, error=exc.detail)
+    settings = get_settings()
+    if not refresh_service.provider_templates_ready(settings):
+        return _redirect(error_path, error="Нет настроенных провайдеров для обновления данных")
+    job = await jobs_service.create_job(
+        session,
+        "refresh_missing",
+        {"scope": scope, "limit": limit, "retry_failed": retry_failed},
+    )
+    label = "обложек" if scope == "posters" else "связей"
+    return _redirect(
+        "/jobs",
+        notice=f"Задание #{job.id} на поиск недостающих {label} поставлено в очередь",
+    )
+
+
+@router.post("/settings/posters/enrich")
+async def settings_posters_enrich(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    return await _create_refresh_job(request, session, scope="posters", error_path="/settings/posters")
+
+
+@router.post("/settings/relations/enrich")
+async def settings_relations_enrich(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    return await _create_refresh_job(request, session, scope="relations", error_path="/settings/relations")
 
 
 # ---------- Импорт из провайдеров ----------

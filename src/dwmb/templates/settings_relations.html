@@ -15,6 +15,47 @@
 </div>
 
 <section class="card-panel mb-4">
+  <h2 class="section-heading mt-0">Обновить отсутствующие связи</h2>
+  <p class="mb-2">
+    Фоновая задача находит сущности без связей и ищет их у провайдера по названию и году
+    (TMDB для видео/аниме, другие настроенные провайдеры для книг и музыки), после чего создаёт связи
+    (режиссёры, авторы, актёры и т. п.), заполняет описание и загружает обложку.
+  </p>
+  <div class="d-flex flex-wrap gap-2 mb-3">
+    <span class="chip">{{ refresh_stats.relations_missing }} без связей</span>
+    <span class="chip">{{ refresh_stats.relations_pending }} ещё не проверялись</span>
+  </div>
+  {% if not providers_ready %}
+  <div class="alert alert-warning small mb-0">Нет настроенных провайдеров — добавьте ключи в <code>.env</code>.</div>
+  {% else %}
+  <p class="muted small mb-3">
+    Обрабатывается до 200 сущностей за запуск (по умолчанию 25), запросы к провайдерам идут последовательно
+    с паузой. Неоднозначные или ненайденные записи не изменяются и перечисляются в результате задания
+    на странице «Задания»; повторная проверка включается отдельным флажком.
+  </p>
+  <form method="post" action="/settings/relations/enrich" class="row g-2 align-items-end"
+        onsubmit="return confirm('Поставить в очередь поиск недостающих связей у провайдеров?')">
+    <div class="col-sm-4 col-md-3">
+      <label class="form-label small" for="relations-enrich-limit">Не более сущностей за запуск</label>
+      <input id="relations-enrich-limit" class="form-control" type="number" name="limit"
+             min="1" max="200" value="25" required>
+    </div>
+    <div class="col-md-5">
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" name="retry_failed" value="1" id="relations-enrich-retry">
+        <label class="form-check-label small" for="relations-enrich-retry">
+          Повторно проверять ранее не найденные/ошибочные
+        </label>
+      </div>
+    </div>
+    <div class="col-sm-8 col-md-4 d-grid">
+      <button type="submit" class="btn btn-accent">Найти и обновить связи (фон)</button>
+    </div>
+  </form>
+  {% endif %}
+</section>
+
+<section class="card-panel mb-4">
   <h2 class="section-heading mt-0">Добавить связь</h2>
   <form method="post" action="/settings/relations" class="row g-2">
     <div class="col-md-3">

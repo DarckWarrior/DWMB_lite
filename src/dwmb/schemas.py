@@ -533,5 +533,11 @@ class PosterReloadRequest(BaseModel):
     limit: int = Field(default=100, ge=1, le=1000)
 
 
+class RefreshMissingRequest(BaseModel):
+    scope: Literal["posters", "relations"] = "posters"
+    limit: int = Field(default=25, ge=1, le=200)
+    retry_failed: bool = False
+
+
 class JobEnqueueResponse(JobRead):
     created: bool = True

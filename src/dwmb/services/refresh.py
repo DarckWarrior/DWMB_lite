@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 import httpx
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import case, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,18 +26,27 @@ from dwmb.services.errors import DomainError
 
 REFRESH_SCOPES = ("posters", "relations")
 REFRESH_TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
-    "movie": ("tmdb",),
-    "series": ("tmdb",),
+    "movie": ("tmdb", "anilist"),
+    "series": ("tmdb", "anilist"),
     "episode": ("tmdb",),
     "franchise": ("tmdb",),
-    "clip": ("itunes", "tmdb"),
+    "clip": ("itunes", "anilist", "tmdb"),
     "book": ("openlibrary", "googlebooks"),
     "audiobook": ("openlibrary", "googlebooks"),
     "artist": ("musicbrainz",),
     "album": ("musicbrainz",),
     "song": ("musicbrainz",),
 }
-REFRESH_REQUEST_DELAY = 0.5
+WORLD_ART_FORMATS: dict[str, set[str]] = {
+    "movie": {"MOVIE"},
+    "TV": {"TV", "TV_SHORT"},
+    "OVA": {"OVA"},
+    "Web": {"ONA"},
+    "TV special": {"SPECIAL"},
+    "музыкальное видео": {"MUSIC"},
+    "рекламный ролик": {"MUSIC"},
+}
+REFRESH_REQUEST_DELAY = 1.5
 MAX_REFRESH_LIMIT = 200
 
 
@@ -47,11 +56,30 @@ class _CandidateMatch:
     candidate: ProviderCandidate
     score: float
     query: str
+    strategy: str = "strict"
+
+
+def _has_cyrillic(value: str) -> bool:
+    return bool(re.search(r"[а-яё]", value, re.I))
 
 
 def _providers_for_template(template: str, settings: Settings) -> list[str]:
     names = list(REFRESH_TEMPLATE_PROVIDERS.get(template, ()))
     return [name for name in dict.fromkeys(names) if provider_configured(name, settings)]
+
+
+def _provider_order(
+    template: str,
+    category_slug: str,
+    title: str,
+    settings: Settings,
+) -> list[str]:
+    providers = _providers_for_template(template, settings)
+    if category_slug not in {"anime-film", "anime-series", "clip"}:
+        return [name for name in providers if name != "anilist"]
+    if "anilist" in providers and not _has_cyrillic(title):
+        return ["anilist", *[name for name in providers if name != "anilist"]]
+    return providers
 
 
 def _eligible_templates(settings: Settings) -> list[str]:
@@ -72,15 +100,30 @@ def _clean_search_query(title: str) -> str:
     return text or title.strip()
 
 
+def _expected_formats(meta: Any) -> set[str]:
+    if not isinstance(meta, dict):
+        return set()
+    world_art_type = str(meta.get("world_art_type") or "").strip()
+    return set(WORLD_ART_FORMATS.get(world_art_type, set()))
+
+
+def _candidate_title_variants(candidate: ProviderCandidate) -> list[str]:
+    variants: list[str] = [candidate.title]
+    if candidate.subtitle:
+        variants.append(candidate.subtitle)
+    raw = candidate.raw if isinstance(candidate.raw, dict) else {}
+    raw_variants = raw.get("title_variants")
+    if isinstance(raw_variants, list):
+        variants.extend(str(value) for value in raw_variants if isinstance(value, str))
+    return [value for value in dict.fromkeys(variants) if value]
+
+
 def _candidate_title_similarity(query: str, candidate: ProviderCandidate) -> float:
     norm_query = normalize_title(query)
     if not norm_query:
         return 0.0
-    variants = [candidate.title, candidate.subtitle or ""]
     best = 0.0
-    for value in variants:
-        if not value:
-            continue
+    for value in _candidate_title_variants(candidate):
         norm_candidate = normalize_title(value)
         if not norm_candidate:
             continue
@@ -90,7 +133,10 @@ def _candidate_title_similarity(query: str, candidate: ProviderCandidate) -> flo
     return best
 
 
-def _template_compatible(target_template: str, candidate_template: str | None) -> bool:
+def _template_compatible(target_template: str, candidate: ProviderCandidate) -> bool:
+    candidate_template = candidate.template
+    if candidate.provider == "anilist" and target_template in {"movie", "series"}:
+        return candidate_template in {"movie", "series"}
     if target_template in {"movie", "series"}:
         return candidate_template == target_template
     if target_template == "clip":
@@ -109,8 +155,9 @@ def _score_candidate(
     entity_year: int | None,
     target_template: str,
     candidate: ProviderCandidate,
+    expected_formats: set[str],
 ) -> float | None:
-    if not _template_compatible(target_template, candidate.template):
+    if not _template_compatible(target_template, candidate):
         return None
     similarity = _candidate_title_similarity(query, candidate)
     if similarity < 0.72:
@@ -129,7 +176,18 @@ def _score_candidate(
     elif (entity_year is not None or candidate.year is not None) and similarity < 0.90:
         return None
     score = similarity + year_bonus
+    if expected_formats and candidate.provider == "anilist":
+        raw = candidate.raw if isinstance(candidate.raw, dict) else {}
+        fmt = str(raw.get("anilist_format") or "").upper()
+        if fmt:
+            score += 0.05 if fmt in expected_formats else -0.02
     return score if score >= 0.80 else None
+
+
+def _dominant_popularity(top: ProviderCandidate, second: ProviderCandidate) -> bool:
+    top_pop = float(top.score or 0.0)
+    second_pop = float(second.score or 0.0)
+    return top_pop > 0 and second_pop > 0 and top_pop >= max(second_pop * 2.0, second_pop + 10.0)
 
 
 def _base_conditions(scope: str, eligible_templates: list[str]) -> list[Any]:
@@ -162,6 +220,7 @@ def _attempt_condition(scope: str) -> Any:
         select(EnrichmentAttempt.entity_id).where(
             EnrichmentAttempt.entity_id == Entity.id,
             EnrichmentAttempt.scope == scope,
+            EnrichmentAttempt.status.in_(("matched", "unmatched", "ambiguous")),
         )
     )
 
@@ -226,6 +285,23 @@ async def _record_attempt(
     await session.commit()
 
 
+async def _owned_by_other(
+    session: AsyncSession,
+    provider_name: str,
+    external_id: str,
+    entity_id: int,
+) -> int | None:
+    owner = await session.scalar(
+        select(ExternalId.entity_id).where(
+            ExternalId.provider == provider_name,
+            ExternalId.external_id == external_id,
+        )
+    )
+    if owner is not None and int(owner) != entity_id:
+        return int(owner)
+    return None
+
+
 async def _find_provider_match(
     session: AsyncSession,
     settings: Settings,
@@ -235,47 +311,78 @@ async def _find_provider_match(
     title: str,
     year: int | None,
     target_template: str,
+    expected_formats: set[str],
     providers: list[str],
+    provider_skip: dict[str, str],
 ) -> tuple[_CandidateMatch | None, str, str]:
     query = _clean_search_query(title)
     errors: list[str] = []
     ambiguous: list[tuple[float, ProviderCandidate, str]] = []
     best_rejected: list[tuple[float, ProviderCandidate, str]] = []
     for provider_name in providers:
+        if provider_name in provider_skip:
+            errors.append(provider_skip[provider_name])
+            continue
         provider = build_provider(provider_name, settings, client)
         try:
             candidates = await provider.search(query, template=target_template, limit=10)
         except ProviderError as exc:
-            errors.append(f"{provider_name}: {exc}")
+            message = f"{provider_name}: {exc}"
+            errors.append(message)
+            lowered = message.lower()
+            if any(
+                token in lowered
+                for token in ("сетевая ошибка", "таймаут", "http 5", "http 429", "превышен лимит")
+            ):
+                provider_skip[provider_name] = message
             continue
+        compatible: list[ProviderCandidate] = []
         scored: list[tuple[float, ProviderCandidate]] = []
+        exact_year: list[ProviderCandidate] = []
         for candidate in candidates:
-            score = _score_candidate(query, year, target_template, candidate)
+            if not _template_compatible(target_template, candidate):
+                continue
+            compatible.append(candidate)
+            score = _score_candidate(query, year, target_template, candidate, expected_formats)
             if score is not None:
                 scored.append((score, candidate))
-            else:
-                similarity = _candidate_title_similarity(query, candidate)
-                best_rejected.append((similarity, candidate, provider_name))
+            if year is not None and candidate.year == year:
+                exact_year.append(candidate)
+        for candidate in compatible:
+            similarity = _candidate_title_similarity(query, candidate)
+            best_rejected.append((similarity, candidate, provider_name))
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        if not scored:
+        if scored:
+            top_score, top = scored[0]
+            if (
+                len(scored) > 1
+                and top_score - scored[1][0] < 0.06
+                and not _dominant_popularity(top, scored[1][1])
+            ):
+                ambiguous.append((top_score, top, provider_name))
+                continue
+            owner = await _owned_by_other(session, provider_name, top.external_id, entity_id)
+            if owner is not None:
+                errors.append(
+                    f"{provider_name}:{top.external_id} уже привязан к сущности #{owner} "
+                    f"(«{top.title}», {top.year})"
+                )
+                continue
+            return _CandidateMatch(provider_name, top, top_score, query, "strict"), "matched", ""
+        if len(exact_year) == 1:
+            top = exact_year[0]
+            owner = await _owned_by_other(session, provider_name, top.external_id, entity_id)
+            if owner is not None:
+                errors.append(
+                    f"{provider_name}:{top.external_id} уже привязан к сущности #{owner} "
+                    f"(«{top.title}», {top.year})"
+                )
+                continue
+            return _CandidateMatch(provider_name, top, 0.80, query, "exact_year"), "matched", ""
+        if len(exact_year) > 1:
+            exact_year.sort(key=lambda candidate: candidate.score or 0.0, reverse=True)
+            ambiguous.append((0.80, exact_year[0], provider_name))
             continue
-        top_score, top = scored[0]
-        if len(scored) > 1 and top_score - scored[1][0] < 0.06:
-            ambiguous.append((top_score, top, provider_name))
-            continue
-        owner = await session.scalar(
-            select(ExternalId.entity_id).where(
-                ExternalId.provider == provider_name,
-                ExternalId.external_id == top.external_id,
-            )
-        )
-        if owner is not None and int(owner) != entity_id:
-            errors.append(
-                f"{provider_name}:{top.external_id} уже привязан к сущности #{owner} "
-                f"(«{top.title}», {top.year})"
-            )
-            continue
-        return _CandidateMatch(provider_name, top, top_score, query), "matched", ""
     if ambiguous:
         score, top, provider_name = max(ambiguous, key=lambda item: item[0])
         message = (
@@ -284,7 +391,7 @@ async def _find_provider_match(
         )
         return None, "ambiguous", message
     if errors:
-        message = "; ".join(errors)
+        message = "; ".join(dict.fromkeys(errors))
         if best_rejected:
             best_rejected.sort(key=lambda item: item[0], reverse=True)
             sim, top, provider_name = best_rejected[0]
@@ -321,12 +428,28 @@ async def refresh_missing(
     if not retry_failed:
         conditions.append(_attempt_condition(scope))
     total_before = await _count_missing(session, scope, eligible, exclude_attempted=not retry_failed)
+    order_terms: list[Any] = [Entity.id]
+    if not retry_failed:
+        has_attempt = exists(
+            select(EnrichmentAttempt.entity_id).where(
+                EnrichmentAttempt.entity_id == Entity.id,
+                EnrichmentAttempt.scope == scope,
+            )
+        )
+        order_terms = [case((has_attempt, 1), else_=0), Entity.id]
     rows = (
         await session.execute(
-            select(Entity.id, Entity.title, Entity.year, Category.template)
+            select(
+                Entity.id,
+                Entity.title,
+                Entity.year,
+                Entity.meta,
+                Category.template,
+                Category.slug,
+            )
             .join(Category, Category.id == Entity.category_id)
             .where(*conditions)
-            .order_by(Entity.id)
+            .order_by(*order_terms)
             .limit(batch_limit)
         )
     ).all()
@@ -371,21 +494,26 @@ async def refresh_missing(
         )
         return result
 
+    provider_skip: dict[str, str] = {}
     async with make_http_client(settings) as client:
         for index, row in enumerate(rows):
             entity_id = int(row.id)
             title = str(row.title)
             year = int(row.year) if row.year is not None else None
             target_template = str(row.template)
-            providers = _providers_for_template(target_template, settings)
+            category_slug = str(row.slug)
+            expected_formats = _expected_formats(row.meta)
+            providers = _provider_order(target_template, category_slug, title, settings)
             item_result: dict[str, Any] = {
                 "entity_id": entity_id,
                 "title": title,
                 "year": year,
+                "category_slug": category_slug,
                 "category_template": target_template,
                 "status": "failed",
                 "provider": None,
                 "external_id": None,
+                "match_strategy": None,
                 "candidate_title": None,
                 "candidate_year": None,
                 "score": None,
@@ -412,6 +540,7 @@ async def refresh_missing(
                         ),
                         score=1.0,
                         query=title,
+                        strategy="external_id",
                     )
                     status = "matched"
                     break
@@ -424,7 +553,9 @@ async def refresh_missing(
                     title=title,
                     year=year,
                     target_template=target_template,
+                    expected_formats=expected_formats,
                     providers=providers,
+                    provider_skip=provider_skip,
                 )
             result["processed"] += 1
             if match is None:
@@ -451,6 +582,7 @@ async def refresh_missing(
 
             item_result["provider"] = match.provider
             item_result["external_id"] = match.candidate.external_id
+            item_result["match_strategy"] = match.strategy
             item_result["candidate_title"] = match.candidate.title
             item_result["candidate_year"] = match.candidate.year
             item_result["score"] = round(match.score, 3)

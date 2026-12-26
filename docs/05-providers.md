@@ -30,6 +30,14 @@
 - **Аниме:** отдельной категории в TMDB нет; при импорте аниме укажите категорию `anime-film`/`anime-series` (она задаёт шаблон `movie`/`series`), и сущность не попадёт в поиск по `film`/`series`.
 - **Ограничения:** бесплатный ключ — порядка 40–50 запросов/сек; приложение делает последовательные запросы, для пакетов 30–50 названий безопасно. Язык метаданных — русский, если перевод отсутствует, TMDB вернёт оригинал.
 
+## AniList — аниме (дополнительный, без ключа)
+
+- **Ключ:** не требуется. GraphQL POST `https://graphql.anilist.co`, `min_interval = 0.7` с.
+- **Шаблоны:** `movie`, `series`, `clip` (форматы AniList `MOVIE` → `movie`, `MUSIC` → `clip`, остальные `TV`/`TV_SHORT`/`OVA`/`ONA`/`SPECIAL` → `series`).
+- **Поиск:** `Page.media(search: ..., type: ANIME)`; возвращает `id`, `title { romaji english native }`, `synonyms`, `format`, `seasonYear`/`startDate`, `coverImage`, `popularity`. Для русскоязычного запроса при отсутствии результатов дополнительно пробуется транслитерация в латиницу (`slugify`). Кандидат: `anilist:{id}`, `raw.title_variants` содержит все варианты названий и синонимы — они учитываются при сопоставлении в `refresh_missing`.
+- **Загрузка:** `Media(id: {id}, type: ANIME)`: название, описание (очистка HTML), год/дата, эпизоды, длительность, жанры, обложка `extraLarge/large`, рейтинг AniList в `meta.external_ratings`, внешний ID `anilist:{id}` и URL `anilist.co/anime/{id}`. Связи: staff с ролями Director/Series Director/Chief Director → `directed_by`, Series Composition/Script/Screenplay/Original Story/Original Creator → `written_by` (остальные роли вроде Animation Director пропускаются), персонажи и японские voice actors → `starring` с `attributes.character`/`role`. Люди создаются/переиспользуются по внешнему ID `anilist staff:{id}`.
+- **Где используется:** в `refresh_missing` для категорий `anime-film`/`anime-series` (и как фолбэк для `clip`): для названий кириллицей сначала TMDB (русские названия), для латинских/ромадзи — сначала AniList; при недоступности провайдера запросы к нему пропускаются до конца задания и используется резервный. Также доступен явно в `/providers/search` (`"provider": "anilist"`).
+
 ## Open Library — книги
 
 - **Ключ:** не требуется. `min_interval = 0.25` с.

@@ -219,6 +219,66 @@ class Provider:
                 raise ProviderError(f"{self.name}: некорректный JSON в ответе") from exc
         raise ProviderError(last_error or f"{self.name}: не удалось выполнить запрос")
 
+    async def _post_json(
+        self,
+        url: str,
+        *,
+        payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        retries: int = DEFAULT_RETRIES,
+    ) -> Any:
+        last_error: str | None = None
+        for attempt in range(1, retries + 1):
+            if self._limiter is not None:
+                await self._limiter.wait()
+            try:
+                response = await self.client.post(url, json=payload, headers=headers)
+            except httpx.TimeoutException as exc:
+                last_error = (
+                    f"{self.name}: превышено время ожидания ответа (таймаут, попытка {attempt} из {retries})"
+                )
+                if attempt < retries:
+                    await _sleep(backoff_delay(attempt))
+                    continue
+                raise ProviderError(last_error) from exc
+            except httpx.HTTPError as exc:
+                detail = str(exc).strip() or type(exc).__name__
+                last_error = f"{self.name}: сетевая ошибка ({detail}, попытка {attempt} из {retries})"
+                if attempt < retries:
+                    await _sleep(backoff_delay(attempt))
+                    continue
+                raise ProviderError(last_error) from exc
+            if response.status_code == 404:
+                raise ProviderError(f"{self.name}: запись не найдена (404)")
+            if response.status_code == 429 or response.status_code >= 500:
+                if response.status_code == 429:
+                    reason = "превышен лимит запросов к провайдеру"
+                else:
+                    reason = "сервер провайдера временно недоступен"
+                last_error = (
+                    f"{self.name}: HTTP {response.status_code} — {reason} (попытка {attempt} из {retries})"
+                )
+                if attempt < retries:
+                    retry_after = parse_retry_after(response.headers.get("retry-after"))
+                    delay = retry_after if retry_after is not None else backoff_delay(attempt)
+                    await _sleep(delay)
+                    continue
+                raise ProviderError(last_error)
+            if response.status_code >= 400:
+                raise ProviderError(f"{self.name}: HTTP {response.status_code}: {response.text[:300]}")
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise ProviderError(f"{self.name}: некорректный JSON в ответе") from exc
+            if isinstance(data, dict) and data.get("errors"):
+                messages = []
+                for error in data.get("errors") or []:
+                    if isinstance(error, dict) and error.get("message"):
+                        messages.append(str(error["message"]))
+                raise ProviderError(f"{self.name}: ошибка API: {'; '.join(messages)[:300]}")
+            return data
+        raise ProviderError(last_error or f"{self.name}: не удалось выполнить запрос")
+
     async def search(
         self, query: str, *, template: str | None = None, limit: int = 10
     ) -> list[ProviderCandidate]:

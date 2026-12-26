@@ -106,6 +106,8 @@ def _mock_transport() -> httpx.MockTransport:
             )
         if parsed.hostname == "api.themoviedb.org" and parsed.path == "/3/movie/777":
             return httpx.Response(200, json=MOVIE_DATA)
+        if parsed.hostname == "graphql.anilist.co":
+            return httpx.Response(200, json={"data": {"Page": {"media": []}}})
         return httpx.Response(404, json={"status_message": "not found"})
 
     return httpx.MockTransport(handler)

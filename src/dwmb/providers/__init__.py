@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import httpx
 
 from dwmb.config import Settings
+from dwmb.providers.anilist import AniListProvider
 from dwmb.providers.base import (
     Provider,
     ProviderCandidate,
@@ -20,6 +21,7 @@ from dwmb.providers.tmdb import TmdbProvider
 
 PROVIDER_CLASSES: dict[str, type[Provider]] = {
     "tmdb": TmdbProvider,
+    "anilist": AniListProvider,
     "openlibrary": OpenLibraryProvider,
     "googlebooks": GoogleBooksProvider,
     "musicbrainz": MusicBrainzProvider,
@@ -46,6 +48,13 @@ PROVIDER_INFO: dict[str, ProviderInfo] = {
         description="Фильмы, сериалы, коллекции, мультфильмы, аниме (основной источник для видео)",
         env_var="TMDB_API_KEY",
         templates=("movie", "series", "episode", "franchise"),
+    ),
+    "anilist": ProviderInfo(
+        code="anilist",
+        label="AniList",
+        description="Аниме: фильмы, сериалы, OVA/ONA, постеры, staff и озвучка (без ключа, GraphQL)",
+        env_var="",
+        templates=("movie", "series", "clip"),
     ),
     "openlibrary": ProviderInfo(
         code="openlibrary",
@@ -88,8 +97,8 @@ PROVIDER_INFO: dict[str, ProviderInfo] = {
 }
 
 TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
-    "movie": ("tmdb",),
-    "series": ("tmdb",),
+    "movie": ("tmdb", "anilist"),
+    "series": ("tmdb", "anilist"),
     "episode": ("tmdb",),
     "book": ("openlibrary", "googlebooks"),
     "audiobook": ("openlibrary", "googlebooks"),
@@ -97,7 +106,7 @@ TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
     "album": ("musicbrainz",),
     "song": ("musicbrainz",),
     "franchise": ("tmdb",),
-    "clip": ("itunes",),
+    "clip": ("itunes", "anilist", "tmdb"),
     "person": (),
 }
 

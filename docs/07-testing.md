@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (52 теста)
+## Что покрыто (54 теста)
 
 ### `tests/test_core_api.py` (5)
 
@@ -106,6 +106,11 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_refresh_missing_posters_and_relations_via_api` — страницы настроек с кнопками и счётчиками, API `POST /admin/refresh-missing`, задание `refresh_missing` для `scope=posters` (поиск TMDB по названию/году, создание обложки, внешнего ID и связи `directed_by`), следующая запись для `scope=relations` с мок-HTTP, запись попытки `unmatched`, повторный запуск с `retry_failed=true`.
 - `test_refresh_via_web_forms_and_relation_scope` — веб-форма `/settings/relations/enrich`, валидация лимита, обновление связей без замены существующей загруженной обложки, создание внешнего ID и попытки.
 - `test_refresh_missing_skips_ambiguous_candidates` — при двух равнозначных кандидатах сущность не изменяется (нет обложки/связей/внешних ID), попытка помечается `ambiguous`.
+
+### `tests/test_anilist.py` (2)
+
+- `test_anilist_provider_search_and_fetch` — поиск и загрузка AniList через GraphQL-мок: варианты названий и синонимы, `TV_SHORT` → `series`, обложка, описание с очисткой HTML, staff (`directed_by`/`written_by` только для значимых ролей), озвучка (`starring`), внешние ID и метаданные.
+- `test_refresh_falls_back_to_anilist_with_exact_year` — при ошибке TMDB задание переходит к AniList, принимает единственного кандидата с точным годом при кросс-языковом названии (`match_strategy=exact_year`), сохраняет обложку, связи и внешний ID AniList.
 
 ## CI
 

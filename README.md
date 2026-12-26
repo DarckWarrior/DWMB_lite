@@ -1,8 +1,17 @@
 # DWMB lite
 
+[![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-lightgrey.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-v1.0-blue.svg)](docs/09-release-v1.0.md)
+[![CI](https://github.com/DarckWarrior/DWMB_lite/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DarckWarrior/DWMB_lite/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Docker Compose](https://img.shields.io/badge/Docker_Compose-ready-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
+
 **Версия v1.0** · Лицензия [CC BY-NC-SA 4.0](LICENSE) (© 2026 DarckWarrior)
 
 Локальная медиатека на PostgreSQL: карточки фильмов, сериалов, клипов, аниме, книг, музыки и людей; граф связей; коллекции; списки; оценки; рецензии; полнотекстовый поиск с опечатками; REST API и скилл для ИИ-агента OpenCode.
+
+Проект в значительной степени создан с помощью ИИ — подробности в разделе [«Об использовании ИИ»](#об-использовании-ии).
 
 Подробности — в [docs/README.md](docs/README.md), статус релиза — в [docs/09-release-v1.0.md](docs/09-release-v1.0.md).
 
@@ -87,6 +96,23 @@ docs/              база знаний: требования, архитект
 skills/            скилл OpenCode для наполнения
 scripts/           backup.sh, restore.sh, load_test.py
 ```
+
+## Об использовании ИИ
+
+Проект примерно на 99% сгенерирован ИИ: **DeepSeek V4.1 Flash 1214** в режиме **max** (через ИИ-агента OpenCode). Постановка задач, проверка результата на живом сайте, замечания, приёмка, выбор лицензии и решение о публикации — за автором.
+
+С помощью ИИ создавались:
+
+- код приложения, миграции Alembic, тесты и конфигурация Docker/CI;
+- веб-интерфейс, шаблоны, стили и REST API;
+- скрипты резервного копирования и демонстрационные данные;
+- документация в `docs/`, README и скилл `skills/media-catalog/SKILL.md` для ИИ-агентов, наполняющих медиатеку через API.
+
+Проектные скиллы при разработке отдельно не применялись; в `skills/media-catalog/SKILL.md` лежит готовый скилл для наполнения каталога через REST API.
+
+Код проверялся тестами, линтерами, миграциями и на живом Docker-стенде, однако возможные ошибки не исключены. Перед использованием на важных данных рекомендуется самостоятельное ревью и резервные копии. Проект распространяется «как есть», без гарантий.
+
+Делал базу для себя. Issues и предложения приветствуются, поддержка возможна, но без SLA и гарантий — «как получится» =)
 
 ## Безопасность
 

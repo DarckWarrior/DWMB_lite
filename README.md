@@ -1,0 +1,86 @@
+# DWMB v0.2
+
+Локальная медиатека на PostgreSQL: карточки фильмов, сериалов, аниме, книг, музыки и людей; граф связей; списки; оценки; рецензии; полнотекстовый поиск с опечатками; REST API и скилл для ИИ-агента OpenCode.
+
+Подробности — в [docs/README.md](docs/README.md).
+
+## Быстрый старт
+
+```bash
+cp .env.example .env
+# заполните ключи провайдеров в .env (минимум TMDB_API_KEY для видео)
+docker compose up -d --build
+```
+
+- Сайт: <http://127.0.0.1:8000>
+- REST API и Swagger: <http://127.0.0.1:8000/docs>, база API — `/api/v1`
+- Проверка живости: <http://127.0.0.1:8000/healthz>
+
+При старте `migrate` применяет миграции, `web` и `worker` засеивают 15 системных категорий и 9 списков. Обложки хранятся в томе `media_data`, БД — в `pgdata`.
+
+Порты можно переопределить: `DB_PORT=5434 APP_PORT=8001 docker compose up -d`.
+
+## Провайдеры
+
+| Провайдер | Переменная | Назначение |
+|---|---|---|
+| TMDB | `TMDB_API_KEY` | фильмы, сериалы, мультфильмы, аниме, эпизоды, люди (ключ v3 или read token v4) |
+| Open Library | не требуется | книги |
+| Google Books | `GOOGLE_BOOKS_API_KEY` (желателен) | книги: страницы, ISBN, издательство |
+| MusicBrainz + Cover Art Archive | `MUSICBRAINZ_USER_AGENT` | исполнители, альбомы, песни |
+| OMDb | `OMDB_API_KEY` (опционально) | внешние рейтинги IMDb/Metascore в `meta` |
+
+`GET /api/v1/providers` показывает, какие провайдеры настроены.
+
+## Наполнение через OpenCode
+
+Скилл лежит в [`skills/media-catalog/SKILL.md`](skills/media-catalog/SKILL.md). Скопируйте его в каталог скиллов OpenCode:
+
+```bash
+mkdir -p ~/.config/opencode/skills/media-catalog
+cp skills/media-catalog/SKILL.md ~/.config/opencode/skills/media-catalog/SKILL.md
+```
+
+Агент добавляет и обновляет записи только через REST API: подбирает кандидатов у провайдеров (`/import/resolve`), показывает план (`dry_run`), импортирует партиями, обогащает существующие сущности, загружает эпизоды по запросу и спрашивает при неоднозначности.
+
+## Резервное копирование
+
+```bash
+./scripts/backup.sh                       # backups/db_*.dump + backups/media_*.tar.gz
+./scripts/restore.sh backups/db_*.dump backups/media_*.tar.gz
+```
+
+Подробности — в [docs/06-operations.md](docs/06-operations.md).
+
+## Разработка
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+docker compose up -d db                   # PostgreSQL на 127.0.0.1:5433
+uv sync
+uv run alembic upgrade head
+uv run uvicorn dwmb.main:app --reload
+uv run python -m dwmb.worker              # в отдельном терминале
+
+uv run ruff format --check .
+uv run ruff check .
+uv run mypy src
+uv run pytest -q
+```
+
+Нагрузочный тест и тестовые фикстуры — в [docs/07-testing.md](docs/07-testing.md).
+
+## Структура
+
+```text
+src/dwmb/          приложение: api/, web/, services/, providers/, db/, templates/, static/
+alembic/           миграции
+tests/             pytest (26 тестов: API, сервисы, провайдеры без сети, веб)
+docs/              база знаний: требования, архитектура, модель данных, API, провайдеры, эксплуатация, тесты, журнал
+skills/            скилл OpenCode для наполнения
+scripts/           backup.sh, restore.sh, load_test.py
+```
+
+## Безопасность
+
+Сервис локальный, однопользовательский, без авторизации, слушает только `127.0.0.1`. Секреты хранятся в `.env`; `.env`, `data/`, `backups/` исключены из git и Docker-контекста. Не публикуйте порты в интернет.

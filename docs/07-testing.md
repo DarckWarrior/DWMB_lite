@@ -1,0 +1,140 @@
+# Тестирование
+
+## Команды
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+uv sync
+uv run ruff format --check .
+uv run ruff check .
+uv run mypy src
+uv run pytest -q
+```
+
+Тесты требуют PostgreSQL 17 на `127.0.0.1:5433` (dev-контейнер `docker compose up -d db` или отдельный контейнер). По умолчанию используется БД `dwmb_test`; URL переопределяется `TEST_DATABASE_URL`:
+
+```bash
+docker run -d --name dwmb-dev-db -p 127.0.0.1:5433:5432 \
+  -e POSTGRES_DB=dwmb -e POSTGRES_USER=dwmb -e POSTGRES_PASSWORD=dwmb postgres:17-alpine
+
+TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run pytest -q
+```
+
+`tests/conftest.py`:
+
+- пересоздаёт тестовую БД (`DROP DATABASE ... WITH (FORCE)` / `CREATE DATABASE`) и накатывает `alembic upgrade head` один раз за сессию;
+- задаёт `DATABASE_URL` и временный `MEDIA_DIR` (через `tempfile.mkdtemp`) до импорта настроек;
+- сбрасывает кэш движка (`dispose_engine`) после каждого теста;
+- очищает таблицы `TRUNCATE ...` и засеивает системные категории/списки (`seed_defaults`);
+- предоставляет фикстуры `db_session` и `client` (HTTP-клиент к FastAPI через `httpx.ASGITransport`, без реального сокета).
+
+> Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
+
+## Что покрыто (26 тестов)
+
+### `tests/test_core_api.py` (4)
+
+- `test_health` — `/healthz`.
+- `test_default_categories_and_lists` — 15 системных категорий, 9 списков, справочник типов связей.
+- `test_create_entity_dedup_and_detail` — создание сущности, альтернативные названия, внешние ID, 409 `possible_duplicate`, `force=true`, `POST /dedup/check`.
+- `test_anime_not_in_film_search` — аниме-фильм не попадает в поиск по категории `film`, но находится по `anime-film` и разделу `video`.
+
+### `tests/test_features.py` (5)
+
+- `test_relations_rules_and_cycles` — допустимые пары шаблонов, запрет самосвязей/недопустимых рёбер/дублей, `related_to`.
+- `test_relation_edit_delete_and_category_custom` — пользовательская категория, удаление связи, защита системной категории.
+- `test_lists_ratings_reviews` — пользовательские списки, bulk-добавление, даты членства, оценки 1..10, рецензии (ручные/внешние/с `external_id`), системные списки.
+- `test_search_filters_fuzzy_and_sort` — FTS, фильтры (категория, раздел, годы, жанр, страна, список, оценка, персона), нечёткий поиск (опечатки), сортировки, пагинация.
+- `test_merge_entities` — `POST /entities/merge`: перенос связей/названий/внешних ID/рецензий/списков/медиа, удаление источника, пересборка документов.
+
+### `tests/test_providers.py` (8)
+
+Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client`; фикстуры повторяют ответы TMDB, Open Library, Google Books, MusicBrainz и OMDb, PNG-обложка генерируется Pillow.
+
+- `test_tmdb_provider_mapping` — поиск/загрузка фильма и сериала TMDB.
+- `test_apply_tmdb_creates_people_media_and_protects_manual` — создание людей, связей, сохранение обложки и превью; `fill_empty` не перезаписывает ручные поля, `overwrite` перезаписывает.
+- `test_apply_album_songs_artist_and_reuse` — альбом, треки, исполнитель; повторный импорт переиспользует песни, новый альбом добавляет своё ребро `contains` с номерами.
+- `test_apply_book_and_enrich_with_google_books` — книга из Open Library + обогащение из Google Books (страницы, ISBN, издательство).
+- `test_openlibrary_and_googlebooks_providers_mapping`, `test_musicbrainz_provider_mapping` — маппинг провайдеров.
+- `test_provider_search_api_and_apply_endpoint` — `/providers`, `/providers/search`, `/providers/apply`, `/providers/enrich` (задание), `/providers/load-episodes` и `/providers/load-episodes/async`, OMDb-рейтинги.
+- `test_import_batch_dry_run_commit_idempotent_and_resolve` — `dry_run` ничего не пишет, commit создаёт, повторный импорт обновляет, `/import/resolve`, пакетный endpoint и фоновое задание `import_batch`.
+
+### `tests/test_web.py` (9)
+
+- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, статика, 404.
+- `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование, ошибки валидации.
+- `test_web_entity_card_actions` — рейтинг, рецензии, списки, связи, загрузка постера, удаление.
+- `test_web_music_cards` — карточка исполнителя (спойлеры альбомов с треками), альбома, песни.
+- `test_web_series_franchise_audiobook_cards` — сериал (загрузка эпизодов заданием и отображение по сезонам), франшиза (состав и порядок), аудиокнига (вариант книги, описание первоисточника).
+- `test_web_import_and_jobs` — HTMX-импорт (`/import/search`, `/import/apply`, `/import/batch` dry-run и commit, `/import/resolve`), enrich-задание, `load_episodes`, reindex, удаление задания.
+- `test_web_lists_categories_and_stats` — создание/переименование/удаление списков, даты членства, категории, статистика и ссылки на поиск.
+- `test_web_search_filters_fuzzy_and_pagination` — поиск через UI, фильтры, сортировки, пагинация.
+- `test_web_merge_route` — объединение дублей из UI.
+
+## CI
+
+`.github/workflows/ci.yml` поднимает `postgres:17-alpine` на порту 5433 (БД `dwmb_test`) и выполняет:
+
+1. `uv sync --frozen`
+2. `uv run ruff format --check .`
+3. `uv run ruff check .`
+4. `uv run mypy src`
+5. `uv run alembic upgrade head` и `uv run alembic check` (сверка моделей с миграциями)
+6. `uv run pytest -q`
+
+## Ручная проверка Docker-стенда
+
+```bash
+docker compose -p dwmb-smoke build
+DB_PORT=5434 APP_PORT=8000 docker compose -p dwmb-smoke up -d
+curl -sS http://127.0.0.1:8000/healthz
+curl -sS http://127.0.0.1:8000/api/v1/categories | python -m json.tool | head
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/docs
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/static/app.css
+docker compose -p dwmb-smoke ps
+docker compose -p dwmb-smoke logs migrate
+docker compose -p dwmb-smoke down -v
+```
+
+Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `b9dcb7fd878b`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB v0.2"}`.
+
+## Нагрузочный тест
+
+Скрипт `scripts/load_test.py` создаёт синтетические сущности (категория `load-test`, шаблон `movie`) с двумя названиями и поисковыми документами, чистит pending list GIN-индексов, делает `ANALYZE`, замеряет `search_entities` (прогрев + `--iters` повторов на запрос) и по умолчанию удаляет тестовые данные.
+
+```bash
+uv run python scripts/load_test.py --count 150000 --iters 5 \
+  --database-url postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test
+```
+
+Результат на 150 000 сущностях (300 000 названий, PostgreSQL 17 в контейнере, dev-машина):
+
+| Запрос | Найдено | Мин, мс | Медиана, мс | Макс, мс |
+|---|---:|---:|---:|---:|
+| FTS: точная фраза («синтетическое описание 77819») | 1 | 6.4 | 6.7 | 7.3 |
+| FTS: частое слово («Нагрузочный») — совпадают все | 150 000 | 2577.2 | 2597.0 | 2630.7 |
+| Fuzzy: опечатка («Нагрузочный филмь») — совпадают все | 150 000 | 2102.0 | 2127.1 | 2136.6 |
+| Фильтр категории + сортировка по году | 150 000 | 229.3 | 230.5 | 238.8 |
+| Фильтр жанра | 75 000 | 159.0 | 162.0 | 171.7 |
+| Категория + сортировка по названию | 150 000 | 251.1 | 253.6 | 270.6 |
+
+Заполнение: ~17–21 с (7–9 тыс. сущностей/с). Выводы:
+
+- Избирательный полнотекстовый запрос обслуживается GIN-индексом за единицы миллисекунд.
+- Худший случай — запрос, совпадающий со всеми 150 тыс. записей: около 2–2,6 с, из которых основное время уходит на вычисление триграмм/ранжирования по всем строкам и сортировку. В реальных данных такие запросы редки; результат ограничен страницей (`per_page`), но `total` и релевантность считаются по всем совпадениям.
+- Фильтры и сортировки без текста — 160–270 мс на 75–150 тыс. записей.
+
+Что было оптимизировано в `services/search.py` по итогам теста:
+
+- текстовый поиск переписан с коррелированного `EXISTS`/`JOIN` с `OR` на CTE `UNION` идентификаторов из `entity_search_documents` и `entity_titles` (планировщик использует GIN/trgm-индексы);
+- `ts_rank_cd` заменён на `ts_rank`; подсчёт total и выборка страницы выполняются одним запросом с `count(*) OVER()`;
+- `services/search.py` использует сортировку по `id DESC` для выдачи без ранжирования;
+- в `db/session.py` включён `plan_cache_mode=force_custom_plan`, чтобы параметризованные поисковые запросы не переключались на неудачный generic-план;
+- в нагрузочном скрипте после массовой вставки очищается pending list GIN-индексов (`gin_clean_pending_list`) — без этого первые запросы после загрузки сканировали бы несвёрнутый список (разовый эффект, который в обычной работе снимает autovacuum).
+
+## Проверки перед коммитом
+
+```bash
+uv run ruff format --check . && uv run ruff check . && uv run mypy src && uv run pytest -q
+```

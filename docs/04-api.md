@@ -1,0 +1,235 @@
+# REST API
+
+Базовый URL: `http://127.0.0.1:8000/api/v1`. Авторизации нет. Интерактивная документация OpenAPI: `/docs`, JSON-схема: `/openapi.json`. Проверка живости: `GET /healthz`.
+
+Примеры ниже — `curl`; для читаемости JSON можно пропускать через `| python -m json.tool`.
+
+## Формат ошибок
+
+```json
+{"detail": "Найдены возможные дубли. Проверьте кандидатов или передайте force=true для создания.",
+ "code": "possible_duplicate",
+ "candidates": [{"entity": {"id": 1, "title": "Начало", "category_slug": "film", "year": 2010},
+                 "score": 0.95, "reasons": ["точное совпадение названия", "та же категория"]}]}
+```
+
+| HTTP | `code` | Когда |
+|---|---|---|
+| 400 | `domain_error` | нарушена доменная логика |
+| 404 | `not_found` | сущность/список/задание/рецензия не найдены |
+| 409 | `conflict` | конфликт уникальности (список, внешний ID, системный список) |
+| 409 | `possible_duplicate` | при создании найден дубль; в ответе `candidates` |
+| 422 | `validation_error` | ошибка доменной валидации / Pydantic (`request_validation_error` с `errors`) |
+
+## Справочники
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/relation-types` | типы связей: `code`, подписи, иерархичность, допустимые шаблоны |
+| GET | `/categories` | список категорий (`id`, `slug`, `name`, `section`, `template`, `is_system`) |
+| POST | `/categories` | создать категорию: `{"name": "...", "section": "other", "template": "franchise", "description": "..."}` (slug генерируется) |
+| PATCH | `/categories/{id}` | изменить `name`, `description`, `section`, `template` (смена шаблона при наличии сущностей может быть запрещена) |
+| DELETE | `/categories/{id}` | удалить пользовательскую пустую категорию (204) |
+
+## Сущности
+
+### Создание
+
+`POST /entities` → `201 EntityDetail`.
+
+```bash
+curl -sS -X POST http://127.0.0.1:8000/api/v1/entities \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "category": "film",
+    "title": "Начало",
+    "year": 2010,
+    "description": "Кобб крадёт идеи из снов.",
+    "meta": {"genres": ["Фантастика", "Боевик"], "runtime_minutes": 148},
+    "titles": [{"title": "Inception", "language_code": "en", "title_type": "original"}],
+    "external_ids": [{"provider": "tmdb", "external_id": "movie:27205",
+                      "url": "https://www.themoviedb.org/movie/27205"}],
+    "force": false
+  }'
+```
+
+Поля: `category_id` или `category` (slug) — обязательно одно; `title` (1..1000); `description`; `year`/`end_year` (0..3000); `poster_url`; `meta` (объект); `titles` (`title`, `language_code`, `title_type`); `external_ids` (`provider`, `external_id`, `url`); `force`.
+
+Особенности:
+
+- Если найдены дубли (score ≥ 0.62) — `409 possible_duplicate` с `candidates`; `force: true` создаёт запись.
+- Конфликт внешнего ID с существующей сущностью — тоже `409` (с `force: true` — `conflict`).
+- TMDB `external_id` включает тип: `movie:27205`, `tv:1396`, `episode:1396:1:1`.
+- Основное название автоматически попадает в `titles` как `is_primary`.
+
+### Чтение и изменение
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/entities/{id}` | `EntityDetail`: поля, `titles`, `external_ids`, `media`, `rating`, `reviews`, `relations` (с направлением и подписями), `memberships` |
+| PATCH | `/entities/{id}` | частичное обновление: `category_id`/`category`, `title`, `description`, `year`, `end_year`, `poster_url`, `meta`, `titles` (заменяет список), `external_ids` (заменяет список) |
+| DELETE | `/entities/{id}` | удалить сущность (204); файлы обложек удаляются, связи и членство в списках каскадно |
+| POST | `/entities/{id}/poster` | загрузить обложку `multipart/form-data`, поле `file` (JPEG/PNG/WebP/GIF, до 15 МБ); сохраняет файл, превью и `media_assets`, заменяет текущую обложку |
+| POST | `/entities/merge` | `{"source_id": 1, "target_id": 2}` → `{"source_id", "target_id", "moved": {...}}`; транзакционное объединение дублей |
+| POST | `/dedup/check` | `{"category": "film", "title": "...", "year": 2010, "titles": [...], "external_ids": [...], "exclude_id": null}` → `{"candidates": [...]}` |
+
+`EntityDetail.relations` содержит рёбра в обе стороны:
+
+```json
+{"id": 5, "relation_type": "starring", "direction": "out",
+ "label": "в ролях", "reverse_label": "снимался в",
+ "position": null, "attributes": {"character": "Дом Кобб"},
+ "entity": {"id": 7, "title": "Леонардо ДиКаприо", "category_slug": "person", "template": "person"}}
+```
+
+`direction`: `out` — от текущей сущности, `in` — к текущей.
+
+## Связи
+
+| Метод | Путь | Тело / описание |
+|---|---|---|
+| POST | `/entities/{id}/relations` | `{"relation_type": "starring", "to_entity_id": 7, "position": null, "attributes": {"character": "Дом Кобб"}}` → `EntityDetail` |
+| DELETE | `/relations/{relation_id}` | удалить ребро (204) |
+
+Проверяется допустимость пары шаблонов (`domain.validate_relation_templates`), запрещены самосвязи, дубли ребра `(from, to, type)` дают 409. После изменения обновляются поисковые документы обеих сущностей.
+
+## Оценки
+
+| Метод | Путь | Описание |
+|---|---|---|
+| PUT | `/entities/{id}/rating` | `{"score": 9}` (1..10) → `RatingRead`; повторный вызов перезаписывает |
+| DELETE | `/entities/{id}/rating` | сбросить оценку (204) |
+
+## Рецензии
+
+| Метод | Путь | Описание |
+|---|---|---|
+| POST | `/entities/{id}/reviews` | создать/обновить рецензию |
+| DELETE | `/reviews/{review_id}` | удалить (204) |
+
+Тело `ReviewCreate`: `source` (по умолчанию `local`), `external_id`, `author`, `title`, `body` (обязательно, не пустой), `normalized_score` (1..10), `original_score`, `url`, `published_at` (ISO datetime/date), `is_spoiler`. Если задан `external_id`, пара `(entity_id, source, external_id)` обновляет существующую рецензию.
+
+## Списки
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/lists` | все списки с количеством элементов |
+| POST | `/lists` | `{"name": "Лучшие фильмы", "description": "...", "slug": "..."}` → `201 ListRead` |
+| GET | `/lists/{list_ref}` | `list_ref` — id, slug или `system_code`; параметр `sort`: `dated_desc` (по умолчанию), `dated_asc`, `title`, `year_desc`, `year_asc` → `ListDetail` с `items` |
+| PATCH | `/lists/{id}` | `{"name": "...", "description": "..."}` |
+| DELETE | `/lists/{id}` | удалить пользовательский список (системный — 409) |
+| POST | `/lists/{id}/items` | `{"entity_id": 1, "dated_at": "2024-01-15"}` → `201 ListItemRead`; повторный вызов с датой обновляет дату |
+| POST | `/lists/{id}/items/bulk` | `{"entity_ids": [1, 2, 3], "dated_at": "..."}` → `{"requested", "added", "missing"}` |
+| PATCH | `/lists/{id}/items/{entity_id}` | `{"dated_at": "2024-02-20"}` — изменить дату членства |
+| DELETE | `/lists/{id}/items/{entity_id}` | удалить из списка (204) |
+
+Дата `dated_at` — календарная дата `YYYY-MM-DD`; если не передана при добавлении, ставится текущая.
+
+## Поиск
+
+`GET /search` (query-параметры; все необязательны):
+
+| Параметр | Тип | Описание |
+|---|---|---|
+| `q` | строка | полнотекстовый запрос: названия и варианты, люди, описание, жанры/метаданные, связанные сущности; поддерживается нечёткий поиск (опечатки) |
+| `category` / `category_id` | slug / id | **точная** категория (аниме не попадает в `film`) |
+| `section` | `video`, `books`, `music`, `people`, `groups`, `other` | раздел |
+| `template` | шаблон | `movie`, `series`, `book`, ... |
+| `year_from`, `year_to` | int | диапазон лет |
+| `genre`, `country`, `language` | строка | фильтр по `meta` (без учёта регистра) |
+| `list_id` / `list` | int / slug или `system_code` | членство в списке |
+| `rated` | bool | `true` — есть оценка, `false` — нет |
+| `min_rating` | 1..10 | минимальная пользовательская оценка |
+| `person_id` | int | сущности, связанные с персоной |
+| `sort` | `relevance`, `title`, `year_desc`, `year_asc`, `rating_desc`, `added_desc`, `added_asc` | сортировка |
+| `page` | ≥ 1 | страница (по умолчанию 1) |
+| `per_page` | 1..100 | размер страницы (по умолчанию 24) |
+
+Ответ:
+
+```json
+{"total": 12, "page": 1, "per_page": 24, "pages": 1,
+ "items": [{"id": 1, "title": "Начало", "category_slug": "film", "template": "movie",
+            "section": "video", "year": 2010, "rating": 9, ...}]}
+```
+
+Примеры:
+
+```bash
+curl -sS 'http://127.0.0.1:8000/api/v1/search?q=звезадные'            # опечатка
+curl -sS 'http://127.0.0.1:8000/api/v1/search?category=anime-series&sort=rating_desc'
+curl -sS 'http://127.0.0.1:8000/api/v1/search?section=video&year_from=2000&year_to=2010'
+curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
+```
+
+## Статистика
+
+`GET /stats` → `total_entities`, `total_lists`, `total_reviews`, `by_category` (с `slug`), `by_section`, `by_list`, `rating` (`rated_count`, `average`, `distribution`), `top_genres`, `by_year`, `recent`.
+
+## Провайдеры
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/providers` | список провайдеров: `code`, `label`, `configured`, `env_var`, `templates`, `searchable` |
+| POST | `/providers/search` | `ProviderSearchRequest` (см. ниже) → `{"query", "candidates": [...], "errors": [...]}` |
+| POST | `/providers/apply` | `ProviderApplyRequest` → `{"entity": EntityDetail, "report": {...}}` |
+| POST | `/providers/enrich` | `{"items": [{"entity_id": 1} | {"entity_id": 1, "provider": "tmdb", "external_id": "movie:1", "query": "..."}], "mode": "fill_empty", "download_media": true}` → `202 JobRead` (до 200 элементов) |
+| POST | `/providers/load-episodes` | `{"entity_id": 5, "season_numbers": [1], "download_media": false}` — синхронная загрузка эпизодов (сезоны можно не указывать — возьмутся все по `meta.seasons_count`, максимум 30) |
+| POST | `/providers/load-episodes/async` | то же тело → `202 JobRead` с заданием `load_episodes` (рекомендуется для агента) |
+| POST | `/admin/reindex` | `202 JobRead` — пересобрать все поисковые документы |
+
+`ProviderSearchRequest`: `query` (обязательно), `template` или `category_id`/`category` (уточняют провайдера и подсказку шаблона), `provider` (если не задан — опрашиваются все подходящие провайдеры шаблона), `limit` (1..50, по умолчанию 10). Кандидат: `provider`, `external_id`, `title`, `subtitle`, `year`, `image_url`, `template`, `score`.
+
+`ProviderApplyRequest`: `provider`, `external_id`, `entity_id` (обновить существующую) **или** `category_id`/`category` (создать; иначе первая подходящая сущность по внешнему ID или категория по умолчанию), `mode` (`fill_empty` — заполнять только пустые поля и не трогать ручные значения; `overwrite` — перезаписать поля провайдера), `download_media` (по умолчанию `true`).
+
+Отчёт `report`: `action` (`created`/`updated`), `entity_id`, `created_fields`, `updated_fields`, `titles_added`, `external_ids_added`, `relations_created`, `relations_existing`, `relations_invalid`, `related_entities_created`, `media_action` (`stored`/`skipped`/`failed`/`no_image`), `media_path`, `warnings`.
+
+## Импорт
+
+| Метод | Путь | Описание |
+|---|---|---|
+| POST | `/import/resolve` | подбор по списку названий: `{"items": [{"title": "Начало", "year": 2010, "category_id": 1}], "provider": "tmdb"}` (до 100) → `{"items": [{"item", "query", "year", "candidates", "suggested", "errors"}]}`; ничего не записывает |
+| POST | `/import/batch` | синхронный импорт/обновление до 100 записей: `ImportBatchRequest` → отчёт |
+| POST | `/import/batch/async` | `202 JobRead`; тот же `ImportBatchRequest` в фоновом задании |
+
+`ImportBatchRequest`:
+
+```json
+{
+  "items": [
+    {"provider": "tmdb", "external_id": "movie:27205", "category": "film"},
+    {"provider": "tmdb", "external_id": "tv:1396", "category_id": 2},
+    {"provider": "musicbrainz", "external_id": "release-group:...", "category": "album"}
+  ],
+  "mode": "fill_empty",
+  "download_media": true,
+  "dry_run": false
+}
+```
+
+Элемент также может содержать `entity_id` (обновить конкретную сущность), `mode`, `download_media`. В `dry_run: true` возвращается план (`action: "create" | "update"`, `existing_entity_id`, `title`, `template`, `year`, `external_ids`, `description_present`, `image_url`, `relations`, `related_by_template`, `meta_fields`) без записи в БД. Повторный импорт того же внешнего ID обновляет существующую сущность (идемпотентность).
+
+## Задания
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/jobs?limit=50` | последние задания (1..200) |
+| GET | `/jobs/{id}` | статус, payload, result, error |
+| DELETE | `/jobs/{id}` | удалить задание, кроме `running` (409) |
+
+`JobRead`: `id`, `type`, `status` (`queued`/`running`/`succeeded`/`failed`), `payload`, `result`, `error`, `idempotency_key`, `created_at`, `started_at`, `finished_at`.
+
+Задание `load_episodes` ставится из веб-формы на карточке сериала (`POST /entity/{id}/episodes`); в REST API синхронный вариант — `POST /providers/load-episodes`. Воркер обрабатывает задания `enrich_batch`, `import_batch`, `load_episodes`, `reindex`.
+
+## Служебные HTTP-маршруты
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/healthz` | проверка БД и приложения |
+| GET | `/docs` | Swagger UI |
+| GET | `/static/...` | статика UI |
+| GET | `/media/{path}` | файлы обложек из `MEDIA_DIR` |
+
+## Веб-интерфейс
+
+Страницы: `/` (главная), `/search`, `/entity/new`, `/entity/{id}`, `/entity/{id}/edit`, `/lists`, `/lists/{ref}`, `/stats`, `/categories`, `/jobs`, `/import`. Формы отправляют POST и отвечают редиректом `303` с `?notice=` / `?error=`. HTMX-эндпоинты импорта: `POST /import/search`, `POST /import/apply`, `POST /import/batch`, `POST /import/resolve` (возвращают HTML-партиалы). Административная переиндексация: `POST /admin/reindex`.

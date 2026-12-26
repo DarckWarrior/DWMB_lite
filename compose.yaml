@@ -1,0 +1,76 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dwmb}
+      POSTGRES_USER: ${POSTGRES_USER:-dwmb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dwmb}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dwmb} -d ${POSTGRES_DB:-dwmb}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment: &app_env
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-dwmb}:${POSTGRES_PASSWORD:-dwmb}@db:5432/${POSTGRES_DB:-dwmb}
+      MEDIA_DIR: /data/media
+      APP_ENV: ${APP_ENV:-production}
+      APP_NAME: ${APP_NAME:-DWMB v0.2}
+      TZ: ${TZ:-Europe/Moscow}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      GOOGLE_BOOKS_API_KEY: ${GOOGLE_BOOKS_API_KEY:-}
+      HARDCOVER_API_TOKEN: ${HARDCOVER_API_TOKEN:-}
+      OMDB_API_KEY: ${OMDB_API_KEY:-}
+      MUSICBRAINZ_USER_AGENT: ${MUSICBRAINZ_USER_AGENT:-DWMB/0.2 (local-media-library)}
+      DISCOGS_TOKEN: ${DISCOGS_TOKEN:-}
+      WORKER_POLL_INTERVAL: ${WORKER_POLL_INTERVAL:-2.0}
+      PROVIDER_REQUEST_TIMEOUT: ${PROVIDER_REQUEST_TIMEOUT:-25.0}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  web:
+    build: .
+    command: ["uvicorn", "dwmb.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+    environment: *app_env
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    volumes:
+      - media_data:/data/media
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: ["python", "-m", "dwmb.worker"]
+    environment: *app_env
+    volumes:
+      - media_data:/data/media
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  media_data:

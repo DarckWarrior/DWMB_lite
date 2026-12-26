@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: dwmb_test
+          POSTGRES_USER: dwmb
+          POSTGRES_PASSWORD: dwmb
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U dwmb -d dwmb_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test
+      DATABASE_URL: postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установить uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Установить зависимости
+        run: uv sync --frozen
+
+      - name: Проверка формата
+        run: uv run ruff format --check .
+
+      - name: Линтер
+        run: uv run ruff check .
+
+      - name: Типы
+        run: uv run mypy src
+
+      - name: Миграции и рассинхрон моделей
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
+
+      - name: Тесты
+        run: uv run pytest -q

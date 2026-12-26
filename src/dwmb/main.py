@@ -8,6 +8,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
+from starlette.responses import Response
+from starlette.types import Scope
 
 from dwmb.api import api_router
 from dwmb.config import get_settings
@@ -27,11 +29,19 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await dispose_engine()
 
 
+class RevalidatingStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code < 400:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     application = FastAPI(
-        title="DWMB v0.2 API",
-        version="0.2.0",
+        title="DWMB lite API",
+        version="lite",
         description="Локальная медиатека: сущности, граф связей, списки, поиск, провайдеры.",
         lifespan=lifespan,
     )
@@ -63,7 +73,9 @@ def create_app() -> FastAPI:
     application.include_router(api_router, prefix="/api/v1")
 
     if settings.static_dir.exists():
-        application.mount("/static", StaticFiles(directory=str(settings.static_dir)), name="static")
+        application.mount(
+            "/static", RevalidatingStaticFiles(directory=str(settings.static_dir)), name="static"
+        )
 
     @application.get("/media/{path:path}", include_in_schema=False)
     async def media_files(path: str) -> FileResponse:

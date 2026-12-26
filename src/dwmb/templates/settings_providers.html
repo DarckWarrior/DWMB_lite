@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Провайдеры — настройки — DWMB{% endblock %}
+{% block title %}Провайдеры — настройки — DWMB lite{% endblock %}
 
 {% block content %}
 <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
@@ -13,7 +13,7 @@
 <div class="alert alert-secondary small">
   Ключи и токены задаются в файле <code>.env</code> в корне проекта (пример — <code>.env.example</code>).
   После изменения <code>.env</code> пересоберите контейнеры:
-  <code>docker compose -p dwmb_v02 up -d --build</code>.
+  <code>docker compose up -d --build</code>.
   Таймаут запросов к провайдерам: <strong>{{ provider_timeout }} с</strong> (<code>PROVIDER_REQUEST_TIMEOUT</code>).
 </div>
 
@@ -70,7 +70,7 @@
   <h2 class="section-heading mt-0">Как подключить провайдера</h2>
   <ol class="small mb-0">
     <li>Откройте <code>.env</code> и заполните нужную переменную (например, <code>TMDB_API_KEY</code> или <code>GOOGLE_BOOKS_API_KEY</code>).</li>
-    <li>Выполните <code>docker compose -p dwmb_v02 up -d --build</code> — контейнеры <code>web</code> и <code>worker</code> получат обновлённое окружение.</li>
+    <li>Выполните <code>docker compose up -d --build</code> — контейнеры <code>web</code> и <code>worker</code> получат обновлённое окружение.</li>
     <li>Вернитесь на страницу «Провайдеры» и убедитесь, что статус изменился на «настроен».</li>
     <li>Импорт и обогащение доступны в разделе <a href="/import">Импорт</a>.</li>
   </ol>

@@ -146,7 +146,9 @@ async def test_web_pages_and_not_found(client: AsyncClient) -> None:
         assert needle in response.text, path
         assert '<html lang="ru">' in response.text
 
-    assert (await client.get("/static/app.css")).status_code == 200
+    static_response = await client.get("/static/app.css")
+    assert static_response.status_code == 200
+    assert static_response.headers.get("cache-control") == "no-cache"
     assert (await client.get("/static/vendor/bootstrap.min.css")).status_code == 200
 
     missing_entity = await client.get("/entity/99999")
@@ -1614,6 +1616,10 @@ async def test_web_list_sorting_filters_flags_numbering(client: AsyncClient) -> 
         unescape(label) for label in re.findall(r'<span class="filter-label">(.*?)</span>', page.text, re.S)
     ]
     assert filter_labels == ["Название", "Оценка", "Категория", "Год", "Дата", "Скачать", "Скачано"]
+    assert 'class="filter-field filter-field-title"' in page.text
+    assert 'class="filter-field filter-field-date"' in page.text
+    assert 'class="filter-field filter-field-flag filter-field-to-download"' in page.text
+    assert 'class="filter-field filter-field-flag filter-field-downloaded"' in page.text
     assert 'name="rating" value="9"' in page.text
     assert 'name="category" value="film"' in page.text
 
@@ -1987,11 +1993,17 @@ async def test_web_header_and_relation_order(client: AsyncClient) -> None:
     assert 'href="/search?category=song">Песня</a>' in html
     assert 'href="/search?section=music">Музыка</a>' not in html
     assert 'href="/search?section=groups">Коллекции</a>' in html
-    assert "navbar-brand" not in html
+    assert '<nav class="navbar navbar-expand-xl container py-2">' in html
+    assert '<a class="navbar-brand brand' in html
+    assert 'href="/" title="DWMB lite — на главную">DWMB <small>lite</small></a>' in html
+    assert '<main class="container py-4 flex-grow-1">' in html
+    assert re.search(r"/static/app\.css\?v=\d+", html)
+    assert re.search(r"/static/vendor/bootstrap\.min\.css\?v=\d+", html)
     assert 'href="/settings"' in html and "⚙" in html
     assert 'href="/jobs">Задания</a>' in html
     assert 'href="/categories">Категории</a>' in html
-    assert "DWMB v0.2 — локальная медиатека" in html  # название осталось в футере
+    assert "DWMB lite — локальная медиатека" in html
+    assert "DWMB v0.2" not in html
 
     director = await _create(client, category="person", title="Режиссёр")
     actor = await _create(client, category="person", title="Актёр")

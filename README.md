@@ -1,4 +1,4 @@
-# DWMB v0.2
+# DWMB lite
 
 Локальная медиатека на PostgreSQL: карточки фильмов, сериалов, клипов, аниме, книг, музыки и людей; граф связей; коллекции; списки; оценки; рецензии; полнотекстовый поиск с опечатками; REST API и скилл для ИИ-агента OpenCode.
 
@@ -80,7 +80,7 @@ uv run pytest -q
 ```text
 src/dwmb/          приложение: api/, web/, services/, providers/, db/, templates/, static/
 alembic/           миграции
-tests/             pytest (41 тест: API, сервисы, провайдеры без сети, веб)
+tests/             pytest (43 теста: API, сервисы, провайдеры без сети, веб)
 docs/              база знаний: требования, архитектура, модель данных, API, провайдеры, эксплуатация, тесты, журнал
 skills/            скилл OpenCode для наполнения
 scripts/           backup.sh, restore.sh, load_test.py

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Резервное копирование БД и медиафайлов DWMB v0.2 из работающего Docker Compose.
+# Резервное копирование БД и медиафайлов DWMB lite из работающего Docker Compose.
 # Использование: ./scripts/backup.sh   (каталог можно переопределить BACKUP_DIR=...)
 set -euo pipefail
 

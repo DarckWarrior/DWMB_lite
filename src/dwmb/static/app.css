@@ -1214,7 +1214,10 @@ main {
 
 .list-filter-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  grid-template-columns:
+    minmax(0, 1.1fr) minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, 1.6fr)
+    60px 60px;
+  grid-template-areas: "title rating category year date to_download downloaded";
   gap: 0.65rem 0.75rem;
   align-items: start;
 }
@@ -1226,6 +1229,41 @@ main {
   min-width: 0;
 }
 
+.filter-field-title {
+  grid-area: title;
+}
+
+.filter-field-rating {
+  grid-area: rating;
+}
+
+.filter-field-category {
+  grid-area: category;
+}
+
+.filter-field-year {
+  grid-area: year;
+}
+
+.filter-field-date {
+  grid-area: date;
+}
+
+.filter-field-to-download {
+  grid-area: to_download;
+}
+
+.filter-field-downloaded {
+  grid-area: downloaded;
+}
+
+.filter-field-flag .form-select {
+  width: 100%;
+  min-width: 0;
+  padding-left: 0.45rem;
+  padding-right: 1.45rem;
+}
+
 .filter-label {
   color: var(--muted);
   font-size: 0.78rem;
@@ -1234,8 +1272,13 @@ main {
 
 .filter-range {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.3rem;
+}
+
+.filter-range input {
+  width: 100%;
+  min-width: 0;
 }
 
 .filter-multiselect {
@@ -1609,6 +1652,15 @@ main {
 
 /* ---------- Адаптивность ---------- */
 
+@media (max-width: 1199.98px) {
+  .list-filter-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 60px 60px;
+    grid-template-areas:
+      "title rating category year . ."
+      "date date date date to_download downloaded";
+  }
+}
+
 @media (max-width: 991.98px) {
   .header-search input {
     min-width: 0;
@@ -1624,6 +1676,17 @@ main {
 }
 
 @media (max-width: 767.98px) {
+  .list-filter-grid {
+    grid-template-columns: 60px 60px minmax(0, 1fr);
+    grid-template-areas:
+      "title title title"
+      "rating rating rating"
+      "category category category"
+      "year year year"
+      "date date date"
+      "to_download downloaded .";
+  }
+
   .entity-hero {
     grid-template-columns: 1fr;
     gap: 1rem;

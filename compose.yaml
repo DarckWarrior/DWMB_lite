@@ -1,3 +1,5 @@
+name: dwmb_lite
+
 services:
   db:
     image: postgres:17-alpine
@@ -23,13 +25,13 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-dwmb}:${POSTGRES_PASSWORD:-dwmb}@db:5432/${POSTGRES_DB:-dwmb}
       MEDIA_DIR: /data/media
       APP_ENV: ${APP_ENV:-production}
-      APP_NAME: ${APP_NAME:-DWMB v0.2}
+      APP_NAME: ${APP_NAME:-DWMB lite}
       TZ: ${TZ:-Europe/Moscow}
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       GOOGLE_BOOKS_API_KEY: ${GOOGLE_BOOKS_API_KEY:-}
       HARDCOVER_API_TOKEN: ${HARDCOVER_API_TOKEN:-}
       OMDB_API_KEY: ${OMDB_API_KEY:-}
-      MUSICBRAINZ_USER_AGENT: ${MUSICBRAINZ_USER_AGENT:-DWMB/0.2 (local-media-library)}
+      MUSICBRAINZ_USER_AGENT: ${MUSICBRAINZ_USER_AGENT:-DWMB-lite/0.2 (local-media-library)}
       DISCOGS_TOKEN: ${DISCOGS_TOKEN:-}
       WORKER_POLL_INTERVAL: ${WORKER_POLL_INTERVAL:-2.0}
       PROVIDER_REQUEST_TIMEOUT: ${PROVIDER_REQUEST_TIMEOUT:-25.0}

@@ -125,6 +125,17 @@ templates.env.filters["fmt_date"] = _format_date
 templates.env.filters["fmt_duration"] = _format_duration
 templates.env.filters["fmt_value"] = _format_value
 templates.env.filters["cap"] = _capitalize_label
+
+
+def _asset_url(path: str) -> str:
+    file_path = PACKAGE_DIR / "static" / path
+    try:
+        version = file_path.stat().st_mtime_ns
+    except OSError:
+        version = 0
+    return f"/static/{path}?v={version}"
+
+
 templates.env.globals.update(
     SECTIONS=SECTIONS,
     SECTION_LABELS=SECTION_LABELS,
@@ -133,6 +144,7 @@ templates.env.globals.update(
     TEMPLATE_FIELDS=TEMPLATE_FIELDS,
     FIELD_LABELS=FIELD_LABELS,
     today_iso=lambda: date.today().isoformat(),
+    asset_url=_asset_url,
 )
 
 

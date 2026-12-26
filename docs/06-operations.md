@@ -13,6 +13,8 @@
 
 Все сервисы приложения используют непривилегированного пользователя `appuser` (uid 1000).
 
+Проект Docker Compose называется `dwmb_lite` (`name:` в `compose.yaml`): контейнеры получают имена `dwmb_lite-*`, а тома — `dwmb_lite_pgdata` и `dwmb_lite_media_data`.
+
 ### Команды
 
 ```bash
@@ -31,7 +33,7 @@ docker compose down -v          # остановить и УДАЛИТЬ том�
 
 ```bash
 curl -sS http://127.0.0.1:8000/healthz
-# {"status":"ok","app":"DWMB v0.2"}
+# {"status":"ok","app":"DWMB lite"}
 curl -sS http://127.0.0.1:8000/api/v1/categories
 open http://127.0.0.1:8000        # сайт
 open http://127.0.0.1:8000/docs   # OpenAPI
@@ -49,7 +51,7 @@ DB_PORT=5434 APP_PORT=8001 docker compose up -d --build
 
 | Переменная | По умолчанию | Описание |
 |---|---|---|
-| `APP_NAME` | `DWMB v0.2` | название в интерфейсе |
+| `APP_NAME` | `DWMB lite` | название в интерфейсе |
 | `APP_ENV` | `development` | окружение |
 | `DATABASE_URL` | `postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb` | для локальных команд; в compose переопределяется на `db:5432` |
 | `MEDIA_DIR` | `./data/media` | каталог обложек (в compose — `/data/media`) |
@@ -59,7 +61,7 @@ DB_PORT=5434 APP_PORT=8001 docker compose up -d --build
 | `TMDB_API_KEY` | пусто | ключ TMDB v3 или read token v4 |
 | `GOOGLE_BOOKS_API_KEY` | пусто | ключ Google Books (желателен) |
 | `OMDB_API_KEY` | пусто | ключ OMDb (внешние рейтинги) |
-| `MUSICBRAINZ_USER_AGENT` | `DWMB/0.2 (local-media-library)` | обязательный User-Agent MusicBrainz |
+| `MUSICBRAINZ_USER_AGENT` | `DWMB-lite/0.2 (local-media-library)` | обязательный User-Agent MusicBrainz |
 | `HARDCOVER_API_TOKEN`, `DISCOGS_TOKEN` | пусто | зарезервированы для будущих провайдеров |
 | `WORKER_POLL_INTERVAL` | `2.0` | период опроса заданий worker-ом, с |
 | `PROVIDER_REQUEST_TIMEOUT` | `25.0` | таймаут HTTP-запросов к провайдерам, с |

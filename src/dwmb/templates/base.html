@@ -3,16 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}DWMB v0.2 — медиатека{% endblock %}</title>
-  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/vendor/htmx.min.js" defer></script>
-  <script src="/static/vendor/alpine.min.js" defer></script>
-  <script src="/static/vendor/bootstrap.bundle.min.js" defer></script>
+  <title>{% block title %}DWMB lite — медиатека{% endblock %}</title>
+  <link rel="stylesheet" href="{{ asset_url('vendor/bootstrap.min.css') }}">
+  <link rel="stylesheet" href="{{ asset_url('app.css') }}">
+  <script src="{{ asset_url('vendor/htmx.min.js') }}" defer></script>
+  <script src="{{ asset_url('vendor/alpine.min.js') }}" defer></script>
+  <script src="{{ asset_url('vendor/bootstrap.bundle.min.js') }}" defer></script>
 </head>
 <body>
 <header class="site-header">
-  <nav class="navbar navbar-expand-xl container-xxl py-2">
+  <nav class="navbar navbar-expand-xl container py-2">
+    <a class="navbar-brand brand me-2 me-xl-3 py-0" href="/" title="DWMB lite — на главную">DWMB <small>lite</small></a>
     <button class="navbar-toggler ms-auto" type="button" data-bs-toggle="collapse" data-bs-target="#main-nav"
             aria-controls="main-nav" aria-expanded="false" aria-label="Меню">
       <span class="navbar-toggler-icon"></span>
@@ -79,7 +80,7 @@
   </nav>
 </header>
 
-<main class="container-xxl py-4 flex-grow-1">
+<main class="container py-4 flex-grow-1">
   {% if notice %}
   <div class="alert alert-success alert-dismissible fade show" role="alert">
     {{ notice }}
@@ -96,8 +97,8 @@
 </main>
 
 <footer class="site-footer">
-  <div class="container-xxl d-flex flex-wrap justify-content-between gap-2">
-    <span>DWMB v0.2 — локальная медиатека</span>
+  <div class="container d-flex flex-wrap justify-content-between gap-2">
+    <span>DWMB lite — локальная медиатека</span>
     <span>
       <a href="/docs" target="_blank" rel="noopener">REST API</a> ·
       <a href="/healthz" target="_blank" rel="noopener">healthz</a>

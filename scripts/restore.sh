@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Восстановление БД и медиафайлов DWMB v0.2 из архива backup.sh.
+# Восстановление БД и медиафайлов DWMB lite из архива backup.sh.
 # Использование: ./scripts/restore.sh backups/db_YYYYmmdd_HHMMSS.dump backups/media_YYYYmmdd_HHMMSS.tar.gz
 # Останавливает web/worker на время восстановления БД и запускает их обратно.
 set -euo pipefail

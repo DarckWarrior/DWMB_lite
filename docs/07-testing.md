@@ -68,17 +68,17 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 ### `tests/test_web.py` (19)
 
-- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`), статика, 404.
+- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`), статика (`Cache-Control: no-cache`), 404.
 - `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование, ошибки валидации.
 - `test_web_entity_card_actions` — рейтинг, рецензии, списки, связи (ленивый блок и партиал, добавление/редактирование/удаление через UI), загрузка постера, удаление.
 - `test_web_music_cards` — карточка исполнителя (спойлеры альбомов с треками), альбома, песни (ленивые связи «Входит в»).
 - `test_web_series_franchise_audiobook_cards` — сериал (загрузка эпизодов заданием и отображение по сезонам), коллекция (состав, порядок и inline-добавление существующей сущности), аудиокнига (вариант книги, описание первоисточника).
 - `test_web_import_and_jobs` — HTMX-импорт (`/import/search`, `/import/apply`, `/import/batch` dry-run и commit, `/import/resolve`), enrich-задание, `load_episodes`, reindex, удаление задания.
 - `test_web_lists_categories_and_stats` — создание/переименование/удаление списков, даты членства, раздельные столбцы категории и года, сортировка по оценке одной кнопкой (`rating_desc`/`rating_asc`), категории, статистика и ссылки на поиск.
-- `test_web_list_sorting_filters_flags_numbering` — страница списка: нумерация строк, порядок заголовков сортировки и полей выборок (Название, Оценка, Категория, Год, Дата, Скачать, Скачано), переключение направления сортировки по названию и оценке одной кнопкой со стрелкой, псевдоним `sort=title`, чекбоксы «Скачать»/«Скачано» (`POST .../flags`, снятие флага, ошибка неизвестного поля), выборки по всем полям, мультивыбор оценок/категорий, счётчик «Найдено X из Y», сохранение сортировки и выборок в ссылках и редиректах (`notice` через `&`, без второго `?`), HTMX-партиал результатов.
+- `test_web_list_sorting_filters_flags_numbering` — страница списка: нумерация строк, порядок заголовков сортировки и полей выборок (Название, Оценка, Категория, Год, Дата, Скачать, Скачано), CSS-классы полей сетки выборок и компактных флагов, переключение направления сортировки по названию и оценке одной кнопкой со стрелкой, псевдоним `sort=title`, чекбоксы «Скачать»/«Скачано» (`POST .../flags`, снятие флага, ошибка неизвестного поля), выборки по всем полям, мультивыбор оценок/категорий, счётчик «Найдено X из Y», сохранение сортировки и выборок в ссылках и редиректах (`notice` через `&`, без второго `?`), HTMX-партиал результатов.
 - `test_web_search_filters_fuzzy_and_pagination` — поиск через UI, фильтры, сортировки, пагинация.
 - `test_web_merge_route` — объединение дублей из UI.
-- `test_web_header_and_relation_order` — выпадающие меню «Видео» (`group=films|series|cartoons|cartoon-series|anime-films|anime-series|video-clips|amv|cartoon-clips`), «Музыка» (`category=artist|album|song`), «Коллекции», шестерёнка с «Заданиями»/«Категориями», единый порядок групп связей (связанные, режиссёры, актёры) в полном партиале.
+- `test_web_header_and_relation_order` — выпадающие меню «Видео» (`group=films|series|cartoons|cartoon-series|anime-films|anime-series|video-clips|amv|cartoon-clips`), «Музыка» (`category=artist|album|song`), «Коллекции», шестерёнка с «Заданиями»/«Категориями», единый контейнер шапки/тела, бренд-ссылка «DWMB lite» на `/`, версионированные URL статики, футер без `DWMB v0.2`, единый порядок групп связей (связанные, режиссёры, актёры) в полном партиале.
 - `test_web_import_htmx_bulk_and_franchise` — поиск коллекций TMDB для категории «Коллекция», HTMX-импорт без перехода на карточку (ссылка в новом окне), массовый импорт отмеченных чекбоксов заданием `import_batch`, опрос `/jobs/{id}/status`, локальные обложки персон.
 - `test_web_artist_album_search_and_bulk_load` — карточка исполнителя: поиск альбомов (`/artist-releases`), загрузка выбранных альбомов с треками (`/load-releases` → `import_batch`), статус задания со ссылками.
 - `test_web_settings_hub_relations_and_providers` — хаб настроек, `/settings/relations` (фильтры, создание/ошибки/редактирование/удаление связи), `/settings/providers` (статус ключей без раскрытия значения, «без ключа»/«задана»), `/settings/interface`.
@@ -115,7 +115,7 @@ docker compose -p dwmb-smoke logs migrate
 docker compose -p dwmb-smoke down -v
 ```
 
-Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `b3c5d7e9f1a2`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB v0.2"}`.
+Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `b3c5d7e9f1a2`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB lite"}`.
 
 ## Нагрузочный тест
 

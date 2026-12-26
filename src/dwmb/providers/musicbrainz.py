@@ -36,7 +36,7 @@ class MusicBrainzProvider(Provider):
     base_url = f"{MB_WEB}/ws/2"
 
     def _headers(self) -> dict[str, str]:
-        agent = self.settings.musicbrainz_user_agent.strip() or "DWMB/0.2 (local-media-library)"
+        agent = self.settings.musicbrainz_user_agent.strip() or "DWMB-lite/0.2 (local-media-library)"
         return {"User-Agent": agent, "Accept": "application/json"}
 
     async def _mb(self, path: str, *, params: dict[str, Any] | None = None) -> Any:

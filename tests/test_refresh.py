@@ -114,6 +114,7 @@ def _mock_transport() -> httpx.MockTransport:
 
 
 def _patch_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "tmdb_api_key", "test-key")
     monkeypatch.setattr(refresh_service, "REFRESH_REQUEST_DELAY", 0)
     monkeypatch.setattr(
         refresh_service,

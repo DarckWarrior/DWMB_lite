@@ -147,6 +147,7 @@ async def test_anilist_provider_search_and_fetch() -> None:
 async def test_refresh_falls_back_to_anilist_with_exact_year(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(get_settings(), "tmdb_api_key", "test-key")
     monkeypatch.setattr(refresh_service, "REFRESH_REQUEST_DELAY", 0)
 
     def handler(request: httpx.Request) -> httpx.Response:

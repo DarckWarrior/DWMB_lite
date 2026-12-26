@@ -590,6 +590,21 @@ async def test_provider_search_api_and_apply_endpoint(
     assert repeat.json()["created"] == 0
     assert repeat.json()["existing"] == 2
 
+    # Асинхронная загрузка эпизодов ставит задание load_episodes для worker-а.
+    async_resp = await client.post(
+        "/api/v1/providers/load-episodes/async",
+        json={"entity_id": series_id, "season_numbers": [1]},
+    )
+    assert async_resp.status_code == 202, async_resp.text
+    async_job = async_resp.json()
+    assert async_job["type"] == "load_episodes" and async_job["status"] == "queued"
+    async with get_sessionmaker()() as worker_session:
+        claimed = await claim_next_job(worker_session)
+        assert claimed is not None and claimed.id == async_job["id"]
+        finished_episodes = await execute_job(worker_session, settings, async_job["id"])
+    assert finished_episodes.status == "succeeded", finished_episodes.error
+    assert finished_episodes.result and finished_episodes.result["existing"] == 2
+
     # Фоновая задача обогащения: ставим в очередь и обрабатываем как worker.
     job_resp = await client.post(
         "/api/v1/providers/enrich",

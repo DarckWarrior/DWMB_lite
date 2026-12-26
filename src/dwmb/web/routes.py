@@ -29,7 +29,7 @@ from dwmb.domain import (
     TEMPLATES,
     validate_relation_templates,
 )
-from dwmb.providers import PROVIDER_INFO, provider_configured, providers_for_template
+from dwmb.providers import PROVIDER_INFO, ProviderError, provider_configured, providers_for_template
 from dwmb.schemas import (
     CategoryCreate,
     EntityCreate,
@@ -177,6 +177,70 @@ def _safe_next(value: Any, default: str) -> str:
 def _clean_next(value: str) -> str:
     """Убирает notice/error из next-ссылки, чтобы не дублировать сообщения."""
     return value.split("?", 1)[0] or "/"
+
+
+def _is_htmx(request: Request) -> bool:
+    return request.headers.get("HX-Request", "").lower() == "true"
+
+
+JOB_TYPE_LABELS: dict[str, str] = {
+    "enrich_batch": "Обогащение из провайдеров",
+    "import_batch": "Пакетный импорт",
+    "load_episodes": "Загрузка эпизодов",
+    "reindex": "Переиндексация поиска",
+}
+
+
+def _job_status_context(job: Job) -> dict[str, Any]:
+    links: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+    result = job.result or {}
+    for key in ("items", "reports"):
+        for item in result.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            entity_id = item.get("entity_id")
+            if not isinstance(entity_id, int) or entity_id in seen_ids:
+                continue
+            seen_ids.add(entity_id)
+            links.append(
+                {
+                    "id": entity_id,
+                    "title": item.get("title") or f"#{entity_id}",
+                    "action": item.get("action"),
+                }
+            )
+    return {
+        "job": job,
+        "job_type_label": JOB_TYPE_LABELS.get(job.type, job.type),
+        "job_links": links[:30],
+        "job_links_total": len(links),
+        "poll_job": job.status in {"queued", "running"},
+    }
+
+
+def _parse_import_selection(values: list[str]) -> list[dict[str, Any]]:
+    """Разбирает значения чекбоксов ``провайдер|external_id|шаблон|category_id``."""
+    items: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for raw in values:
+        parts = str(raw).split("|")
+        if len(parts) < 2:
+            continue
+        provider = parts[0].strip()
+        external_id = parts[1].strip()
+        if not provider or not external_id or (provider, external_id) in seen:
+            continue
+        seen.add((provider, external_id))
+        item: dict[str, Any] = {"provider": provider, "external_id": external_id}
+        template = parts[2].strip() if len(parts) > 2 else ""
+        if template:
+            item["template"] = template
+        category_id = _to_int(parts[3]) if len(parts) > 3 else None
+        if category_id is not None:
+            item["category_id"] = category_id
+        items.append(item)
+    return items
 
 
 def _form_text(form: Any, key: str, default: str = "") -> str:
@@ -370,6 +434,22 @@ async def _valid_relation_choices(from_template: str) -> list[dict[str, str]]:
         if any(validate_relation_templates(code, from_template, to) for to in TEMPLATE_CODES):
             result.append({"code": code, "label": definition.forward_label})
     return result
+
+
+RELATION_GROUP_ORDER: dict[str, int] = {
+    "related_to": 0,
+    "contains": 1,
+    "adaptation_of": 2,
+    "variant_of": 3,
+    "follows": 4,
+    "spin_off_of": 5,
+    "performed_by": 6,
+    "directed_by": 7,
+    "written_by": 8,
+    "authored_by": 9,
+    "starring": 10,
+    "narrated_by": 11,
+}
 
 
 def _rel_dict(rel: Any) -> dict[str, Any]:
@@ -572,6 +652,17 @@ async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[st
             }
         relation_groups_map[group_key]["entries"].append(row)
     relation_groups = list(relation_groups_map.values())
+    # Единый порядок блоков в карточке: сначала связи-произведения («Связано с»,
+    # «Входит в», экранизации, продолжения, исполнители), затем люди по ролям
+    # (режиссёры, сценаристы, авторы, актёры, чтецы). Без этой сортировки порядок
+    # зависел от порядка строк в БД и у разных фильмов отличался.
+    relation_groups.sort(
+        key=lambda group: (
+            RELATION_GROUP_ORDER.get(group["relation_type"], 99),
+            0 if group["direction"] == "out" else 1,
+            group["label"],
+        )
+    )
 
     all_lists = await lists_service.list_lists(session)
     member_ids = {membership.list_id for membership in detail.memberships}
@@ -1058,6 +1149,70 @@ async def entity_load_episodes(
     return _redirect("/jobs", notice=f"Задание #{job.id} на загрузку эпизодов поставлено в очередь")
 
 
+@router.post("/entity/{entity_id}/artist-releases", response_class=HTMLResponse)
+async def entity_artist_releases(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Ищет альбомы исполнителя в MusicBrainz (HTMX-панель в карточке)."""
+    settings = get_settings()
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    try:
+        result = await enrichment.search_artist_releases(session, settings, entity_id=entity_id, limit=50)
+    except DomainError as exc:
+        error = exc.detail
+    except ProviderError as exc:
+        error = str(exc)
+    if not _is_htmx(request):
+        if error:
+            return _redirect(f"/entity/{entity_id}", error=error)
+        return _redirect(f"/entity/{entity_id}", notice="Альбомы найдены — отметьте нужные в карточке")
+    return _render(
+        request,
+        "partials/artist_releases.html",
+        {
+            "entity_id": entity_id,
+            "artist_mbid": (result or {}).get("artist_mbid"),
+            "artist_name": (result or {}).get("artist_name"),
+            "candidates": (result or {}).get("candidates") or [],
+            "error": error,
+        },
+    )
+
+
+@router.post("/entity/{entity_id}/load-releases")
+async def entity_load_releases(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Ставит в очередь загрузку выбранных альбомов вместе с треками."""
+    form = await request.form()
+    selected = [str(value) for value in form.getlist("selected")]
+    download_media = bool(form.get("download_media"))
+    items = _parse_import_selection(selected)
+    for item in items:
+        if not item.get("template"):
+            item["template"] = "album"
+    error: str | None = None
+    if not items:
+        error = "Отметьте хотя бы один альбом"
+    elif len(items) > 100:
+        error = "За один раз можно загрузить не более 100 альбомов"
+    if error:
+        if _is_htmx(request):
+            return _render(request, "partials/import_status.html", {"import_error": error})
+        return _redirect(f"/entity/{entity_id}", error=error)
+    batch = ImportBatchRequest(items=items, mode="fill_empty", download_media=download_media)
+    job = await jobs_service.create_job(session, "import_batch", batch.model_dump(mode="json"))
+    if _is_htmx(request):
+        context = _job_status_context(job)
+        context["requested_total"] = len(items)
+        return _render(request, "partials/job_status.html", context)
+    return _redirect(
+        "/jobs",
+        notice=f"Загрузка альбомов ({len(items)} шт.) поставлена в очередь (задание #{job.id})",
+    )
+
+
 @router.post("/entity/{entity_id}/rating")
 async def entity_set_rating(
     entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
@@ -1502,19 +1657,26 @@ async def import_search_partial(request: Request, session: AsyncSession = Depend
     )
 
 
+def _import_error_response(request: Request, message: str) -> Any:
+    if _is_htmx(request):
+        return _render(request, "partials/import_status.html", {"import_error": message})
+    return _redirect("/import", error=message)
+
+
 @router.post("/import/apply")
-async def import_apply(request: Request, session: AsyncSession = Depends(get_db)) -> RedirectResponse:
+async def import_apply(request: Request, session: AsyncSession = Depends(get_db)) -> Any:
     settings = get_settings()
     form = await request.form()
     provider = _form_text(form, "provider")
     external_id = _form_text(form, "external_id")
     category_id = _to_int(_form_text(form, "category_id"))
+    template = _form_text(form, "template") or None
     mode: Literal["fill_empty", "overwrite"] = (
         "overwrite" if _form_text(form, "mode") == "overwrite" else "fill_empty"
     )
     download_media = bool(form.get("download_media"))
     if not provider or not external_id:
-        return _redirect("/import", error="Не выбрана запись провайдера")
+        return _import_error_response(request, "Не выбрана запись провайдера")
     try:
         entity_id, report = await enrichment.apply_provider_request(
             session,
@@ -1523,13 +1685,14 @@ async def import_apply(request: Request, session: AsyncSession = Depends(get_db)
                 provider=provider,
                 external_id=external_id,
                 category_id=category_id,
+                template=template,
                 mode=mode,
                 download_media=download_media,
             ),
         )
     except (DomainError, ValueError) as exc:
         detail = exc.detail if isinstance(exc, DomainError) else str(exc)
-        return _redirect("/import", error=detail)
+        return _import_error_response(request, detail)
     entity = await entity_service.get_entity(session, entity_id)
     action = "создана" if report.get("action") == "created" else "обновлена"
     notice = (
@@ -1539,7 +1702,43 @@ async def import_apply(request: Request, session: AsyncSession = Depends(get_db)
     warnings = report.get("warnings") or []
     if warnings:
         notice += f". Предупреждения: {'; '.join(warnings[:3])}"
+    if _is_htmx(request):
+        return _render(
+            request,
+            "partials/import_status.html",
+            {"import_error": None, "message": notice, "entity": entity},
+        )
     return _redirect(f"/entity/{entity.id}", notice=notice)
+
+
+@router.post("/import/apply-bulk")
+async def import_apply_bulk(request: Request, session: AsyncSession = Depends(get_db)) -> Any:
+    """Фоновый импорт выбранных чекбоксами кандидатов (без перезагрузки списка)."""
+    form = await request.form()
+    selected = [str(value) for value in form.getlist("selected")]
+    mode: Literal["fill_empty", "overwrite"] = (
+        "overwrite" if _form_text(form, "mode") == "overwrite" else "fill_empty"
+    )
+    download_media = bool(form.get("download_media"))
+    items = _parse_import_selection(selected)
+    error: str | None = None
+    if not items:
+        error = "Выберите хотя бы одну запись для импорта"
+    elif len(items) > 100:
+        error = "За один раз можно импортировать не более 100 записей"
+    if error:
+        if _is_htmx(request):
+            return _render(request, "partials/import_status.html", {"import_error": error})
+        return _redirect("/import", error=error)
+    batch = ImportBatchRequest(items=items, mode=mode, download_media=download_media)
+    job = await jobs_service.create_job(session, "import_batch", batch.model_dump(mode="json"))
+    if _is_htmx(request):
+        context = _job_status_context(job)
+        context["requested_total"] = len(items)
+        return _render(request, "partials/job_status.html", context)
+    return _redirect(
+        "/jobs", notice=f"Фоновый импорт {len(items)} записей поставлен в очередь (задание #{job.id})"
+    )
 
 
 def _parse_batch_lines(raw: str) -> tuple[list[dict[str, Any]], list[str]]:
@@ -1675,6 +1874,22 @@ def _job_cards(jobs: list[Job]) -> list[dict[str, Any]]:
 async def jobs_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
     jobs = await jobs_service.list_jobs(session, limit=100)
     return _render(request, "jobs.html", {"jobs": _job_cards(jobs), "active": "jobs"})
+
+
+@router.get("/jobs/{job_id}/status", response_class=HTMLResponse)
+async def job_status_partial(
+    job_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> HTMLResponse:
+    """Фрагмент статуса задания для HTMX-опроса без перезагрузки страницы."""
+    try:
+        job = await jobs_service.get_job(session, job_id)
+    except NotFoundError as exc:
+        return _render(
+            request,
+            "partials/job_status.html",
+            {"job": None, "job_error": exc.detail},
+        )
+    return _render(request, "partials/job_status.html", _job_status_context(job))
 
 
 @router.post("/jobs/{job_id}/delete")

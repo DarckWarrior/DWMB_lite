@@ -91,10 +91,9 @@ class MusicBrainzProvider(Provider):
             )
         return results
 
-    async def _search_release(self, query: str, limit: int) -> list[ProviderCandidate]:
-        data = await self._mb("release", params={"query": query, "limit": min(limit, 30)})
+    def _release_candidates(self, releases: list[dict[str, Any]]) -> list[ProviderCandidate]:
         results: list[ProviderCandidate] = []
-        for item in data.get("releases") or []:
+        for item in releases:
             mbid = item.get("id")
             if not mbid:
                 continue
@@ -123,6 +122,23 @@ class MusicBrainzProvider(Provider):
                 )
             )
         return results
+
+    async def _search_release(self, query: str, limit: int) -> list[ProviderCandidate]:
+        data = await self._mb("release", params={"query": query, "limit": min(limit, 30)})
+        return self._release_candidates(data.get("releases") or [])[:limit]
+
+    async def search_artist_releases(self, artist_mbid: str, *, limit: int = 50) -> list[ProviderCandidate]:
+        """Возвращает релизы (альбомы) исполнителя по его MusicBrainz MBID."""
+        data = await self._mb(
+            "release",
+            params={
+                "query": f"arid:{artist_mbid}",
+                "limit": min(max(limit, 1), 100),
+            },
+        )
+        results = self._release_candidates(data.get("releases") or [])
+        results.sort(key=lambda c: (c.year or 0, (c.title or "").lower()), reverse=True)
+        return results[:limit]
 
     async def _search_recording(self, query: str, limit: int) -> list[ProviderCandidate]:
         data = await self._mb("recording", params={"query": query, "limit": min(limit, 30)})

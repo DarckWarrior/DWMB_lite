@@ -10,18 +10,19 @@
 - Сырые ответы кэшируются в `source_records` (уникальность `entity_id, provider, external_id`), повторный импорт обновляет кэш.
 - При импорте `related`-сущности ищутся по внешнему ID, затем по нормализованному названию/шаблону; при отсутствии создаются. Дубли не создаются. Недопустимые связи пропускаются с предупреждением в отчёте.
 - `mode=fill_empty` (по умолчанию) не перезаписывает ручные значения и уже заполненные поля; `mode=overwrite` перезаписывает поля провайдера (описание, год, `poster_url`, ключи `meta`, обложку).
-- Обложка скачивается при `download_media=true`: проверяется Pillow, сохраняется оригинал + превью 420×630, в БД — `media_assets`; при `overwrite` заменяется.
+- Обложка скачивается при `download_media=true`: проверяется Pillow, сохраняется оригинал + превью 420×630, в БД — `media_assets`; при `overwrite` заменяется. Для связанных сущностей (фото персон из TMDB `profile_path`, постеры частей коллекций и т. п.) обложки тоже сохраняются локально (`fetch_and_store_image(..., replace=False)`): уже загруженный файл повторно не скачивается, пустая обложка персоны заполняется при следующем импорте/обновлении фильма.
 - Ошибки провайдера не роняют пакет: элемент попадает в `errors` отчёта, остальные продолжают обрабатываться.
 
 ## TMDB — основной для видео
 
 - **Ключ:** `TMDB_API_KEY`. Поддерживается ключ v3 (параметр `api_key`) и read access token v4 (JWT, начинается с `eyJ`, передаётся в `Authorization: Bearer`).
 - **Базовый URL:** `https://api.themoviedb.org/3`.
-- **Шаблоны:** `movie` (фильм, мультфильм, аниме-фильм), `series` (сериал, мультсериал, аниме-сериал), `episode`.
-- **Поиск:** `/search/movie` и/или `/search/tv` (при указании шаблона — только нужный тип), `language=ru-RU`, `include_adult=false`, страница 1; сортировка по популярности. `external_id` кандидата: `movie:{id}` или `tv:{id}`.
+- **Шаблоны:** `movie` (фильм, мультфильм, аниме-фильм), `series` (сериал, мультсериал, аниме-сериал), `episode`, `franchise` (коллекция TMDB).
+- **Поиск:** `/search/movie` и/или `/search/tv` (при указании шаблона — только нужный тип), `language=ru-RU`, `include_adult=false`, страница 1; сортировка по популярности. `external_id` кандидата: `movie:{id}` или `tv:{id}`. Для шаблона `franchise` — `/search/collection`, кандидат `collection:{id}` (название, `poster_path`, `backdrop_path`).
 - **Загрузка:** 
-  - `movie:{id}` — `/movie/{id}?language=ru-RU&append_to_response=credits,external_ids,images,release_dates`; название, оригинальное название, описание, год, длительность, жанры, страны, студия, возрастной рейтинг, постер `w500`, внешние ID (`imdb`), связанные люди: режиссёры (`directed_by`), сценаристы (`written_by`), актёры (`starring`, `attributes.character`).
+  - `movie:{id}` — `/movie/{id}?language=ru-RU&append_to_response=credits,external_ids,images,release_dates`; название, оригинальное название, описание, год, длительность, жанры, страны, студия, возрастной рейтинг, постер `w500`, внешние ID (`imdb`), связанные люди: режиссёры (`directed_by`), сценаристы (`written_by`), актёры (`starring`, `attributes.character`). У людей из `credits`/`created_by` берётся `profile_path` → `image_url` (обложка персоны).
   - `tv:{id}` — `/tv/{id}?...&append_to_response=credits,external_ids,content_ratings,images`; плюс `seasons_count`, `episodes_count`, статус, сеть; связанные люди аналогично.
+  - `collection:{id}` (шаблон `franchise`) — `/collection/{id}?language=ru-RU`: название, описание (`overview`), постер коллекции; `parts` → связанные фильмы (`movie`, связь `contains`, `position` по порядку, год, описание, постер `image_url`, внешние ID `tmdb movie:{id}`). Связь франшиза → фильм допустима (`contains`), части создаются/обновляются при импорте.
   - Эпизоды отдельно: `fetch_tv_season(tv_id, season_number)` → `/tv/{id}/season/{n}`; каждый эпизод — `ProviderPayload` шаблона `episode` с `season_number`, `episode_number`, `air_date`, длительностью и связью `contains` от сериала.
 - **Внешние ID TMDB** всегда с префиксом типа: `movie:27205`, `tv:1396`, `episode:1396:1:1` (для эпизодов при импорте сезона используется `episode:{tv_id}:{season}:{episode}`).
 - **Аниме:** отдельной категории в TMDB нет; при импорте аниме укажите категорию `anime-film`/`anime-series` (она задаёт шаблон `movie`/`series`), и сущность не попадёт в поиск по `film`/`series`.
@@ -57,6 +58,7 @@
   - `album` → `/release/{mbid}?inc=recordings+artist-credits+labels+release-groups+genres+tags`: название, дата, лейбл, тип релиза, жанры, длительность, `track_count`/`disc_count`; связанные: исполнитель (`performed_by`) и треки (`contains` с `disc_number`, `track_number`, `duration_seconds`, `position`). Обложка — Cover Art Archive `https://coverartarchive.org/release/{mbid}/front-500`.
   - `song` → `/recording/{mbid}?inc=artist-credits+releases+genres+tags+isrcs`: название, длительность, жанры, исполнитель (`performed_by`), список релизов в `meta.appears_on`.
 - **Важно:** для альбома `external_id` — MBID релиза (`release`); поиск альбомов (`/release`) возвращает именно его. Для песен — MBID записи (`recording`). Один и тот же `recording` может входить в несколько альбомов: при импорте трек ищется по внешнему ID и не дублируется, а ребро `contains` добавляется к каждому альбому с собственными `disc_number`/`track_number`.
+- **Автопоиск альбомов исполнителя:** `services.enrichment.search_artist_releases(session, settings, entity_id=..., limit=50)` находит MBID исполнителя из `external_ids` (`provider="musicbrainz"`) либо ищет артиста в MusicBrainz (порог сходства названия ≥ 0.8) и запрашивает `/release?query=arid:{artist_mbid}`; кандидаты сортируются по году (новые сверху) и названию. В веб-карточке исполнителя кнопка «Найти и загрузить альбомы и песни» показывает список с чекбоксами, а `POST /entity/{id}/load-releases` ставит фоновое задание `import_batch` на выбранные альбомы (каждый альбом — вместе со всеми треками).
 - **Правило наполнения:** по умолчанию добавляются только явно перечисленные альбомы; полная дискография — только по явной команде пользователя. Плоские списки треков (100–200) лучше группировать по альбомам/исполнителям, чтобы не терять связи.
 
 ## OMDb — внешние рейтинги (опционально)

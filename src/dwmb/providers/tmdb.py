@@ -50,6 +50,8 @@ class TmdbProvider(Provider):
     ) -> list[ProviderCandidate]:
         if not self.is_configured():
             raise ProviderError("TMDB: не задан TMDB_API_KEY в .env")
+        if template == "franchise":
+            return await self._search_collections(query, limit)
         kinds: list[str]
         if template in _SERIES_TEMPLATES:
             kinds = ["tv"]
@@ -96,8 +98,44 @@ class TmdbProvider(Provider):
         results.sort(key=lambda c: c.score or 0.0, reverse=True)
         return results[:limit]
 
+    async def _search_collections(self, query: str, limit: int) -> list[ProviderCandidate]:
+        data = await self._request(
+            "/search/collection",
+            params={"query": query, "language": "ru-RU", "page": 1},
+        )
+        results: list[ProviderCandidate] = []
+        for item in (data.get("results") or [])[:limit]:
+            collection_id = item.get("id")
+            if not collection_id:
+                continue
+            name = item.get("name") or f"Коллекция {collection_id}"
+            original = (item.get("original_name") or "").strip() or None
+            results.append(
+                ProviderCandidate(
+                    provider=self.name,
+                    external_id=f"collection:{collection_id}",
+                    title=name,
+                    subtitle=original if original and original != name else None,
+                    year=None,
+                    image_url=_image_url(item.get("poster_path")),
+                    template="franchise",
+                    score=float(item.get("popularity") or 0.0)
+                    if item.get("popularity") is not None
+                    else None,
+                    raw={
+                        "overview": item.get("overview"),
+                        "original_name": original,
+                        "backdrop_path": item.get("backdrop_path"),
+                    },
+                )
+            )
+        results.sort(key=lambda c: c.score or 0.0, reverse=True)
+        return results[:limit]
+
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
         kind, raw_id = self._parse_id(external_id, template)
+        if kind == "collection":
+            return await self._fetch_collection(raw_id)
         if kind == "movie":
             return await self._fetch_movie(raw_id)
         return await self._fetch_tv(raw_id)
@@ -106,12 +144,14 @@ class TmdbProvider(Provider):
         value = external_id.strip()
         if ":" in value:
             prefix, rest = value.split(":", 1)
-            if prefix in {"movie", "tv"} and rest.isdigit():
+            if prefix in {"movie", "tv", "collection"} and rest.isdigit():
                 return prefix, rest
         if not value.isdigit():
-            raise ProviderError("TMDB: ожидается ID вида movie:123 или tv:456")
+            raise ProviderError("TMDB: ожидается ID вида movie:123, tv:456 или collection:789")
         if template in _SERIES_TEMPLATES:
             return "tv", value
+        if template == "franchise":
+            return "collection", value
         if template in _MOVIE_TEMPLATES:
             return "movie", value
         return "movie", value
@@ -245,6 +285,7 @@ class TmdbProvider(Provider):
                         relation_type="written_by",
                         external_ids=[ProviderExternalId("tmdb", f"person:{creator['id']}")],
                         attributes={"role": "Создатель"},
+                        image_url=_image_url(creator.get("profile_path")),
                     )
                 )
         related.extend(self._credits_to_relations(data.get("credits") or {}, seen_people))
@@ -263,6 +304,56 @@ class TmdbProvider(Provider):
             meta=meta,
             titles=titles,
             external_ids=external_ids,
+            related=related,
+            raw=data,
+        )
+
+    async def _fetch_collection(self, collection_id: str) -> ProviderPayload:
+        data = await self._request(f"/collection/{collection_id}", params={"language": "ru-RU"})
+        title = (data.get("name") or "").strip() or f"Коллекция TMDB {collection_id}"
+        related: list[RelatedEntity] = []
+        for position, part in enumerate(data.get("parts") or [], start=1):
+            part_id = part.get("id")
+            if not part_id:
+                continue
+            part_title = (part.get("title") or part.get("original_title") or "").strip()
+            if not part_title:
+                part_title = f"Фильм TMDB {part_id}"
+            original = (part.get("original_title") or "").strip()
+            titles: list[ProviderTitle] = []
+            if original and original.casefold() != part_title.casefold():
+                titles.append(ProviderTitle(original, (part.get("original_language") or None), "original"))
+            related.append(
+                RelatedEntity(
+                    title=part_title,
+                    template="movie",
+                    relation_type="contains",
+                    year=safe_year(part.get("release_date")),
+                    description=(part.get("overview") or "").strip() or None,
+                    external_ids=[
+                        ProviderExternalId("tmdb", f"movie:{part_id}", f"{TMDB_WEB_BASE}/movie/{part_id}")
+                    ],
+                    titles=titles,
+                    position=position,
+                    image_url=_image_url(part.get("poster_path")),
+                )
+            )
+        return ProviderPayload(
+            provider=self.name,
+            external_id=f"collection:{collection_id}",
+            template="franchise",
+            title=title,
+            description=(data.get("overview") or "").strip() or None,
+            year=None,
+            poster_url=_image_url(data.get("poster_path")),
+            image_url=_image_url(data.get("poster_path")),
+            meta={},
+            titles=[],
+            external_ids=[
+                ProviderExternalId(
+                    "tmdb", f"collection:{collection_id}", f"{TMDB_WEB_BASE}/collection/{collection_id}"
+                )
+            ],
             related=related,
             raw=data,
         )
@@ -299,6 +390,7 @@ class TmdbProvider(Provider):
                     external_ids=[ProviderExternalId("tmdb", f"person:{person_id}")],
                     position=position,
                     attributes={k: v for k, v in attributes.items() if v},
+                    image_url=_image_url(person.get("profile_path")),
                 )
             )
 

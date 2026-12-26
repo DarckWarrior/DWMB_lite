@@ -71,6 +71,10 @@
       <button type="submit" class="btn btn-accent">Найти <span id="provider-spinner" class="htmx-indicator spinner-border spinner-border-sm ms-1" role="status" aria-hidden="true"></span></button>
     </div>
   </form>
+  <p class="form-text mt-2 mb-0">
+    Для франшиз выберите категорию «Франшиза» — TMDB ищет коллекции с обложкой, описанием и составом.
+    Отмеченные галочками записи можно импортировать фоновым заданием, не теряя результаты поиска.
+  </p>
   <div id="provider-results" class="mt-3"></div>
 </section>
 
@@ -79,7 +83,7 @@
   <form hx-post="/import/batch" hx-target="#batch-result" hx-swap="innerHTML" hx-indicator="#batch-spinner">
     <label class="form-label small" for="batch_lines">Строки: <code>провайдер external_id [категория]</code> — до 100 записей</label>
     <textarea id="batch_lines" name="batch_lines" rows="5" class="form-control font-monospace"
-              placeholder="tmdb movie:27205 film&#10;tmdb tv:1396 series&#10;openlibrary OL123W book&#10;musicbrainz rel-1 album"></textarea>
+              placeholder="tmdb movie:27205 film&#10;tmdb tv:1396 series&#10;tmdb collection:10 franchise&#10;openlibrary OL123W book&#10;musicbrainz rel-1 album"></textarea>
     <div class="row g-2 align-items-end mt-2">
       <div class="col-md-4">
         <label class="form-label small" for="batch-mode">Режим</label>

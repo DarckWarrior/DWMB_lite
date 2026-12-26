@@ -178,11 +178,11 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 | POST | `/providers/load-episodes/async` | то же тело → `202 JobRead` с заданием `load_episodes` (рекомендуется для агента) |
 | POST | `/admin/reindex` | `202 JobRead` — пересобрать все поисковые документы |
 
-`ProviderSearchRequest`: `query` (обязательно), `template` или `category_id`/`category` (уточняют провайдера и подсказку шаблона), `provider` (если не задан — опрашиваются все подходящие провайдеры шаблона), `limit` (1..50, по умолчанию 10). Кандидат: `provider`, `external_id`, `title`, `subtitle`, `year`, `image_url`, `template`, `score`.
+`ProviderSearchRequest`: `query` (обязательно), `template` или `category_id`/`category` (уточняют провайдера и подсказку шаблона), `provider` (если не задан — опрашиваются все подходящие провайдеры шаблона), `limit` (1..50, по умолчанию 10). Кандидат: `provider`, `external_id`, `title`, `subtitle`, `year`, `image_url`, `template`, `score`. Для шаблона `franchise` TMDB ищет коллекции (`/search/collection`), `external_id` кандидата — `collection:{id}`.
 
-`ProviderApplyRequest`: `provider`, `external_id`, `entity_id` (обновить существующую) **или** `category_id`/`category` (создать; иначе первая подходящая сущность по внешнему ID или категория по умолчанию), `mode` (`fill_empty` — заполнять только пустые поля и не трогать ручные значения; `overwrite` — перезаписать поля провайдера), `download_media` (по умолчанию `true`).
+`ProviderApplyRequest`: `provider`, `external_id`, `entity_id` (обновить существующую) **или** `category_id`/`category` (создать; иначе первая подходящая сущность по внешнему ID или категория по умолчанию), `template` (необязательная подсказка шаблона, если не удаётся определить по категории/сущности; например `franchise` для `collection:{id}`), `mode` (`fill_empty` — заполнять только пустые поля и не трогать ручные значения; `overwrite` — перезаписать поля провайдера), `download_media` (по умолчанию `true`). Для TMDB-коллекции (`collection:{id}`) создаётся сущность-франшиза с описанием/обложкой и связями `contains` на фильмы состава (части тоже создаются/обновляются с постерами). При `download_media: true` обложки связанных сущностей (фото персон из `profile_path`, постеры частей) сохраняются локально.
 
-Отчёт `report`: `action` (`created`/`updated`), `entity_id`, `created_fields`, `updated_fields`, `titles_added`, `external_ids_added`, `relations_created`, `relations_existing`, `relations_invalid`, `related_entities_created`, `media_action` (`stored`/`skipped`/`failed`/`no_image`), `media_path`, `warnings`.
+Отчёт `report`: `action` (`created`/`updated`), `entity_id`, `title`, `created_fields`, `updated_fields`, `titles_added`, `external_ids_added`, `relations_created`, `relations_existing`, `relations_invalid`, `related_entities_created`, `media_action` (`stored`/`skipped`/`failed`/`no_image`), `media_path`, `warnings`.
 
 ## Импорт
 
@@ -198,7 +198,8 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 {
   "items": [
     {"provider": "tmdb", "external_id": "movie:27205", "category": "film"},
-    {"provider": "tmdb", "external_id": "tv:1396", "category_id": 2},
+    {"provider": "tmdb", "external_id": "tv:1396", "category": "series"},
+    {"provider": "tmdb", "external_id": "collection:10", "category": "franchise", "template": "franchise"},
     {"provider": "musicbrainz", "external_id": "release-group:...", "category": "album"}
   ],
   "mode": "fill_empty",
@@ -207,7 +208,7 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 }
 ```
 
-Элемент также может содержать `entity_id` (обновить конкретную сущность), `mode`, `download_media`. В `dry_run: true` возвращается план (`action: "create" | "update"`, `existing_entity_id`, `title`, `template`, `year`, `external_ids`, `description_present`, `image_url`, `relations`, `related_by_template`, `meta_fields`) без записи в БД. Повторный импорт того же внешнего ID обновляет существующую сущность (идемпотентность).
+Элемент также может содержать `entity_id` (обновить конкретную сущность), `template` (подсказка шаблона, например `franchise` для `collection:{id}`), `mode`, `download_media`. В `dry_run: true` возвращается план (`action: "create" | "update"`, `existing_entity_id`, `title`, `template`, `year`, `external_ids`, `description_present`, `image_url`, `relations`, `related_by_template`, `meta_fields`) без записи в БД. Повторный импорт того же внешнего ID обновляет существующую сущность (идемпотентность).
 
 ## Задания
 
@@ -232,4 +233,8 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 
 ## Веб-интерфейс
 
-Страницы: `/` (главная), `/search`, `/entity/new`, `/entity/{id}`, `/entity/{id}/edit`, `/lists`, `/lists/{ref}`, `/stats`, `/categories`, `/jobs`, `/import`. Формы отправляют POST и отвечают редиректом `303` с `?notice=` / `?error=`. HTMX-эндпоинты импорта: `POST /import/search`, `POST /import/apply`, `POST /import/batch`, `POST /import/resolve` (возвращают HTML-партиалы). Административная переиндексация: `POST /admin/reindex`.
+Страницы: `/` (главная), `/search`, `/entity/new`, `/entity/{id}`, `/entity/{id}/edit`, `/lists`, `/lists/{ref}`, `/stats`, `/categories`, `/jobs`, `/import`. Обычные формы отправляют POST и отвечают редиректом `303` с `?notice=` / `?error=`. HTMX-эндпоинты импорта (`HX-Request: true` → HTML-партиал, без перезагрузки страницы; без заголовка — прежний редирект): `POST /import/search`, `POST /import/apply` (статус и ссылка на карточку в новом окне), `POST /import/apply-bulk` (массовый импорт отмеченных чекбоксами кандидатов в фоновом задании `import_batch`, до 100 записей), `POST /import/batch`, `POST /import/resolve` (в `resolve` у каждого кандидата свой чекбокс и bulk-форма). Значения чекбоксов: `provider|external_id|template|category_id`.
+
+Карточка исполнителя: `POST /entity/{id}/artist-releases` (HTMX-партиал со списком альбомов из MusicBrainz с чекбоксами; кнопка «Найти и загрузить альбомы и песни»), `POST /entity/{id}/load-releases` (выбранные `selected` → фоновое задание `import_batch`: альбомы со всеми треками; HTMX-партиал со статусом задания). Статус задания для HTMX-опроса: `GET /jobs/{id}/status` (партиал `job_status`: при `queued`/`running` содержит `hx-get` каждые 2 с, после завершения — ссылки на созданные сущности).
+
+Административная переиндексация: `POST /admin/reindex`.

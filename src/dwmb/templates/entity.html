@@ -8,6 +8,15 @@
     <div class="entity-poster-col">
       <div class="entity-poster">{{ poster(entity, 'poster-lg') }}</div>
 
+      <details class="card-panel mt-3 side-details">
+        <summary>Загрузить обложку</summary>
+        <form method="post" action="/entity/{{ entity.id }}/poster" enctype="multipart/form-data" class="mt-2">
+          <input type="file" name="file" accept="image/jpeg,image/png,image/webp,image/gif" class="form-control form-control-sm mb-2" required>
+          <button type="submit" class="btn btn-sm btn-accent w-100">Загрузить</button>
+          <div class="form-text">JPEG, PNG, WebP или GIF до 15 МБ. Обложка хранится локально.</div>
+        </form>
+      </details>
+
       <div class="rating-box card-panel mt-3">
         <div class="rating-stars">{{ stars_bar(entity.rating) }}</div>
         <div class="rating-value">
@@ -26,15 +35,6 @@
         </form>
         {% endif %}
       </div>
-
-      <details class="card-panel mt-3 side-details">
-        <summary>Загрузить обложку</summary>
-        <form method="post" action="/entity/{{ entity.id }}/poster" enctype="multipart/form-data" class="mt-2">
-          <input type="file" name="file" accept="image/jpeg,image/png,image/webp,image/gif" class="form-control form-control-sm mb-2" required>
-          <button type="submit" class="btn btn-sm btn-accent w-100">Загрузить</button>
-          <div class="form-text">JPEG, PNG, WebP или GIF до 15 МБ. Обложка хранится локально.</div>
-        </form>
-      </details>
     </div>
 
     <div class="entity-info-col">
@@ -105,22 +105,21 @@
 
       <div class="memberships mt-3">
         <h2 class="block-title">Списки</h2>
-        {% for m in entity.memberships %}
-        <div class="membership-row">
-          <a href="/lists/{{ m.slug }}" class="membership-name">{{ m.label }}</a>
-          <form method="post" action="/lists/{{ m.list_id }}/items/{{ entity.id }}/date" class="membership-date">
-            <input type="hidden" name="next" value="/entity/{{ entity.id }}">
-            <input type="date" name="dated_at" value="{{ m.dated_at.isoformat() }}" class="form-control form-control-sm" aria-label="Дата">
-            <button type="submit" class="btn btn-sm btn-outline-secondary" title="Сохранить дату">OK</button>
-          </form>
-          <form method="post" action="/lists/{{ m.list_id }}/items/{{ entity.id }}/remove">
-            <input type="hidden" name="next" value="/entity/{{ entity.id }}">
-            <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Убрать из списка">×</button>
-          </form>
+        {% if entity.memberships %}
+        <div class="memberships-line" aria-label="Списки сущности">
+          {% for m in entity.memberships %}
+            <span class="membership-item">
+              <a href="/lists/{{ m.slug }}" class="membership-name" title="В списке с {{ m.dated_at|fmt_date }}">{{ m.label }}</a>
+              <form method="post" action="/lists/{{ m.list_id }}/items/{{ entity.id }}/remove" class="membership-remove-form">
+                <input type="hidden" name="next" value="/entity/{{ entity.id }}">
+                <button type="submit" class="membership-remove" title="Убрать из списка «{{ m.label }}»" aria-label="Убрать из списка">×</button>
+              </form>{% if not loop.last %}<span class="membership-sep">, </span>{% endif %}
+            </span>
+          {% endfor %}
         </div>
         {% else %}
           <p class="muted small mb-2">Сущность пока не входит ни в один список.</p>
-        {% endfor %}
+        {% endif %}
         {% if available_lists %}
         <form method="post" action="/entity/{{ entity.id }}/lists" class="add-list-form mt-2">
           <input type="hidden" name="next" value="/entity/{{ entity.id }}">
@@ -129,8 +128,7 @@
               <option value="{{ lst.id }}">{{ lst.name }}</option>
             {% endfor %}
           </select>
-          <input type="date" name="dated_at" value="{{ today_iso() }}" class="form-control form-control-sm" aria-label="Дата">
-          <button type="submit" class="btn btn-sm btn-accent">Добавить</button>
+          <button type="submit" class="btn btn-sm btn-accent">Добавить в список</button>
         </form>
         {% endif %}
       </div>
@@ -262,6 +260,17 @@
   {% if entity.template == "artist" %}
   <section class="related-section">
     <h2 class="section-heading">Альбомы <span class="muted small fw-normal">{{ artist_albums|length }} · спойлеры с треками</span></h2>
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <button type="button" class="btn btn-sm btn-accent"
+              hx-post="/entity/{{ entity.id }}/artist-releases"
+              hx-target="#artist-releases-panel" hx-swap="innerHTML"
+              hx-indicator="#artist-releases-spinner">
+        Найти и загрузить альбомы и песни
+        <span id="artist-releases-spinner" class="htmx-indicator spinner-border spinner-border-sm ms-1" role="status" aria-hidden="true"></span>
+      </button>
+      <span class="muted small">Поиск релизов исполнителя в MusicBrainz; отметьте нужные альбомы — треки загрузятся вместе с ними.</span>
+    </div>
+    <div id="artist-releases-panel" class="mb-3"></div>
     {% for entry in artist_albums %}
     <details class="spoiler-card">
       <summary>

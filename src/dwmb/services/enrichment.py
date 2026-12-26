@@ -21,7 +21,7 @@ from dwmb.db.models import (
     ExternalId,
     SourceRecord,
 )
-from dwmb.domain import validate_relation_templates
+from dwmb.domain import TEMPLATE_CODES, validate_relation_templates
 from dwmb.normalize import normalize_title
 from dwmb.providers import (
     PROVIDER_INFO,
@@ -33,6 +33,7 @@ from dwmb.providers import (
     providers_for_template,
 )
 from dwmb.providers.base import ProviderPayload, RelatedEntity
+from dwmb.providers.musicbrainz import MusicBrainzProvider
 from dwmb.providers.omdb import OmdbProvider
 from dwmb.providers.tmdb import TmdbProvider
 from dwmb.schemas import (
@@ -143,6 +144,57 @@ async def provider_search(
     data: ProviderSearchRequest,
 ) -> ProviderSearchResponse:
     return await _provider_search_impl(session, settings, data)
+
+
+async def search_artist_releases(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    entity_id: int,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Ищет релизы (альбомы) исполнителя в MusicBrainz для выборочной загрузки с треками."""
+    entity = await get_entity(session, entity_id)
+    if entity.category.template != "artist":
+        raise DomainError("Поиск альбомов доступен только в карточке исполнителя")
+    if not provider_configured("musicbrainz", settings):
+        raise DomainError("MusicBrainz не настроен: проверьте MUSICBRAINZ_USER_AGENT")
+    artist_mbid: str | None = None
+    for ext in entity.external_ids:
+        if ext.provider != "musicbrainz":
+            continue
+        raw = ext.external_id.strip()
+        if raw.startswith("musicbrainz:"):
+            raw = raw.split(":", 1)[1]
+        raw = raw.rstrip("/").rsplit("/", 1)[-1]
+        if raw:
+            artist_mbid = raw
+            break
+    normalized_limit = min(max(limit, 1), 100)
+    async with make_http_client(settings) as client:
+        provider = MusicBrainzProvider(settings, client)
+        artist_name = entity.title
+        if artist_mbid is None:
+            found = await provider.search(entity.title, template="artist", limit=5)
+            target_norm = normalize_title(entity.title)
+
+            def similarity(candidate: ProviderCandidate) -> float:
+                return SequenceMatcher(None, target_norm, normalize_title(candidate.title)).ratio()
+
+            best = max(found, key=similarity) if found else None
+            if best is None or similarity(best) < 0.8:
+                raise DomainError(
+                    "Не удалось уверенно определить исполнителя в MusicBrainz. "
+                    "Дополните карточку из провайдера или укажите MusicBrainz ID."
+                )
+            artist_mbid = best.external_id
+            artist_name = best.title
+        releases = await provider.search_artist_releases(artist_mbid, limit=normalized_limit)
+    return {
+        "artist_mbid": artist_mbid,
+        "artist_name": artist_name,
+        "candidates": [asdict(candidate) for candidate in releases],
+    }
 
 
 async def _load_titles(session: AsyncSession, entity_id: int) -> set[str]:
@@ -416,6 +468,7 @@ async def apply_provider_item(
     download_media: bool = True,
     client: httpx.AsyncClient | None = None,
     commit: bool = True,
+    template: str | None = None,
 ) -> tuple[Entity, dict[str, Any]]:
     """Применяет данные провайдера к сущности (или создаёт её). Возвращает (entity, report)."""
     overwrite = mode == "overwrite"
@@ -448,6 +501,8 @@ async def apply_provider_item(
             env_hint = info.env_var if info else ""
             raise DomainError(f"Провайдер {provider_name} не настроен ({env_hint})")
 
+        if template is not None and template not in TEMPLATE_CODES:
+            raise DomainError(f"Неизвестный шаблон: {template}")
         target: Entity | None = None
         template_hint: str | None = None
         if entity_id is not None:
@@ -456,6 +511,8 @@ async def apply_provider_item(
         elif category_id is not None or category:
             category_obj = await resolve_category(session, category_id, category)
             template_hint = category_obj.template
+        elif template is not None:
+            template_hint = template
 
         payload = await provider.fetch(external_id, template=template_hint)
 
@@ -534,6 +591,8 @@ async def apply_provider_item(
                 await session.flush()
                 report["updated_fields"] = changed
 
+        report["title"] = target.title
+
         # Названия и внешние ID.
         titles_added = await _add_missing_titles(
             session,
@@ -583,6 +642,20 @@ async def apply_provider_item(
                     f"Связь «{related.relation_type}» ({target.category.template} → "
                     f"{related_entity.category.template}) недопустима и пропущена"
                 )
+            # Обложки связанных сущностей (фото персон, постеры частей коллекции и т. п.)
+            # сохраняются локально; уже загруженные файлы повторно не скачиваются.
+            if download_media and related.image_url:
+                _, related_media_warning = await fetch_and_store_image(
+                    session,
+                    related_entity,
+                    client,
+                    related.image_url,
+                    provider=provider_name,
+                    role="poster",
+                    replace=False,
+                )
+                if related_media_warning:
+                    warnings.append(f"Обложка «{related_entity.title}»: {related_media_warning}")
 
         # Обложка.
         if download_media and payload.image_url:
@@ -648,6 +721,7 @@ async def apply_provider_request(
         entity_id=data.entity_id,
         category_id=data.category_id,
         category=data.category,
+        template=data.template,
         mode=data.mode,
         download_media=data.download_media,
     )
@@ -787,7 +861,7 @@ async def plan_provider_item(
     category: Category | None = None
     if item.get("category_id") is not None or item.get("category"):
         category = await resolve_category(session, item.get("category_id"), item.get("category"))
-    template = category.template if category else None
+    template = category.template if category else (str(item["template"]) if item.get("template") else None)
     provider = build_provider(provider_name, settings, client)
     if not provider.is_configured():
         raise DomainError(f"Провайдер {provider_name} не настроен")
@@ -855,6 +929,7 @@ async def import_batch(
                     entity_id=int(item["entity_id"]) if item.get("entity_id") is not None else None,
                     category_id=int(item["category_id"]) if item.get("category_id") is not None else None,
                     category=item.get("category"),
+                    template=str(item["template"]) if item.get("template") else None,
                     mode=str(item.get("mode") or data.mode),
                     download_media=bool(item.get("download_media", data.download_media)),
                     client=client,

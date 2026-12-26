@@ -1,0 +1,43 @@
+{% if job %}
+<div class="job-status-panel card-panel p-2"
+     {% if poll_job %}hx-get="/jobs/{{ job.id }}/status" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <span class="job-status {{ job.status }}">{{ job.status }}</span>
+    <span class="small">{{ job_type_label }} · задание #{{ job.id }}</span>
+    {% if requested_total is defined %}<span class="muted small">выбрано: {{ requested_total }}</span>{% endif %}
+    <a href="/jobs" class="small ms-auto">Все задания →</a>
+  </div>
+  {% if job.error %}
+    <div class="small text-danger mt-1"><strong>Ошибка:</strong> {{ job.error }}</div>
+  {% endif %}
+  {% if job.result %}
+    {% set res = job.result %}
+    <div class="muted small mt-1">
+      {% if res.total is defined %}всего: {{ res.total }}{% endif %}
+      {% if res.created is defined %} · создано: {{ res.created }}{% endif %}
+      {% if res.updated is defined %} · обновлено: {{ res.updated }}{% endif %}
+      {% if res.succeeded is defined %} · успешно: {{ res.succeeded }}{% endif %}
+      {% if res.existing is defined %} · уже было: {{ res.existing }}{% endif %}
+      {% if res.failed is defined %} · ошибок: {{ res.failed }}{% endif %}
+      {% if res.rebuilt is defined %} · пересобрано: {{ res.rebuilt }}{% endif %}
+    </div>
+  {% endif %}
+  {% if job_links %}
+    <div class="small mt-1">
+      <span class="muted">Результат:</span>
+      {% for link in job_links %}
+        <a href="/entity/{{ link.id }}" target="_blank" rel="noopener noreferrer">{{ link.title }}</a>{% if not loop.last %}, {% endif %}
+      {% endfor %}
+      {% if job_links_total > job_links|length %}<span class="muted"> и ещё {{ job_links_total - job_links|length }}</span>{% endif %}
+    </div>
+  {% endif %}
+  {% if poll_job %}
+    <div class="muted small mt-1">
+      <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+      Задание выполняется в фоне, статус обновится автоматически…
+    </div>
+  {% endif %}
+</div>
+{% elif job_error %}
+<div class="alert alert-danger py-2 px-3 small mb-0" role="alert">{{ job_error }}</div>
+{% endif %}

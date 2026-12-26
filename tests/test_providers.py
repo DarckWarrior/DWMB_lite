@@ -56,12 +56,36 @@ MOVIE = {
     "alternative_titles": {"titles": [{"title": "Inception", "iso_3166_1": "US"}]},
     "credits": {
         "crew": [
-            {"id": 525, "name": "Кристофер Нолан", "department": "Directing", "job": "Director"},
-            {"id": 525, "name": "Кристофер Нолан", "department": "Writing", "job": "Writer"},
+            {
+                "id": 525,
+                "name": "Кристофер Нолан",
+                "department": "Directing",
+                "job": "Director",
+                "profile_path": "/nolan.jpg",
+            },
+            {
+                "id": 525,
+                "name": "Кристофер Нолан",
+                "department": "Writing",
+                "job": "Writer",
+                "profile_path": "/nolan.jpg",
+            },
         ],
         "cast": [
-            {"id": 6193, "name": "Леонардо ДиКаприо", "character": "Дом Кобб", "order": 0},
-            {"id": 24045, "name": "Джозеф Гордон-Левитт", "character": "Артур", "order": 1},
+            {
+                "id": 6193,
+                "name": "Леонардо ДиКаприо",
+                "character": "Дом Кобб",
+                "order": 0,
+                "profile_path": "/leo.jpg",
+            },
+            {
+                "id": 24045,
+                "name": "Джозеф Гордон-Левитт",
+                "character": "Артур",
+                "order": 1,
+                "profile_path": "/joseph.jpg",
+            },
         ],
     },
 }
@@ -108,6 +132,50 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
             return _json({"page": 1, "results": [MOVIE]})
         if path == "/3/search/tv":
             return _json({"page": 1, "results": [TV]})
+        if path == "/3/search/collection":
+            query = request.url.params.get("query", "")
+            if "Моана" not in query and "Moana" not in query:
+                return _json({"page": 1, "results": []})
+            return _json(
+                {
+                    "page": 1,
+                    "results": [
+                        {
+                            "id": 10,
+                            "name": "Моана. Коллекция",
+                            "poster_path": "/moana-collection.jpg",
+                            "backdrop_path": "/moana-backdrop.jpg",
+                        }
+                    ],
+                }
+            )
+        if path == "/3/collection/10":
+            return _json(
+                {
+                    "id": 10,
+                    "name": "Моана. Коллекция",
+                    "overview": "История Моаны и её друзей.",
+                    "poster_path": "/moana-collection.jpg",
+                    "parts": [
+                        {
+                            "id": 1,
+                            "title": "Моана",
+                            "original_title": "Moana",
+                            "release_date": "2016-11-23",
+                            "overview": "Первое путешествие Моаны.",
+                            "poster_path": "/moana1.jpg",
+                        },
+                        {
+                            "id": 2,
+                            "title": "Моана 2",
+                            "original_title": "Moana 2",
+                            "release_date": "2024-11-27",
+                            "overview": "Новое путешествие.",
+                            "poster_path": "/moana2.jpg",
+                        },
+                    ],
+                }
+            )
         if path == "/3/movie/27205":
             return _json(MOVIE)
         if path == "/3/movie/999":
@@ -142,6 +210,59 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
     if host == "coverartarchive.org":
         return _image()
     if host == "musicbrainz.org":
+        if path == "/ws/2/artist/artist-1":
+            return _json(
+                {
+                    "id": "artist-1",
+                    "name": "Daft Punk",
+                    "sort-name": "Daft Punk",
+                    "type": "Group",
+                    "country": "FR",
+                    "life-span": {"begin": "1993-01-01"},
+                }
+            )
+        if path == "/ws/2/artist":
+            return _json(
+                {
+                    "artists": [
+                        {
+                            "id": "artist-1",
+                            "name": "Daft Punk",
+                            "type": "Group",
+                            "country": "FR",
+                            "score": 100,
+                        }
+                    ]
+                }
+            )
+        if path == "/ws/2/release":
+            query = request.url.params.get("query", "")
+            if "arid:artist-1" in query or "Daft Punk" in query:
+                return _json(
+                    {
+                        "releases": [
+                            {
+                                "id": "rel-2",
+                                "title": "Discovery",
+                                "date": "2001-02-26",
+                                "artist-credit": [
+                                    {"name": "Daft Punk", "artist": {"id": "artist-1", "name": "Daft Punk"}}
+                                ],
+                                "release-group": {"id": "group-2", "primary-type": "Album"},
+                            },
+                            {
+                                "id": "rel-1",
+                                "title": "Random Access Memories",
+                                "date": "2013-05-17",
+                                "artist-credit": [
+                                    {"name": "Daft Punk", "artist": {"id": "artist-1", "name": "Daft Punk"}}
+                                ],
+                                "release-group": {"id": "group-1", "primary-type": "Album"},
+                            },
+                        ]
+                    }
+                )
+            return _json({"releases": []})
         if path == "/ws/2/release/rel-1":
             return _json(
                 {
@@ -351,6 +472,14 @@ async def test_apply_tmdb_creates_people_media_and_protects_manual(db_session: A
         assert len(detail.relations) == 4
         starring = next(r for r in detail.relations if r.relation_type == "starring")
         assert starring.attributes.get("character") in {"Дом Кобб", "Артур"}
+        # Обложки людей (profile_path TMDB) скачиваются локально вместе с превью.
+        assert all(rel.entity.poster_remote_url for rel in detail.relations)
+        assert all(rel.entity.poster_path for rel in detail.relations)
+        person_detail = await get_entity_detail(
+            db_session, next(r.entity.id for r in detail.relations if r.entity.title == "Кристофер Нолан")
+        )
+        assert len(person_detail.media) == 1
+        assert (settings.media_dir / person_detail.media[0].path).read_bytes() == PNG_DATA
         # Кэш сырого ответа.
         assert await db_session.scalar(select(func.count(SourceRecord.id))) == 1
 
@@ -392,6 +521,90 @@ async def test_apply_tmdb_creates_people_media_and_protects_manual(db_session: A
         assert overwritten.description and "Кобб" in overwritten.description
         assert overwritten.meta["genres"] == ["Боевик", "Фантастика"]
         assert len(overwritten.media) == 1
+
+
+async def test_tmdb_collection_franchise_and_artist_releases(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings()
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    async with mock_client() as client:
+        provider = TmdbProvider(settings, client)
+        candidates = await provider.search("Моана", template="franchise", limit=5)
+        assert [c.external_id for c in candidates] == ["collection:10"]
+        assert candidates[0].title == "Моана. Коллекция"
+        assert candidates[0].template == "franchise"
+        assert candidates[0].image_url and candidates[0].image_url.endswith("/moana-collection.jpg")
+
+        payload = await provider.fetch("collection:10", template="franchise")
+        assert payload.template == "franchise"
+        assert payload.description and "Моаны" in payload.description
+        assert payload.image_url and payload.image_url.endswith("/moana-collection.jpg")
+        assert [(r.title, r.template, r.relation_type) for r in payload.related] == [
+            ("Моана", "movie", "contains"),
+            ("Моана 2", "movie", "contains"),
+        ]
+        assert [r.position for r in payload.related] == [1, 2]
+        assert all(r.image_url for r in payload.related)
+
+        franchise, report = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="tmdb",
+            external_id="collection:10",
+            template="franchise",
+            client=client,
+        )
+        assert report["action"] == "created"
+        assert report["related_entities_created"] == 2
+        assert report["relations_created"] == 2
+        detail = await get_entity_detail(db_session, franchise.id)
+        assert detail.template == "franchise"
+        assert detail.description and "Моаны" in detail.description
+        assert len(detail.media) == 1
+        assert {e.external_id for e in detail.external_ids} == {"collection:10"}
+        parts = sorted(
+            [r for r in detail.relations if r.relation_type == "contains"],
+            key=lambda r: r.position or 0,
+        )
+        assert [(r.entity.title, r.entity.template) for r in parts] == [
+            ("Моана", "movie"),
+            ("Моана 2", "movie"),
+        ]
+        assert all(r.entity.poster_path for r in parts)
+        part_detail = await get_entity_detail(db_session, parts[0].entity.id)
+        assert len(part_detail.media) == 1
+        assert any(e.provider == "tmdb" and e.external_id == "movie:1" for e in part_detail.external_ids)
+
+        # Повторный импорт коллекции не плодит франшизу и части.
+        _again, report_again = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="tmdb",
+            external_id="collection:10",
+            template="franchise",
+            client=client,
+        )
+        assert report_again["action"] == "updated"
+        assert report_again["related_entities_created"] == 0
+        assert report_again["relations_existing"] == 2
+
+        # Музыка: исполнитель и поиск его альбомов по MBID.
+        artist, artist_report = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="musicbrainz",
+            external_id="artist-1",
+            template="artist",
+            client=client,
+        )
+        assert artist_report["action"] == "created"
+        found = await enrichment.search_artist_releases(db_session, settings, entity_id=artist.id, limit=10)
+        assert found["artist_mbid"] == "artist-1"
+        assert found["artist_name"] == "Daft Punk"
+        assert [c["external_id"] for c in found["candidates"]] == ["rel-1", "rel-2"]
+        assert [c["template"] for c in found["candidates"]] == ["album", "album"]
+        assert found["candidates"][0]["year"] == 2013
 
 
 async def test_apply_album_songs_artist_and_reuse(db_session: AsyncSession) -> None:

@@ -1,0 +1,47 @@
+{% if error %}
+<div class="alert alert-danger py-2 px-3 small mb-0" role="alert">{{ error }}</div>
+{% elif candidates %}
+<form id="artist-releases-bulk" class="artist-releases-form"
+      hx-post="/entity/{{ entity_id }}/load-releases"
+      hx-target="#artist-releases-status" hx-swap="innerHTML">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <span class="muted small">
+      Найдено альбомов: <strong>{{ candidates|length }}</strong>{% if artist_name %} · {{ artist_name }}{% endif %}
+      · отметьте нужные, треки загрузятся вместе с альбомами
+    </span>
+    <label class="form-check small mb-0 ms-auto">
+      <input type="checkbox" name="download_media" value="1" class="form-check-input" checked> скачать обложки
+    </label>
+    <button type="submit" class="btn btn-sm btn-accent">Загрузить выбранные</button>
+  </div>
+  <div class="candidates-list">
+    {% for c in candidates %}
+    <div class="candidate-card">
+      <label class="candidate-pick" title="Выбрать альбом">
+        <input type="checkbox" name="selected"
+               value="{{ c.provider }}|{{ c.external_id }}|{{ c.template or 'album' }}|"
+               class="form-check-input">
+      </label>
+      {% if c.image_url %}
+        <img src="{{ c.image_url }}" class="candidate-poster" alt="" loading="lazy" referrerpolicy="no-referrer">
+      {% else %}
+        <span class="candidate-poster poster-placeholder">{{ c.title[:1] }}</span>
+      {% endif %}
+      <div class="candidate-body">
+        <div class="candidate-title">{{ c.title }}</div>
+        <div class="muted small">
+          {% if c.year %}{{ c.year }} · {% endif %}
+          {% if c.subtitle %}{{ c.subtitle }} · {% endif %}
+          <span class="chip">{{ c.provider }}</span>
+          <span class="chip">{{ TEMPLATE_LABELS.get(c.template or 'album', c.template or 'album') }}</span>
+          <span class="font-monospace">{{ c.external_id }}</span>
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</form>
+<div id="artist-releases-status" class="mt-2"></div>
+{% else %}
+<p class="muted small mb-0">В MusicBrainz не найдено релизов этого исполнителя.</p>
+{% endif %}

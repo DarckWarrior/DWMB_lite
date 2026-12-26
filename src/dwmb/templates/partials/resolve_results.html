@@ -12,6 +12,7 @@
 
 {% if result %}
   {% for entry in result["items"] %}
+  {% set entry_idx = loop.index %}
   <div class="resolve-entry card-panel mb-3">
     <div class="d-flex flex-wrap align-items-baseline gap-2 mb-2">
       <strong>{{ entry.query }}</strong>
@@ -22,9 +23,24 @@
       {% endif %}
     </div>
     {% if entry.candidates %}
+      <form id="resolve-bulk-form-{{ entry_idx }}" class="bulk-bar mb-2"
+            hx-post="/import/apply-bulk" hx-target="#resolve-bulk-status-{{ entry_idx }}" hx-swap="innerHTML">
+        <input type="hidden" name="mode" value="fill_empty">
+        <label class="form-check small mb-0">
+          <input type="checkbox" name="download_media" value="1" class="form-check-input" checked> скачать обложки
+        </label>
+        <button type="submit" class="btn btn-sm btn-accent">Импортировать выбранные</button>
+        <span class="muted small">Отметьте галочками нужные варианты для фонового импорта.</span>
+      </form>
+      <div id="resolve-bulk-status-{{ entry_idx }}" class="mb-2"></div>
       <div class="candidates-list">
         {% for cand in entry.candidates %}
         <div class="candidate-card{% if entry.suggested and entry.suggested.provider == cand.provider and entry.suggested.external_id == cand.external_id %} candidate-suggested{% endif %}">
+          <label class="candidate-pick" title="Выбрать для массового импорта">
+            <input type="checkbox" name="selected" form="resolve-bulk-form-{{ entry_idx }}"
+                   value="{{ cand.provider }}|{{ cand.external_id }}|{{ cand.template or '' }}|{{ entry.item.category_id or '' }}"
+                   class="form-check-input" aria-label="Выбрать {{ cand.title }}">
+          </label>
           {% if cand.image_url %}
             <img src="{{ cand.image_url }}" class="candidate-poster" alt="" loading="lazy" referrerpolicy="no-referrer">
           {% else %}
@@ -44,9 +60,11 @@
               <span class="font-monospace">{{ cand.external_id }}</span>
             </div>
           </div>
-          <form method="post" action="/import/apply" class="candidate-actions">
+          <form method="post" action="/import/apply" class="candidate-actions"
+                hx-post="/import/apply" hx-target="next .candidate-status" hx-swap="innerHTML">
             <input type="hidden" name="provider" value="{{ cand.provider }}">
             <input type="hidden" name="external_id" value="{{ cand.external_id }}">
+            {% if cand.template %}<input type="hidden" name="template" value="{{ cand.template }}">{% endif %}
             {% if entry.item.category_id %}<input type="hidden" name="category_id" value="{{ entry.item.category_id }}">{% endif %}
             <input type="hidden" name="mode" value="fill_empty">
             <label class="form-check form-check-inline small mb-0">
@@ -54,6 +72,7 @@
             </label>
             <button type="submit" class="btn btn-sm btn-accent">Импортировать</button>
           </form>
+          <div class="candidate-status"></div>
         </div>
         {% endfor %}
       </div>

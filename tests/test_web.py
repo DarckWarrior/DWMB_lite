@@ -11,6 +11,7 @@ from test_providers import PNG_DATA, mock_client
 from dwmb.config import get_settings
 from dwmb.db.models import Job
 from dwmb.db.session import get_sessionmaker
+from dwmb.providers.musicbrainz import MusicBrainzProvider
 from dwmb.services import enrichment
 from dwmb.services.jobs import claim_next_job, execute_job
 
@@ -292,7 +293,8 @@ async def test_web_entity_card_actions(client: AsyncClient) -> None:
     assert "Сущность пока не входит ни в один список." in html
     assert "Рецензий пока нет." in html
     assert "Добавить связь" in html
-    assert "Загрузить обложку" in html
+    # Блок загрузки обложки — сразу под постером, выше рейтинга.
+    assert html.index('class="entity-poster"') < html.index("Загрузить обложку") < html.index("rating-box")
     assert f"Довод (2020) — #{other_id}" in html  # подсказки datalist
 
     # ---- Оценка ----
@@ -410,16 +412,30 @@ async def test_web_entity_card_actions(client: AsyncClient) -> None:
     assert _query(_location(add_list)).get("notice") == "Добавлено в список"
     membership_card = await client.get(f"/entity/{film_id}")
     assert "Просмотрено" in membership_card.text
-    assert 'value="2024-01-15"' in membership_card.text
-    assert f"/lists/{completed_id}/items/{film_id}/date" in membership_card.text
+    assert 'class="memberships-line"' in membership_card.text
+    assert 'class="membership-item"' in membership_card.text
+    # В карточке даты не редактируются: только подсказка и одна строка списков.
+    assert 'title="В списке с 15.01.2024"' in membership_card.text
+    assert 'value="2024-01-15"' not in membership_card.text
+    assert f"/lists/{completed_id}/items/{film_id}/date" not in membership_card.text
+    assert f"/lists/{completed_id}/items/{film_id}/remove" in membership_card.text
+    assert f'action="/entity/{film_id}/lists"' in membership_card.text
+    assert 'name="dated_at"' not in membership_card.text
 
     date_update = await _post(
         client,
         f"/lists/{completed_id}/items/{film_id}/date",
-        {"next": f"/entity/{film_id}", "dated_at": "2024-02-20"},
+        {"next": "/lists/planned", "dated_at": "2024-02-20"},
     )
     assert _query(_location(date_update)).get("notice") == "Дата обновлена"
-    assert 'value="2024-02-20"' in (await client.get(f"/entity/{film_id}")).text
+    updated_card = await client.get(f"/entity/{film_id}")
+    assert 'title="В списке с 20.02.2024"' in updated_card.text
+    assert 'value="2024-02-20"' not in updated_card.text
+    # Редактирование даты осталось только на странице списка.
+    completed_slug = next(item["slug"] for item in await _lists(client) if item["id"] == completed_id)
+    list_page = await client.get(f"/lists/{completed_slug}?sort=dated_desc")
+    assert 'value="2024-02-20"' in list_page.text
+    assert f'action="/lists/{completed_id}/items/{film_id}/date"' in list_page.text
 
     bad_list_add = await _post(
         client,
@@ -1078,9 +1094,9 @@ async def test_web_import_and_jobs(client: AsyncClient, monkeypatch: pytest.Monk
     assert f"#{enrich_job['id']}" in jobs_page.text
     assert "queued" in jobs_page.text
 
-    # Франшиза не имеет провайдеров.
-    franchise = await _create(client, category="franchise", title="Без провайдеров")
-    no_provider = await _post(client, f"/entity/{franchise['id']}/enrich")
+    # У шаблона «Персона» нет провайдеров.
+    person = await _create(client, category="person", title="Без провайдеров")
+    no_provider = await _post(client, f"/entity/{person['id']}/enrich")
     no_provider_location = _location(no_provider)
     assert "нет провайдеров" in _query(no_provider_location).get("error", "")
 
@@ -1620,3 +1636,201 @@ async def test_web_merge_route(client: AsyncClient) -> None:
     assert target_detail["title"] == "Оригинальный фильм"
     # Связь-петля source→target после объединения не должна превратиться в самосвязь.
     assert all(rel["entity"]["id"] != target["id"] for rel in target_detail["relations"])
+
+
+async def test_web_header_and_relation_order(client: AsyncClient) -> None:
+    html = (await client.get("/search?section=video")).text
+    assert 'href="/search?section=video">Кино/Аниме</a>' in html
+    assert ">Кино и аниме</a>" not in html
+    assert "navbar-brand" not in html
+    assert "DWMB v0.2 — локальная медиатека" in html  # название осталось в футере
+
+    director = await _create(client, category="person", title="Режиссёр")
+    actor = await _create(client, category="person", title="Актёр")
+    film = await _create(client, category="film", title="Фильм порядка")
+    other = await _create(client, category="film", title="Связанный фильм")
+    # Добавляем в порядке, обратном желаемому выводу.
+    await _relate(client, film["id"], "starring", actor["id"])
+    await _relate(client, film["id"], "directed_by", director["id"])
+    await _relate(client, film["id"], "related_to", other["id"])
+    card = (await client.get(f"/entity/{film['id']}")).text
+    assert card.index(">Связано с <") < card.index(">Снят режиссёром <") < card.index(">В ролях <")
+
+
+async def test_web_import_htmx_bulk_and_franchise(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    cats = await _categories(client)
+    franchise_category = cats["franchise"]["id"]
+    film_category = cats["film"]["id"]
+    hx = {"HX-Request": "true"}
+
+    # Поиск коллекций TMDB для категории «Франшиза»: чекбоксы и bulk-форма.
+    found = await _post(
+        client,
+        "/import/search",
+        {
+            "provider": "tmdb",
+            "query": "Моана",
+            "category_id": str(franchise_category),
+            "limit": "5",
+        },
+    )
+    assert found.status_code == 200
+    assert "Моана. Коллекция" in found.text
+    assert "collection:10" in found.text
+    assert "Франшиза" in found.text
+    assert f'value="tmdb|collection:10|franchise|{franchise_category}"' in found.text
+    assert 'hx-post="/import/apply-bulk"' in found.text
+    assert 'hx-target="#provider-bulk-status"' in found.text
+    assert 'name="template" value="franchise"' in found.text
+
+    # Одиночный HTMX-импорт не уводит со страницы, а показывает статус и ссылку.
+    applied = await _post(
+        client,
+        "/import/apply",
+        {
+            "provider": "tmdb",
+            "external_id": "collection:10",
+            "template": "franchise",
+            "category_id": str(franchise_category),
+            "mode": "fill_empty",
+            "download_media": "1",
+        },
+        headers=hx,
+    )
+    assert applied.status_code == 200
+    assert "<!doctype" not in applied.text.lower()
+    assert "создана" in applied.text
+    assert 'target="_blank"' in applied.text
+    match = re.search(r'href="/entity/(\d+)"', applied.text)
+    assert match
+    franchise_id = int(match.group(1))
+
+    card = (await client.get(f"/entity/{franchise_id}")).text
+    assert "Моана. Коллекция" in card
+    assert "История Моаны и её друзей." in card
+    assert "Состав" in card
+    assert "Моана 2" in card
+    assert re.search(r'<img src="/media/[^"]+" class="poster-img poster-lg"', card)
+
+    # Массовый импорт выбранных чекбоксов ставит фоновое задание и не перезагружает страницу.
+    bulk = await _post(
+        client,
+        "/import/apply-bulk",
+        {
+            "selected": [
+                f"tmdb|movie:27205|movie|{film_category}",
+                "tmdb|collection:10|franchise|",
+            ],
+            "mode": "fill_empty",
+            "download_media": "1",
+        },
+        headers=hx,
+    )
+    assert bulk.status_code == 200
+    assert "Пакетный импорт" in bulk.text
+    assert "выбрано: 2" in bulk.text
+    job_match = re.search(r'hx-get="/jobs/(\d+)/status"', bulk.text)
+    assert job_match
+    job_id = int(job_match.group(1))
+    assert f"задание #{job_id}" in bulk.text
+
+    finished = await _run_next_job(client, "import_batch")
+    assert finished["status"] == "succeeded"
+    result = finished["result"]
+    assert result["failed"] == 0
+    assert result["created"] == 1
+    assert result["updated"] == 1
+    # Опрос статуса после завершения: без hx-get, со ссылками на карточки.
+    status_html = (await client.get(f"/jobs/{job_id}/status")).text
+    assert "succeeded" in status_html
+    assert "/entity/" in status_html
+    assert "hx-get=" not in status_html
+
+    # Персоны из TMDB получили локальные обложки (profile_path).
+    movie_search = (await client.get("/api/v1/search", params={"q": "Начало"})).json()
+    movie_item = next(item for item in movie_search["items"] if item["title"] == "Начало")
+    movie_detail = await _detail(client, movie_item["id"])
+    person_mini = next(
+        rel["entity"] for rel in movie_detail["relations"] if rel["relation_type"] == "starring"
+    )
+    assert person_mini["poster_path"]
+    person_detail = await _detail(client, person_mini["id"])
+    assert person_detail["poster_path"]
+    assert len(person_detail["media"]) == 1
+
+
+async def test_web_artist_album_search_and_bulk_load(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(MusicBrainzProvider, "min_interval", 0)
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    hx = {"HX-Request": "true"}
+    artist = await _create(
+        client,
+        category="artist",
+        title="Daft Punk",
+        external_ids=[{"provider": "musicbrainz", "external_id": "artist-1"}],
+    )
+    artist_id = artist["id"]
+    card = await client.get(f"/entity/{artist_id}")
+    assert card.status_code == 200
+    assert "Найти и загрузить альбомы и песни" in card.text
+    assert f'hx-post="/entity/{artist_id}/artist-releases"' in card.text
+
+    releases = await _post(client, f"/entity/{artist_id}/artist-releases", headers=hx)
+    assert releases.status_code == 200
+    assert "<!doctype" not in releases.text.lower()
+    assert "Random Access Memories" in releases.text
+    assert "Discovery" in releases.text
+    assert "musicbrainz|rel-1|album|" in releases.text
+    assert "musicbrainz|rel-2|album|" in releases.text
+    assert releases.text.index("Random Access Memories") < releases.text.index("Discovery")
+    assert f'hx-post="/entity/{artist_id}/load-releases"' in releases.text
+
+    # Загружаем только выбранный альбом: треки уходят в то же задание import_batch.
+    queued = await _post(
+        client,
+        f"/entity/{artist_id}/load-releases",
+        {"selected": ["musicbrainz|rel-1|album|"], "download_media": "1"},
+        headers=hx,
+    )
+    assert queued.status_code == 200
+    assert "Пакетный импорт" in queued.text
+    assert "выбрано: 1" in queued.text
+    job_match = re.search(r'hx-get="/jobs/(\d+)/status"', queued.text)
+    assert job_match
+    job_id = int(job_match.group(1))
+
+    finished = await _run_next_job(client, "import_batch")
+    assert finished["status"] == "succeeded", finished
+    assert finished["result"]["failed"] == 0
+    assert finished["result"]["created"] == 1  # альбом
+    assert finished["result"]["items"][0]["relations_created"] >= 3  # альбом → артист и треки
+
+    artist_card = (await client.get(f"/entity/{artist_id}")).text
+    assert "Random Access Memories" in artist_card
+    assert "Give Life Back to Music" in artist_card
+    assert "The Game of Love" in artist_card
+    assert "Discovery" not in artist_card  # второй альбом не выбирали
+
+    album_search = (await client.get("/api/v1/search", params={"q": "Random Access Memories"})).json()
+    album_item = next(item for item in album_search["items"] if item["title"] == "Random Access Memories")
+    album_detail = await _detail(client, album_item["id"])
+    assert album_detail["year"] == 2013
+    assert album_detail["meta"]["track_count"] == 2
+    assert len(album_detail["media"]) == 1
+    assert album_detail["media"][0]["path"].startswith("posters/")
+    tracks = sorted(
+        [rel for rel in album_detail["relations"] if rel["relation_type"] == "contains"],
+        key=lambda rel: rel["position"] or 0,
+    )
+    assert [rel["entity"]["title"] for rel in tracks] == ["Give Life Back to Music", "The Game of Love"]
+
+    status_html = (await client.get(f"/jobs/{job_id}/status")).text
+    assert "succeeded" in status_html
+    assert f"/entity/{album_item['id']}" in status_html

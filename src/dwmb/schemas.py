@@ -449,6 +449,7 @@ class ProviderApplyRequest(BaseModel):
     entity_id: int | None = None
     category_id: int | None = None
     category: str | None = None
+    template: str | None = None
     mode: Literal["fill_empty", "overwrite"] = "fill_empty"
     download_media: bool = True
 

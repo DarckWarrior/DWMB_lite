@@ -1,0 +1,10 @@
+{% if import_error %}
+<div class="alert alert-danger py-2 px-3 small mb-0" role="alert">{{ import_error }}</div>
+{% else %}
+<div class="alert alert-success py-2 px-3 small mb-0" role="alert">
+  {{ message }}
+  {% if entity %}
+    <a href="/entity/{{ entity.id }}" target="_blank" rel="noopener noreferrer" class="alert-link ms-1">Открыть карточку ↗</a>
+  {% endif %}
+</div>
+{% endif %}

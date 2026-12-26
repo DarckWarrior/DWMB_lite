@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (26 тестов)
+## Что покрыто (30 тестов)
 
 ### `tests/test_core_api.py` (4)
 
@@ -47,19 +47,20 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_search_filters_fuzzy_and_sort` — FTS, фильтры (категория, раздел, годы, жанр, страна, список, оценка, персона), нечёткий поиск (опечатки), сортировки, пагинация.
 - `test_merge_entities` — `POST /entities/merge`: перенос связей/названий/внешних ID/рецензий/списков/медиа, удаление источника, пересборка документов.
 
-### `tests/test_providers.py` (8)
+### `tests/test_providers.py` (9)
 
 Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client`; фикстуры повторяют ответы TMDB, Open Library, Google Books, MusicBrainz и OMDb, PNG-обложка генерируется Pillow.
 
 - `test_tmdb_provider_mapping` — поиск/загрузка фильма и сериала TMDB.
-- `test_apply_tmdb_creates_people_media_and_protects_manual` — создание людей, связей, сохранение обложки и превью; `fill_empty` не перезаписывает ручные поля, `overwrite` перезаписывает.
+- `test_apply_tmdb_creates_people_media_and_protects_manual` — создание людей, связей, сохранение обложки и превью; обложки персон (`profile_path`) скачиваются локально; `fill_empty` не перезаписывает ручные поля, `overwrite` перезаписывает.
+- `test_tmdb_collection_franchise_and_artist_releases` — поиск/загрузка коллекции TMDB (`collection:10`) как франшизы с описанием/обложкой и связями `contains` на части; идемпотентный повтор; поиск релизов исполнителя MusicBrainz (`arid:{mbid}`) с сортировкой по году.
 - `test_apply_album_songs_artist_and_reuse` — альбом, треки, исполнитель; повторный импорт переиспользует песни, новый альбом добавляет своё ребро `contains` с номерами.
 - `test_apply_book_and_enrich_with_google_books` — книга из Open Library + обогащение из Google Books (страницы, ISBN, издательство).
 - `test_openlibrary_and_googlebooks_providers_mapping`, `test_musicbrainz_provider_mapping` — маппинг провайдеров.
 - `test_provider_search_api_and_apply_endpoint` — `/providers`, `/providers/search`, `/providers/apply`, `/providers/enrich` (задание), `/providers/load-episodes` и `/providers/load-episodes/async`, OMDb-рейтинги.
 - `test_import_batch_dry_run_commit_idempotent_and_resolve` — `dry_run` ничего не пишет, commit создаёт, повторный импорт обновляет, `/import/resolve`, пакетный endpoint и фоновое задание `import_batch`.
 
-### `tests/test_web.py` (9)
+### `tests/test_web.py` (12)
 
 - `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, статика, 404.
 - `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование, ошибки валидации.
@@ -70,6 +71,10 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_web_lists_categories_and_stats` — создание/переименование/удаление списков, даты членства, категории, статистика и ссылки на поиск.
 - `test_web_search_filters_fuzzy_and_pagination` — поиск через UI, фильтры, сортировки, пагинация.
 - `test_web_merge_route` — объединение дублей из UI.
+- `test_web_header_and_relation_order` — пункт меню «Кино/Аниме» без бренда в шапке, единый порядок групп связей (связанные, режиссёры, актёры).
+- `test_web_import_htmx_bulk_and_franchise` — поиск коллекций TMDB для франшизы, HTMX-импорт без перехода на карточку (ссылка в новом окне), массовый импорт отмеченных чекбоксов заданием `import_batch`, опрос `/jobs/{id}/status`, локальные обложки персон.
+- `test_web_artist_album_search_and_bulk_load` — карточка исполнителя: поиск альбомов (`/artist-releases`), загрузка выбранных альбомов с треками (`/load-releases` → `import_batch`), статус задания со ссылками.
+- В `test_web_entity_card_actions` проверяются: блок «Загрузить обложку» сразу под постером (выше рейтинга), списки одной строкой с tooltip даты и без формы даты в карточке (даты редактируются только на странице списка).
 
 ## CI
 

@@ -41,9 +41,9 @@ PROVIDER_INFO: dict[str, ProviderInfo] = {
     "tmdb": ProviderInfo(
         code="tmdb",
         label="TMDB",
-        description="Фильмы, сериалы, мультфильмы, аниме (основной источник для видео)",
+        description="Фильмы, сериалы, коллекции-франшизы, мультфильмы, аниме (основной источник для видео)",
         env_var="TMDB_API_KEY",
-        templates=("movie", "series", "episode"),
+        templates=("movie", "series", "episode", "franchise"),
     ),
     "openlibrary": ProviderInfo(
         code="openlibrary",
@@ -87,7 +87,7 @@ TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
     "artist": ("musicbrainz",),
     "album": ("musicbrainz",),
     "song": ("musicbrainz",),
-    "franchise": (),
+    "franchise": ("tmdb",),
     "person": (),
 }
 

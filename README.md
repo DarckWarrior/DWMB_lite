@@ -24,7 +24,7 @@ docker compose up -d --build
 
 | Провайдер | Переменная | Назначение |
 |---|---|---|
-| TMDB | `TMDB_API_KEY` | фильмы, сериалы, мультфильмы, аниме, эпизоды, люди (ключ v3 или read token v4) |
+| TMDB | `TMDB_API_KEY` | фильмы, сериалы, мультфильмы, аниме, эпизоды, коллекции-франшизы, обложки людей (ключ v3 или read token v4) |
 | Open Library | не требуется | книги |
 | Google Books | `GOOGLE_BOOKS_API_KEY` (желателен) | книги: страницы, ISBN, издательство |
 | MusicBrainz + Cover Art Archive | `MUSICBRAINZ_USER_AGENT` | исполнители, альбомы, песни |
@@ -75,7 +75,7 @@ uv run pytest -q
 ```text
 src/dwmb/          приложение: api/, web/, services/, providers/, db/, templates/, static/
 alembic/           миграции
-tests/             pytest (26 тестов: API, сервисы, провайдеры без сети, веб)
+tests/             pytest (30 тестов: API, сервисы, провайдеры без сети, веб)
 docs/              база знаний: требования, архитектура, модель данных, API, провайдеры, эксплуатация, тесты, журнал
 skills/            скилл OpenCode для наполнения
 scripts/           backup.sh, restore.sh, load_test.py

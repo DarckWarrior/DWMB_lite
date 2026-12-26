@@ -1,0 +1,1698 @@
+from __future__ import annotations
+
+import json
+import re
+from collections import defaultdict
+from datetime import UTC, date, datetime, time
+from typing import Any, Literal
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import UploadFile
+
+from dwmb.config import PACKAGE_DIR, Settings, get_settings
+from dwmb.db.models import Entity, EntityRelation, Job
+from dwmb.db.session import get_db
+from dwmb.domain import (
+    FIELD_LABELS,
+    RELATION_TYPES,
+    SECTION_LABELS,
+    SECTIONS,
+    TEMPLATE_CODES,
+    TEMPLATE_FIELDS,
+    TEMPLATE_LABELS,
+    TEMPLATES,
+    validate_relation_templates,
+)
+from dwmb.providers import PROVIDER_INFO, provider_configured, providers_for_template
+from dwmb.schemas import (
+    CategoryCreate,
+    EntityCreate,
+    EntityUpdate,
+    ExternalIdInput,
+    ImportBatchRequest,
+    ListCreate,
+    ListItemDateUpdate,
+    ListUpdate,
+    ProviderApplyRequest,
+    ProviderSearchRequest,
+    RelationCreate,
+    ResolveImportRequest,
+    ReviewCreate,
+    TitleInput,
+)
+from dwmb.services import enrichment
+from dwmb.services import entities as entity_service
+from dwmb.services import jobs as jobs_service
+from dwmb.services import lists as lists_service
+from dwmb.services import media as media_service
+from dwmb.services import search as search_service
+from dwmb.services.errors import DomainError, DuplicateEntityError, NotFoundError, ValidationError
+from dwmb.services.stats import get_stats
+
+router = APIRouter(include_in_schema=False)
+
+templates = Jinja2Templates(directory=str(PACKAGE_DIR / "templates"))
+
+
+# ---------- Вспомогательные функции представления ----------
+
+
+def _format_value(value: Any) -> str:
+    if value is None or value == "":
+        return ""
+    if isinstance(value, list | tuple):
+        return ", ".join(str(v) for v in value if v not in (None, ""))
+    if isinstance(value, dict):
+        return "; ".join(f"{FIELD_LABELS.get(str(k), str(k))}: {_format_value(v)}" for k, v in value.items())
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    return str(value)
+
+
+def _format_duration(seconds: Any) -> str:
+    if seconds in (None, ""):
+        return ""
+    try:
+        total = int(seconds)
+    except (TypeError, ValueError):
+        return ""
+    if total <= 0:
+        return ""
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def _format_datetime(value: datetime | None) -> str:
+    if value is None:
+        return ""
+    try:
+        return value.astimezone(ZoneInfo(get_settings().tz)).strftime("%d.%m.%Y %H:%M")
+    except Exception:
+        return value.strftime("%d.%m.%Y %H:%M")
+
+
+def _format_date(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.strftime("%d.%m.%Y")
+    if isinstance(value, date):
+        return value.strftime("%d.%m.%Y")
+    return str(value)
+
+
+def _capitalize_label(value: Any) -> str:
+    text = str(value or "")
+    return text[:1].upper() + text[1:] if text else text
+
+
+templates.env.filters["fmt_dt"] = _format_datetime
+templates.env.filters["fmt_date"] = _format_date
+templates.env.filters["fmt_duration"] = _format_duration
+templates.env.filters["fmt_value"] = _format_value
+templates.env.filters["cap"] = _capitalize_label
+templates.env.globals.update(
+    SECTIONS=SECTIONS,
+    SECTION_LABELS=SECTION_LABELS,
+    TEMPLATES=TEMPLATES,
+    TEMPLATE_LABELS=TEMPLATE_LABELS,
+    TEMPLATE_FIELDS=TEMPLATE_FIELDS,
+    FIELD_LABELS=FIELD_LABELS,
+    RELATION_TYPES=RELATION_TYPES,
+    today_iso=lambda: date.today().isoformat(),
+)
+
+
+def _render(request: Request, template: str, context: dict[str, Any], status_code: int = 200) -> HTMLResponse:
+    full_context = {
+        "request": request,
+        "notice": request.query_params.get("notice"),
+        "error": request.query_params.get("error"),
+        **context,
+    }
+    return templates.TemplateResponse(
+        request=request, name=template, context=full_context, status_code=status_code
+    )
+
+
+def _page_url(
+    path: str,
+    *,
+    notice: str | None = None,
+    error: str | None = None,
+) -> str:
+    params: dict[str, str] = {}
+    if notice:
+        params["notice"] = notice
+    if error:
+        params["error"] = error
+    return f"{path}?{urlencode(params)}" if params else path
+
+
+def _redirect(
+    path: str,
+    *,
+    notice: str | None = None,
+    error: str | None = None,
+    status_code: int = 303,
+) -> RedirectResponse:
+    return RedirectResponse(_page_url(path, notice=notice, error=error), status_code=status_code)
+
+
+def _safe_next(value: Any, default: str) -> str:
+    if isinstance(value, str) and value.startswith("/") and not value.startswith("//"):
+        return value
+    return default
+
+
+def _clean_next(value: str) -> str:
+    """Убирает notice/error из next-ссылки, чтобы не дублировать сообщения."""
+    return value.split("?", 1)[0] or "/"
+
+
+def _form_text(form: Any, key: str, default: str = "") -> str:
+    value = form.get(key)
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
+def _to_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_entity_ref(raw: str) -> int:
+    raw = raw.strip()
+    match = re.search(r"#(\d+)\s*$", raw)
+    if match:
+        return int(match.group(1))
+    if raw.isdigit():
+        return int(raw)
+    raise ValidationError("Выберите сущность из подсказок списка или укажите её #ID")
+
+
+def _parse_date_field(form: Any, key: str) -> date | None:
+    raw = _form_text(form, key)
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValidationError(f"Некорректная дата: {raw}") from exc
+
+
+def _parse_datetime_field(raw: str) -> datetime | None:
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        if len(raw) == 10:
+            return datetime.combine(date.fromisoformat(raw), time.min, tzinfo=UTC)
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValidationError(f"Некорректная дата/время: {raw}") from exc
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _parse_titles(raw: str) -> list[TitleInput]:
+    result: list[TitleInput] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        language: str | None = None
+        if "|" in line:
+            line, lang_part = line.split("|", 1)
+            language = lang_part.strip() or None
+            line = line.strip()
+        if line:
+            result.append(TitleInput(title=line, language_code=language, title_type="alternative"))
+    return result
+
+
+def _parse_external_ids(raw: str) -> list[ExternalIdInput]:
+    result: list[ExternalIdInput] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        url: str | None = None
+        if "|" in line:
+            line, url_part = line.split("|", 1)
+            url = url_part.strip() or None
+            line = line.strip()
+        if ":" not in line:
+            raise ValidationError(f"Внешний ID должен быть в формате «провайдер:идентификатор»: {line}")
+        provider, external_id = line.split(":", 1)
+        if not provider.strip() or not external_id.strip():
+            raise ValidationError(f"Внешний ID должен быть в формате «провайдер:идентификатор»: {line}")
+        result.append(ExternalIdInput(provider=provider.strip(), external_id=external_id.strip(), url=url))
+    return result
+
+
+def _parse_meta(form: Any, template: str, base_extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    meta: dict[str, Any] = dict(base_extra or {})
+    for field in TEMPLATE_FIELDS.get(template, ()):
+        raw = _form_text(form, f"meta__{field.key}")
+        if not raw:
+            continue
+        if field.kind == "list":
+            values = [part.strip() for part in re.split(r"[,;\n]", raw) if part.strip()]
+            if values:
+                meta[field.key] = list(dict.fromkeys(values))
+        elif field.kind == "number":
+            try:
+                meta[field.key] = int(raw)
+            except ValueError as exc:
+                raise ValidationError(f"Поле «{field.label}» должно быть числом") from exc
+        else:
+            meta[field.key] = raw
+    raw_extra = _form_text(form, "meta_extra")
+    if raw_extra:
+        try:
+            parsed = json.loads(raw_extra)
+        except json.JSONDecodeError as exc:
+            raise ValidationError("Дополнительные поля: некорректный JSON") from exc
+        if not isinstance(parsed, dict):
+            raise ValidationError("Дополнительные поля должны быть JSON-объектом (в фигурных скобках)")
+        meta.update(parsed)
+    return meta
+
+
+def _meta_values_from_form(form: Any, template: str) -> dict[str, str]:
+    return {field.key: _form_text(form, f"meta__{field.key}") for field in TEMPLATE_FIELDS.get(template, ())}
+
+
+def _meta_values_from_entity(meta: dict[str, Any], template: str) -> tuple[dict[str, str], str]:
+    values: dict[str, str] = {}
+    field_keys: set[str] = set()
+    for field in TEMPLATE_FIELDS.get(template, ()):
+        field_keys.add(field.key)
+        value = meta.get(field.key)
+        if value in (None, "", []):
+            values[field.key] = ""
+        elif field.kind == "list":
+            values[field.key] = (
+                ", ".join(str(item) for item in value) if isinstance(value, list) else str(value)
+            )
+        else:
+            values[field.key] = str(value)
+    extra = {key: value for key, value in meta.items() if key not in field_keys}
+    extra_text = json.dumps(extra, ensure_ascii=False, indent=2) if extra else ""
+    return values, extra_text
+
+
+def _parse_entity_ref_value(form: Any, key: str) -> int:
+    return _parse_entity_ref(_form_text(form, key))
+
+
+def _page_links(path: str, base_query: str, page: int, pages: int) -> list[dict[str, Any]]:
+    if pages <= 1:
+        return []
+    numbers: list[int | None] = []
+    window = sorted({1, pages, page, page - 1, page + 1, page - 2, page + 2})
+    visible = [n for n in window if 1 <= n <= pages]
+    previous: int | None = None
+    for number in visible:
+        if previous is not None and number - previous > 1:
+            numbers.append(None)
+        numbers.append(number)
+        previous = number
+
+    def url_for(number: int) -> str:
+        query = f"{base_query}&page={number}" if base_query else f"page={number}"
+        return f"{path}?{query}"
+
+    return [
+        {
+            "number": number,
+            "url": url_for(number) if number is not None else None,
+            "current": number == page,
+        }
+        for number in numbers
+    ]
+
+
+async def _entity_options(session: AsyncSession, limit: int = 400) -> list[dict[str, Any]]:
+    rows = (
+        await session.execute(
+            select(Entity.id, Entity.title, Entity.year)
+            .order_by(func.lower(Entity.title), Entity.id)
+            .limit(limit)
+        )
+    ).all()
+    options: list[dict[str, Any]] = []
+    for entity_id, title, year in rows:
+        suffix = f" ({year})" if year else ""
+        options.append({"id": int(entity_id), "label": f"{title}{suffix} — #{entity_id}"})
+    return options
+
+
+async def _valid_relation_choices(from_template: str) -> list[dict[str, str]]:
+    result: list[dict[str, str]] = []
+    for code, definition in RELATION_TYPES.items():
+        if any(validate_relation_templates(code, from_template, to) for to in TEMPLATE_CODES):
+            result.append({"code": code, "label": definition.forward_label})
+    return result
+
+
+def _rel_dict(rel: Any) -> dict[str, Any]:
+    attrs = dict(rel.attributes or {})
+    extra_parts: list[str] = []
+    if attrs.get("character"):
+        extra_parts.append(f"роль: {attrs['character']}")
+    return {
+        "id": rel.id,
+        "relation_type": rel.relation_type,
+        "label": rel.label,
+        "direction": rel.direction,
+        "position": rel.position,
+        "attributes": attrs,
+        "entity": rel.entity,
+        "extra": "; ".join(extra_parts),
+    }
+
+
+async def _duration_map(session: AsyncSession, song_ids: list[int]) -> dict[int, int]:
+    if not song_ids:
+        return {}
+    rows = (await session.execute(select(Entity.id, Entity.meta).where(Entity.id.in_(song_ids)))).all()
+    result: dict[int, int] = {}
+    for entity_id, meta in rows:
+        value = (meta or {}).get("duration_seconds")
+        if isinstance(value, int | float) and value > 0:
+            result[int(entity_id)] = int(value)
+    return result
+
+
+async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[str, Any]:
+    settings = get_settings()
+    detail = await entity_service.get_entity_detail(session, entity_id)
+    template = detail.template
+    meta = detail.meta or {}
+
+    fields: list[dict[str, str]] = []
+    template_keys: set[str] = set()
+    for field in TEMPLATE_FIELDS.get(template, ()):
+        template_keys.add(field.key)
+        value = meta.get(field.key)
+        if value not in (None, "", []):
+            fields.append({"key": field.key, "label": field.label, "value": _format_value(value)})
+    external_ratings: list[str] = []
+    extra_fields: list[dict[str, str]] = []
+    for key, value in meta.items():
+        if key in template_keys or value in (None, "", []):
+            continue
+        if key == "ratings" and isinstance(value, list):
+            external_ratings = [str(item) for item in value]
+            continue
+        extra_fields.append(
+            {
+                "key": key,
+                "label": FIELD_LABELS.get(key, key.replace("_", " ").capitalize()),
+                "value": _format_value(value),
+            }
+        )
+
+    relations = list(detail.relations)
+    rel_dicts = [_rel_dict(rel) for rel in relations]
+    consumed: set[int] = set()
+    contained: list[dict[str, Any]] = []
+    tracks: list[dict[str, Any]] = []
+    episode_groups: list[dict[str, Any]] = []
+    artist_albums: list[dict[str, Any]] = []
+    variant_parent: dict[str, Any] | None = None
+    shared_description: str | None = None
+
+    if template == "series":
+        season_groups: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for rel in relations:
+            if rel.relation_type == "contains" and rel.direction == "out":
+                consumed.add(rel.id)
+                attrs = rel.attributes or {}
+                season = int(attrs.get("season_number") or 0)
+                episode_number = int(attrs.get("episode_number") or 0)
+                season_groups[season].append(
+                    {
+                        "relation_id": rel.id,
+                        "entity": rel.entity,
+                        "episode_number": episode_number or None,
+                        "position": rel.position,
+                    }
+                )
+        for season in sorted(season_groups):
+            rows = sorted(
+                season_groups[season],
+                key=lambda row: (row["episode_number"] or 10**6, row["position"] or 0, row["entity"].id),
+            )
+            episode_groups.append({"season": season or None, "rows": rows})
+    elif template == "franchise":
+        for rel in relations:
+            if rel.relation_type == "contains" and rel.direction == "out":
+                consumed.add(rel.id)
+                contained.append(
+                    {"relation_id": rel.id, "entity": rel.entity, "position": rel.position, "extra": ""}
+                )
+        contained.sort(
+            key=lambda row: (row["position"] if row["position"] is not None else 10**6, row["entity"].id)
+        )
+    elif template == "album":
+        raw_tracks: list[dict[str, Any]] = []
+        for rel in relations:
+            if rel.relation_type == "contains" and rel.direction == "out":
+                consumed.add(rel.id)
+                raw_tracks.append(_rel_dict(rel))
+        durations = await _duration_map(session, [row["entity"].id for row in raw_tracks])
+        for row in raw_tracks:
+            attrs = row["attributes"]
+            duration_seconds = attrs.get("duration_seconds") or durations.get(row["entity"].id)
+            tracks.append(
+                {
+                    "relation_id": row["id"],
+                    "entity": row["entity"],
+                    "disc_number": attrs.get("disc_number"),
+                    "track_number": attrs.get("track_number") or row["position"],
+                    "duration": _format_duration(duration_seconds),
+                }
+            )
+        tracks.sort(
+            key=lambda row: (
+                row["disc_number"] if isinstance(row["disc_number"], int) else 1,
+                row["track_number"] if isinstance(row["track_number"], int) else 10**6,
+                row["entity"].id,
+            )
+        )
+    elif template == "artist":
+        album_rels: list[tuple[Any, Any]] = []
+        for rel, row in zip(relations, rel_dicts, strict=True):
+            if (
+                rel.relation_type == "performed_by"
+                and rel.direction == "in"
+                and rel.entity.template == "album"
+            ):
+                consumed.add(rel.id)
+                album_rels.append((rel, row))
+        album_ids = [int(rel.entity.id) for rel, _ in album_rels]
+        tracks_by_album: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        if album_ids:
+            track_rows = (
+                await session.execute(
+                    select(EntityRelation, Entity)
+                    .join(Entity, Entity.id == EntityRelation.to_entity_id)
+                    .where(
+                        EntityRelation.from_entity_id.in_(album_ids),
+                        EntityRelation.relation_type == "contains",
+                    )
+                    .order_by(EntityRelation.from_entity_id, EntityRelation.position, EntityRelation.id)
+                )
+            ).all()
+            for track_rel, song in track_rows:
+                attrs = track_rel.attributes or {}
+                duration = attrs.get("duration_seconds") or (song.meta or {}).get("duration_seconds")
+                tracks_by_album[int(track_rel.from_entity_id)].append(
+                    {
+                        "relation_id": track_rel.id,
+                        "song_id": song.id,
+                        "title": song.title,
+                        "duration": _format_duration(duration),
+                        "disc_number": attrs.get("disc_number"),
+                        "track_number": attrs.get("track_number") or track_rel.position,
+                    }
+                )
+        albums: list[dict[str, Any]] = []
+        for rel, _ in album_rels:
+            album_tracks = tracks_by_album.get(int(rel.entity.id), [])
+            album_tracks.sort(
+                key=lambda row: (
+                    row["disc_number"] if isinstance(row["disc_number"], int) else 1,
+                    row["track_number"] if isinstance(row["track_number"], int) else 10**6,
+                    row["song_id"],
+                )
+            )
+            albums.append({"album": rel.entity, "tracks": album_tracks, "relation_id": rel.id})
+        albums.sort(key=lambda item: (item["album"].year or 0, item["album"].title.lower()), reverse=True)
+        artist_albums = albums
+    elif template == "audiobook":
+        for rel, row in zip(relations, rel_dicts, strict=True):
+            if rel.relation_type == "variant_of" and rel.direction == "out":
+                consumed.add(rel.id)
+                if variant_parent is None:
+                    variant_parent = row
+        if variant_parent is not None:
+            parent = await entity_service.get_entity(session, int(variant_parent["entity"].id))
+            shared_description = parent.description
+
+    relation_groups_map: dict[tuple[str, str], dict[str, Any]] = {}
+    for rel, row in zip(relations, rel_dicts, strict=True):
+        if rel.id in consumed:
+            continue
+        group_key = (rel.direction, rel.relation_type)
+        if group_key not in relation_groups_map:
+            relation_groups_map[group_key] = {
+                "label": rel.label,
+                "direction": rel.direction,
+                "relation_type": rel.relation_type,
+                "entries": [],
+            }
+        relation_groups_map[group_key]["entries"].append(row)
+    relation_groups = list(relation_groups_map.values())
+
+    all_lists = await lists_service.list_lists(session)
+    member_ids = {membership.list_id for membership in detail.memberships}
+    available_lists = [user_list for user_list in all_lists if user_list.id not in member_ids]
+
+    provider_names = providers_for_template(template)
+    can_enrich = any(provider_configured(name, settings) for name in provider_names)
+
+    return {
+        "entity": detail,
+        "fields": fields,
+        "extra_fields": extra_fields,
+        "external_ratings": external_ratings,
+        "episode_groups": episode_groups,
+        "contained": contained,
+        "tracks": tracks,
+        "artist_albums": artist_albums,
+        "variant_parent": variant_parent,
+        "shared_description": shared_description,
+        "relation_groups": relation_groups,
+        "relation_choices": await _valid_relation_choices(template),
+        "available_lists": available_lists,
+        "entity_options": await _entity_options(session),
+        "can_enrich": can_enrich,
+        "active": "search",
+    }
+
+
+# ---------- Поиск и главная ----------
+
+
+SORT_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("relevance", "По релевантности"),
+    ("title", "По названию"),
+    ("year_desc", "Год: сначала новые"),
+    ("year_asc", "Год: сначала старые"),
+    ("rating_desc", "По оценке"),
+    ("created_desc", "Недавно добавленные"),
+    ("updated_desc", "Недавно изменённые"),
+)
+
+
+@router.get("/", response_class=HTMLResponse)
+@router.get("/search", response_class=HTMLResponse)
+async def search_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    params = request.query_params
+    q = (params.get("q") or "").strip()
+    category = (params.get("category") or "").strip() or None
+    section = (params.get("section") or "").strip() or None
+    template = (params.get("template") or "").strip() or None
+    genre = (params.get("genre") or "").strip() or None
+    country = (params.get("country") or "").strip() or None
+    language = (params.get("language") or "").strip() or None
+    list_slug = (params.get("list") or "").strip() or None
+    year_from = _to_int(params.get("year_from"))
+    year_to = _to_int(params.get("year_to"))
+    min_rating = _to_int(params.get("min_rating"))
+    rated_raw = (params.get("rated") or "").strip()
+    rated: bool | None = True if rated_raw == "yes" else False if rated_raw == "no" else None
+    sort = (params.get("sort") or "relevance").strip()
+    if sort not in {code for code, _ in SORT_OPTIONS}:
+        sort = "relevance"
+    page = _to_int(params.get("page")) or 1
+    page = max(page, 1)
+
+    result = await search_service.search_entities(
+        session,
+        q=q or None,
+        category=category,
+        section=section,
+        template=template,
+        year_from=year_from,
+        year_to=year_to,
+        genre=genre,
+        country=country,
+        language=language,
+        list_slug=list_slug,
+        rated=rated,
+        min_rating=min_rating,
+        sort=sort,
+        page=page,
+        per_page=24,
+    )
+    categories = await entity_service.list_categories(session)
+    all_lists = await lists_service.list_lists(session)
+
+    query_items: list[tuple[str, str]] = []
+    for key, value in (
+        ("q", q),
+        ("category", category or ""),
+        ("section", section or ""),
+        ("template", template or ""),
+        ("genre", genre or ""),
+        ("country", country or ""),
+        ("language", language or ""),
+        ("list", list_slug or ""),
+        ("year_from", str(year_from) if year_from is not None else ""),
+        ("year_to", str(year_to) if year_to is not None else ""),
+        ("min_rating", str(min_rating) if min_rating is not None else ""),
+        ("rated", rated_raw),
+        ("sort", sort if sort != "relevance" else ""),
+    ):
+        if value:
+            query_items.append((key, value))
+    base_query = urlencode(query_items)
+
+    filters = {
+        "q": q,
+        "category": category or "",
+        "section": section or "",
+        "genre": genre or "",
+        "country": country or "",
+        "language": language or "",
+        "list": list_slug or "",
+        "year_from": str(year_from) if year_from is not None else "",
+        "year_to": str(year_to) if year_to is not None else "",
+        "min_rating": str(min_rating) if min_rating is not None else "",
+        "rated": rated_raw,
+        "sort": sort,
+    }
+    return _render(
+        request,
+        "search.html",
+        {
+            "q": q,
+            "result": result,
+            "filters": filters,
+            "categories": categories,
+            "all_lists": all_lists,
+            "sort_options": SORT_OPTIONS,
+            "page_links": _page_links("/search", base_query, result.page, result.pages),
+            "has_active_filters": bool(query_items),
+            "active": "search",
+        },
+    )
+
+
+# ---------- Форма сущности ----------
+
+
+def _entity_form_context(
+    request: Request,
+    *,
+    categories: list[Any],
+    form: dict[str, str],
+    meta_values: dict[str, str],
+    meta_extra: str,
+    selected_category_id: int | None,
+    selected_template: str | None,
+    entity: Any | None = None,
+    candidates: list[dict[str, Any]] | None = None,
+    error: str | None = None,
+) -> HTMLResponse:
+    context = {
+        "categories": categories,
+        "form": form,
+        "meta_values": meta_values,
+        "meta_extra": meta_extra,
+        "selected_category_id": selected_category_id,
+        "selected_template": selected_template,
+        "entity": entity,
+        "candidates": candidates or [],
+        "error": error or request.query_params.get("error"),
+        "active": "add",
+    }
+    return _render(request, "entity_form.html", context)
+
+
+def _form_from_request(form: Any) -> dict[str, str]:
+    return {
+        "category_id": _form_text(form, "category_id"),
+        "title": _form_text(form, "title"),
+        "year": _form_text(form, "year"),
+        "end_year": _form_text(form, "end_year"),
+        "description": _form_text(form, "description"),
+        "poster_url": _form_text(form, "poster_url"),
+        "titles_text": _form_text(form, "titles_text"),
+        "external_ids_text": _form_text(form, "external_ids_text"),
+    }
+
+
+@router.get("/entity/new", response_class=HTMLResponse)
+async def entity_new_form(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    categories = await entity_service.list_categories(session)
+    selected_id: int | None = None
+    selected_template: str | None = None
+    category_slug = request.query_params.get("category")
+    if category_slug:
+        found = next((c for c in categories if c.slug == category_slug), None)
+        if found is not None:
+            selected_id = found.id
+            selected_template = found.template
+    form = {
+        "category_id": str(selected_id) if selected_id is not None else "",
+        "title": request.query_params.get("title") or "",
+        "year": "",
+        "end_year": "",
+        "description": "",
+        "poster_url": "",
+        "titles_text": "",
+        "external_ids_text": "",
+    }
+    return _entity_form_context(
+        request,
+        categories=categories,
+        form=form,
+        meta_values={},
+        meta_extra="",
+        selected_category_id=selected_id,
+        selected_template=selected_template,
+    )
+
+
+@router.post("/entity/new", response_class=HTMLResponse)
+async def entity_new_submit(request: Request, session: AsyncSession = Depends(get_db)) -> Any:
+    categories = await entity_service.list_categories(session)
+    raw = await request.form()
+    form = _form_from_request(raw)
+    category_id = _to_int(form["category_id"])
+    category = next((c for c in categories if c.id == category_id), None)
+    template = category.template if category else ""
+    meta_values = _meta_values_from_form(raw, template) if template else {}
+    meta_extra = _form_text(raw, "meta_extra")
+
+    def error_response(message: str, status_code: int = 200) -> HTMLResponse:
+        return _entity_form_context(
+            request,
+            categories=categories,
+            form=form,
+            meta_values=meta_values,
+            meta_extra=meta_extra,
+            selected_category_id=category_id,
+            selected_template=template or None,
+            error=message,
+        )
+
+    if category is None:
+        return error_response("Выберите категорию")
+    if not form["title"]:
+        return error_response("Укажите название")
+    try:
+        year = _to_int(form["year"]) if form["year"] else None
+        if form["year"] and year is None:
+            raise ValidationError("Год должен быть числом")
+        end_year = _to_int(form["end_year"]) if form["end_year"] else None
+        if form["end_year"] and end_year is None:
+            raise ValidationError("Год окончания должен быть числом")
+        data = EntityCreate(
+            category_id=category.id,
+            title=form["title"],
+            description=form["description"] or None,
+            year=year,
+            end_year=end_year,
+            poster_url=form["poster_url"] or None,
+            meta=_parse_meta(raw, template),
+            titles=_parse_titles(form["titles_text"]),
+            external_ids=_parse_external_ids(form["external_ids_text"]),
+            force=_form_text(raw, "force").lower() in {"1", "true", "on", "yes"},
+        )
+    except DomainError as exc:
+        return error_response(exc.detail)
+    except ValueError as exc:
+        return error_response(str(exc))
+    try:
+        created = await entity_service.create_entity(session, data)
+    except DuplicateEntityError as exc:
+        return _entity_form_context(
+            request,
+            categories=categories,
+            form=form,
+            meta_values=meta_values,
+            meta_extra=meta_extra,
+            selected_category_id=category_id,
+            selected_template=template,
+            candidates=list(exc.candidates),
+            error="Похожие сущности уже есть в базе. Проверьте список ниже.",
+        )
+    except DomainError as exc:
+        return error_response(exc.detail)
+    await session.commit()
+    return _redirect(f"/entity/{created.id}", notice="Сущность создана")
+
+
+@router.get("/entity/{entity_id}/edit", response_class=HTMLResponse)
+async def entity_edit_form(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> HTMLResponse:
+    try:
+        entity = await entity_service.get_entity_detail(session, entity_id)
+    except NotFoundError:
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    categories = await entity_service.list_categories(session)
+    meta_values, meta_extra = _meta_values_from_entity(entity.meta or {}, entity.template)
+    titles_text = "\n".join(
+        f"{t.title}" + (f" | {t.language_code}" if t.language_code else "")
+        for t in entity.titles
+        if not t.is_primary
+    )
+    external_text = "\n".join(
+        f"{e.provider}:{e.external_id}" + (f" | {e.url}" if e.url else "") for e in entity.external_ids
+    )
+    form = {
+        "category_id": str(entity.category_id),
+        "title": entity.title,
+        "year": str(entity.year) if entity.year is not None else "",
+        "end_year": str(entity.end_year) if entity.end_year is not None else "",
+        "description": entity.description or "",
+        "poster_url": entity.poster_url or "",
+        "titles_text": titles_text,
+        "external_ids_text": external_text,
+    }
+    return _entity_form_context(
+        request,
+        categories=categories,
+        form=form,
+        meta_values=meta_values,
+        meta_extra=meta_extra,
+        selected_category_id=entity.category_id,
+        selected_template=entity.template,
+        entity=entity,
+    )
+
+
+@router.post("/entity/{entity_id}/edit", response_class=HTMLResponse)
+async def entity_edit_submit(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    try:
+        current = await entity_service.get_entity_detail(session, entity_id)
+    except NotFoundError:
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    categories = await entity_service.list_categories(session)
+    raw = await request.form()
+    form = _form_from_request(raw)
+    category_id = _to_int(form["category_id"]) or current.category_id
+    category = next((c for c in categories if c.id == category_id), None)
+    template = category.template if category else current.template
+    meta_values = _meta_values_from_form(raw, template)
+    meta_extra = _form_text(raw, "meta_extra")
+
+    def error_response(message: str) -> HTMLResponse:
+        return _entity_form_context(
+            request,
+            categories=categories,
+            form=form,
+            meta_values=meta_values,
+            meta_extra=meta_extra,
+            selected_category_id=category_id,
+            selected_template=template,
+            entity=current,
+            error=message,
+        )
+
+    if category is None:
+        return error_response("Категория не найдена")
+    if not form["title"]:
+        return error_response("Укажите название")
+    try:
+        year = _to_int(form["year"]) if form["year"] else None
+        if form["year"] and year is None:
+            raise ValidationError("Год должен быть числом")
+        end_year = _to_int(form["end_year"]) if form["end_year"] else None
+        if form["end_year"] and end_year is None:
+            raise ValidationError("Год окончания должен быть числом")
+        # Дополнительные поля (meta_extra) предзаполнены текущими значениями и парсятся заново.
+        meta = _parse_meta(raw, template)
+        update = EntityUpdate(
+            category_id=category.id,
+            title=form["title"],
+            description=form["description"] or None,
+            year=year,
+            end_year=end_year,
+            poster_url=form["poster_url"] or None,
+            meta=meta,
+            titles=_parse_titles(form["titles_text"]),
+            external_ids=_parse_external_ids(form["external_ids_text"]),
+        )
+        await entity_service.update_entity(session, entity_id, update)
+    except DomainError as exc:
+        return error_response(exc.detail)
+    except ValueError as exc:
+        return error_response(str(exc))
+    return _redirect(f"/entity/{entity_id}", notice="Изменения сохранены")
+
+
+# ---------- Карточка сущности ----------
+
+
+@router.get("/entity/{entity_id}", response_class=HTMLResponse)
+async def entity_card(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> HTMLResponse:
+    try:
+        context = await _entity_card_context(session, entity_id)
+    except NotFoundError:
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    return _render(request, "entity.html", context)
+
+
+@router.post("/entity/{entity_id}/delete")
+async def entity_delete(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    try:
+        await entity_service.delete_entity(session, entity_id)
+    except DomainError as exc:
+        return _redirect(f"/entity/{entity_id}", error=exc.detail)
+    return _redirect("/search", notice="Сущность удалена")
+
+
+@router.post("/entity/{entity_id}/poster")
+async def entity_upload_poster(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    upload = form.get("file")
+    if not isinstance(upload, UploadFile):
+        return _redirect(f"/entity/{entity_id}", error="Выберите файл изображения")
+    data = await upload.read(15 * 1024 * 1024 + 1)
+    try:
+        entity = await entity_service.get_entity(session, entity_id)
+    except DomainError as exc:
+        return _redirect("/search", error=exc.detail)
+    asset = await media_service.store_image_bytes(
+        session, entity, data, role="poster", provider="upload", replace=True
+    )
+    if asset is None:
+        await session.rollback()
+        return _redirect(
+            f"/entity/{entity_id}",
+            error="Не удалось сохранить изображение: допустимы JPEG/PNG/WebP/GIF до 15 МБ и 40 Мп",
+        )
+    await session.commit()
+    return _redirect(f"/entity/{entity_id}", notice="Обложка обновлена")
+
+
+@router.post("/entity/{entity_id}/enrich")
+async def entity_enrich(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    settings = get_settings()
+    try:
+        entity = await entity_service.get_entity(session, entity_id)
+    except DomainError as exc:
+        return _redirect(f"/entity/{entity_id}", error=exc.detail)
+    allowed = set(providers_for_template(entity.category.template))
+    if not allowed:
+        return _redirect(f"/entity/{entity_id}", error="Для этого типа сущностей нет провайдеров")
+    items: list[dict[str, Any]] = [
+        {"entity_id": entity.id, "provider": ext.provider, "external_id": ext.external_id}
+        for ext in entity.external_ids
+        if ext.provider in allowed
+    ]
+    if not items:
+        # Провайдер подберёт запись по названию сущности (resolve) и заполнит пустые поля.
+        items = [{"entity_id": entity.id}]
+    if not any(provider_configured(name, settings) for name in allowed):
+        return _redirect(f"/entity/{entity_id}", error="Нет настроенных провайдеров для этого типа")
+    job = await jobs_service.create_job(
+        session, "enrich_batch", {"items": items, "mode": "fill_empty", "download_media": True}
+    )
+    return _redirect("/jobs", notice=f"Задание #{job.id} на обогащение поставлено в очередь")
+
+
+@router.post("/entity/{entity_id}/episodes")
+async def entity_load_episodes(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    raw_seasons = _form_text(form, "season_numbers")
+    seasons = [int(number) for number in re.findall(r"\d+", raw_seasons)] or None
+    download_media = bool(form.get("download_media"))
+    try:
+        entity = await entity_service.get_entity(session, entity_id)
+    except DomainError as exc:
+        return _redirect("/search", error=exc.detail)
+    if entity.category.template != "series":
+        return _redirect(f"/entity/{entity_id}", error="Эпизоды можно загружать только у сериала")
+    job = await jobs_service.create_job(
+        session,
+        "load_episodes",
+        {"entity_id": entity_id, "season_numbers": seasons, "download_media": download_media},
+    )
+    return _redirect("/jobs", notice=f"Задание #{job.id} на загрузку эпизодов поставлено в очередь")
+
+
+@router.post("/entity/{entity_id}/rating")
+async def entity_set_rating(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _safe_next(form.get("next"), f"/entity/{entity_id}")
+    score = _to_int(_form_text(form, "score"))
+    if score is None:
+        return _redirect(next_path, error="Оценка должна быть числом от 1 до 10")
+    try:
+        await lists_service.set_rating(session, entity_id, score)
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice=f"Оценка {score}/10 сохранена")
+
+
+@router.post("/entity/{entity_id}/rating/delete")
+async def entity_clear_rating(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _safe_next(form.get("next"), f"/entity/{entity_id}")
+    try:
+        await lists_service.delete_rating(session, entity_id)
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Оценка сброшена")
+
+
+@router.post("/entity/{entity_id}/reviews")
+async def entity_add_review(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _safe_next(form.get("next"), f"/entity/{entity_id}")
+    body = _form_text(form, "body")
+    if not body:
+        return _redirect(next_path, error="Текст рецензии не может быть пустым")
+    score_raw = _form_text(form, "normalized_score").replace(",", ".")
+    normalized_score: float | None = None
+    if score_raw:
+        try:
+            normalized_score = float(score_raw)
+        except ValueError:
+            return _redirect(next_path, error="Оценка в рецензии должна быть числом от 1 до 10")
+        if not 1 <= normalized_score <= 10:
+            return _redirect(next_path, error="Оценка в рецензии должна быть от 1 до 10")
+    try:
+        published_at = _parse_datetime_field(_form_text(form, "published_at"))
+        data = ReviewCreate(
+            source=_form_text(form, "source") or "local",
+            external_id=_form_text(form, "external_id") or None,
+            author=_form_text(form, "author") or None,
+            title=_form_text(form, "title") or None,
+            body=body,
+            normalized_score=normalized_score,
+            original_score=_form_text(form, "original_score") or None,
+            url=_form_text(form, "url") or None,
+            is_spoiler=bool(form.get("is_spoiler")),
+            published_at=published_at,
+        )
+        await lists_service.add_review(session, entity_id, data)
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Рецензия сохранена")
+
+
+@router.post("/reviews/{review_id}/delete")
+async def review_delete(
+    review_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _safe_next(form.get("next"), "/")
+    try:
+        await lists_service.delete_review(session, review_id)
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Рецензия удалена")
+
+
+@router.post("/entity/{entity_id}/lists")
+async def entity_add_to_list(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _safe_next(form.get("next"), f"/entity/{entity_id}")
+    list_id = _to_int(_form_text(form, "list_id"))
+    if list_id is None:
+        return _redirect(next_path, error="Выберите список")
+    try:
+        dated_at = _parse_date_field(form, "dated_at")
+        await lists_service.add_list_item(session, list_id, entity_id, dated_at)
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Добавлено в список")
+
+
+@router.post("/lists/{list_id}/items/{entity_id}/date")
+async def list_item_date_update(
+    list_id: int, entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    default = f"/lists/{list_id}"
+    next_path = _clean_next(_safe_next(form.get("next"), default))
+    try:
+        dated_at = _parse_date_field(form, "dated_at")
+        if dated_at is None:
+            raise ValidationError("Укажите дату")
+        await lists_service.update_list_item_date(
+            session, list_id, entity_id, ListItemDateUpdate(dated_at=dated_at)
+        )
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Дата обновлена")
+
+
+@router.post("/lists/{list_id}/items/{entity_id}/remove")
+async def list_item_remove(
+    list_id: int, entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _clean_next(_safe_next(form.get("next"), f"/lists/{list_id}"))
+    try:
+        await lists_service.remove_list_item(session, list_id, entity_id)
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Удалено из списка")
+
+
+@router.post("/entity/{entity_id}/relations")
+async def entity_add_relation(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _safe_next(form.get("next"), f"/entity/{entity_id}")
+    relation_type = _form_text(form, "relation_type")
+    if relation_type not in RELATION_TYPES:
+        return _redirect(next_path, error="Выберите тип связи")
+    raw_attrs = _form_text(form, "attributes")
+    attributes: dict[str, Any] = {}
+    if raw_attrs:
+        try:
+            parsed = json.loads(raw_attrs)
+        except json.JSONDecodeError:
+            return _redirect(next_path, error="Метаданные связи: некорректный JSON")
+        if not isinstance(parsed, dict):
+            return _redirect(next_path, error="Метаданные связи должны быть JSON-объектом")
+        attributes = parsed
+    position_raw = _form_text(form, "position")
+    position: int | None = None
+    if position_raw:
+        position = _to_int(position_raw)
+        if position is None:
+            return _redirect(next_path, error="Позиция должна быть целым числом")
+    try:
+        target_id = _parse_entity_ref_value(form, "to_entity_ref")
+        await entity_service.add_relation(
+            session,
+            entity_id,
+            RelationCreate(
+                relation_type=relation_type,
+                to_entity_id=target_id,
+                position=position,
+                attributes=attributes,
+            ),
+        )
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Связь добавлена")
+
+
+@router.post("/relations/{relation_id}/delete")
+async def relation_delete(
+    relation_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _clean_next(_safe_next(form.get("next"), "/"))
+    try:
+        await entity_service.delete_relation(session, relation_id)
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Связь удалена")
+
+
+@router.post("/entity/{entity_id}/merge")
+async def entity_merge(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    try:
+        target_id = _parse_entity_ref_value(form, "target_ref")
+        if target_id == entity_id:
+            raise ValidationError("Нельзя объединить сущность с самой собой")
+        from dwmb.services.dedup import merge_entities
+
+        await merge_entities(session, entity_id, target_id)
+    except DomainError as exc:
+        return _redirect(f"/entity/{entity_id}/edit", error=exc.detail)
+    return _redirect(f"/entity/{target_id}", notice="Сущности объединены")
+
+
+# ---------- Списки ----------
+
+
+@router.get("/lists", response_class=HTMLResponse)
+async def lists_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    all_lists = await lists_service.list_lists(session)
+    system_lists = [item for item in all_lists if item.is_system]
+    custom_lists = [item for item in all_lists if not item.is_system]
+    return _render(
+        request,
+        "lists.html",
+        {
+            "system_lists": system_lists,
+            "custom_lists": custom_lists,
+            "active": "lists",
+        },
+    )
+
+
+@router.post("/lists")
+async def list_create(request: Request, session: AsyncSession = Depends(get_db)) -> RedirectResponse:
+    form = await request.form()
+    name = _form_text(form, "name")
+    description = _form_text(form, "description") or None
+    if not name:
+        return _redirect("/lists", error="Укажите название списка")
+    try:
+        created = await lists_service.create_list(session, ListCreate(name=name, description=description))
+    except DomainError as exc:
+        return _redirect("/lists", error=exc.detail)
+    return _redirect(f"/lists/{created.slug}", notice="Список создан")
+
+
+@router.get("/lists/{list_ref}", response_class=HTMLResponse)
+async def list_detail_page(
+    list_ref: str, request: Request, session: AsyncSession = Depends(get_db)
+) -> HTMLResponse:
+    sort = request.query_params.get("sort") or "dated_desc"
+    if sort not in {"dated_desc", "dated_asc", "title", "year_desc", "year_asc"}:
+        sort = "dated_desc"
+    try:
+        detail = await lists_service.get_list_detail(session, list_ref, sort=sort)
+    except NotFoundError:
+        return _render(request, "error.html", {"message": "Список не найден"}, status_code=404)
+    return _render(
+        request,
+        "list_detail.html",
+        {
+            "list_data": detail,
+            "entity_options": await _entity_options(session),
+            "sort": sort,
+            "next_path": f"/lists/{detail.slug}",
+            "active": "lists",
+        },
+    )
+
+
+@router.post("/lists/{list_id}/update")
+async def list_update(
+    list_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    name = _form_text(form, "name")
+    description = _form_text(form, "description")
+    if not name:
+        return _redirect(f"/lists/{list_id}", error="Укажите название списка")
+    try:
+        updated = await lists_service.update_list(
+            session, list_id, ListUpdate(name=name, description=description or None)
+        )
+    except DomainError as exc:
+        return _redirect(f"/lists/{list_id}", error=exc.detail)
+    return _redirect(f"/lists/{updated.slug}", notice="Список обновлён")
+
+
+@router.post("/lists/{list_id}/delete")
+async def list_delete(
+    list_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    try:
+        await lists_service.delete_list(session, list_id)
+    except DomainError as exc:
+        return _redirect(f"/lists/{list_id}", error=exc.detail)
+    return _redirect("/lists", notice="Список удалён")
+
+
+@router.post("/lists/{list_id}/items")
+async def list_add_item(
+    list_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _clean_next(_safe_next(form.get("next"), f"/lists/{list_id}"))
+    try:
+        entity_id = _parse_entity_ref_value(form, "entity_ref")
+        dated_at = _parse_date_field(form, "dated_at")
+        await lists_service.add_list_item(session, list_id, entity_id, dated_at)
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Добавлено в список")
+
+
+# ---------- Статистика ----------
+
+
+@router.get("/stats", response_class=HTMLResponse)
+async def stats_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    stats = await get_stats(session)
+    max_category = max((row.count for row in stats.by_category), default=1) or 1
+    max_list = max((row.count for row in stats.by_list), default=1) or 1
+    max_genre = max((row.count for row in stats.top_genres), default=1) or 1
+    max_year = max((row.count for row in stats.by_year), default=1) or 1
+    max_rating = max(stats.rating.distribution.values(), default=1) or 1
+    return _render(
+        request,
+        "stats.html",
+        {
+            "stats": stats,
+            "max_category": max_category,
+            "max_list": max_list,
+            "max_genre": max_genre,
+            "max_year": max_year,
+            "max_rating": max_rating,
+            "active": "stats",
+        },
+    )
+
+
+# ---------- Категории ----------
+
+
+@router.get("/categories", response_class=HTMLResponse)
+async def categories_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    categories = await entity_service.list_categories(session)
+    return _render(
+        request,
+        "categories.html",
+        {"categories": categories, "active": "categories"},
+    )
+
+
+@router.post("/categories")
+async def category_create(request: Request, session: AsyncSession = Depends(get_db)) -> RedirectResponse:
+    form = await request.form()
+    name = _form_text(form, "name")
+    section = _form_text(form, "section")
+    template = _form_text(form, "template")
+    description = _form_text(form, "description") or None
+    if not name:
+        return _redirect("/categories", error="Укажите название категории")
+    try:
+        await entity_service.create_category(
+            session,
+            CategoryCreate(name=name, section=section, template=template, description=description),
+        )
+    except DomainError as exc:
+        return _redirect("/categories", error=exc.detail)
+    return _redirect("/categories", notice="Категория создана")
+
+
+@router.post("/categories/{category_id}/delete")
+async def category_delete(
+    category_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    try:
+        await entity_service.delete_category(session, category_id)
+    except DomainError as exc:
+        return _redirect("/categories", error=exc.detail)
+    return _redirect("/categories", notice="Категория удалена")
+
+
+# ---------- Импорт из провайдеров ----------
+
+
+def _provider_cards(settings: Settings) -> list[dict[str, Any]]:
+    return [
+        {
+            "code": info.code,
+            "label": info.label,
+            "description": info.description,
+            "env_var": info.env_var,
+            "optional_key": info.optional_key,
+            "searchable": info.searchable,
+            "templates": list(info.templates),
+            "configured": provider_configured(info.code, settings),
+        }
+        for info in PROVIDER_INFO.values()
+    ]
+
+
+@router.get("/import", response_class=HTMLResponse)
+async def import_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    settings = get_settings()
+    categories = await entity_service.list_categories(session)
+    return _render(
+        request,
+        "import.html",
+        {
+            "providers": _provider_cards(settings),
+            "categories": categories,
+            "active": "import",
+        },
+    )
+
+
+@router.post("/import/search", response_class=HTMLResponse)
+async def import_search_partial(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    settings = get_settings()
+    form = await request.form()
+    provider = _form_text(form, "provider") or None
+    query = _form_text(form, "query")
+    category_id = _to_int(_form_text(form, "category_id"))
+    limit = _to_int(_form_text(form, "limit")) or 10
+    limit = min(max(limit, 1), 50)
+    error: str | None = None
+    candidates: list[Any] = []
+    errors: list[str] = []
+    if not query:
+        error = "Введите запрос для поиска"
+    else:
+        try:
+            response = await enrichment.provider_search(
+                session,
+                settings,
+                ProviderSearchRequest(query=query, provider=provider, category_id=category_id, limit=limit),
+            )
+            candidates = list(response.candidates)
+            errors = list(response.errors)
+        except DomainError as exc:
+            error = exc.detail
+    return _render(
+        request,
+        "partials/provider_results.html",
+        {
+            "candidates": candidates,
+            "errors": errors,
+            "search_error": error,
+            "provider": provider or "",
+            "query": query,
+            "category_id": category_id,
+        },
+    )
+
+
+@router.post("/import/apply")
+async def import_apply(request: Request, session: AsyncSession = Depends(get_db)) -> RedirectResponse:
+    settings = get_settings()
+    form = await request.form()
+    provider = _form_text(form, "provider")
+    external_id = _form_text(form, "external_id")
+    category_id = _to_int(_form_text(form, "category_id"))
+    mode: Literal["fill_empty", "overwrite"] = (
+        "overwrite" if _form_text(form, "mode") == "overwrite" else "fill_empty"
+    )
+    download_media = bool(form.get("download_media"))
+    if not provider or not external_id:
+        return _redirect("/import", error="Не выбрана запись провайдера")
+    try:
+        entity_id, report = await enrichment.apply_provider_request(
+            session,
+            settings,
+            ProviderApplyRequest(
+                provider=provider,
+                external_id=external_id,
+                category_id=category_id,
+                mode=mode,
+                download_media=download_media,
+            ),
+        )
+    except (DomainError, ValueError) as exc:
+        detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+        return _redirect("/import", error=detail)
+    entity = await entity_service.get_entity(session, entity_id)
+    action = "создана" if report.get("action") == "created" else "обновлена"
+    notice = (
+        f"Сущность «{entity.title}» {action}; связанных сущностей создано: "
+        f"{report.get('related_entities_created', 0)}, связей: {report.get('relations_created', 0)}"
+    )
+    warnings = report.get("warnings") or []
+    if warnings:
+        notice += f". Предупреждения: {'; '.join(warnings[:3])}"
+    return _redirect(f"/entity/{entity.id}", notice=notice)
+
+
+def _parse_batch_lines(raw: str) -> tuple[list[dict[str, Any]], list[str]]:
+    rows: list[dict[str, Any]] = []
+    problems: list[str] = []
+    for number, line in enumerate(raw.splitlines(), start=1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            problems.append(f"Строка {number}: нужен формат «провайдер external_id [категория]»")
+            continue
+        item: dict[str, Any] = {"provider": parts[0], "external_id": parts[1]}
+        if len(parts) >= 3:
+            item["category"] = parts[2]
+        rows.append(item)
+    return rows, problems
+
+
+@router.post("/import/batch", response_class=HTMLResponse)
+async def import_batch_partial(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    settings = get_settings()
+    form = await request.form()
+    raw_lines = _form_text(form, "batch_lines")
+    dry_run = bool(form.get("dry_run"))
+    download_media = bool(form.get("download_media"))
+    batch_mode: Literal["fill_empty", "overwrite"] = (
+        "overwrite" if _form_text(form, "mode") == "overwrite" else "fill_empty"
+    )
+    rows, problems = _parse_batch_lines(raw_lines)
+    report: dict[str, Any] | None = None
+    error: str | None = None
+    if not rows and not problems:
+        error = "Добавьте хотя бы одну строку"
+    elif len(rows) > 100:
+        error = "За один раз можно импортировать не более 100 записей"
+    elif rows:
+        try:
+            report = await enrichment.import_batch(
+                session,
+                settings,
+                ImportBatchRequest(
+                    items=rows, mode=batch_mode, download_media=download_media, dry_run=dry_run
+                ),
+            )
+        except DomainError as exc:
+            error = exc.detail
+    return _render(
+        request,
+        "partials/import_report.html",
+        {"report": report, "problems": problems, "batch_error": error, "dry_run": dry_run},
+    )
+
+
+def _parse_resolve_lines(raw: str) -> tuple[list[dict[str, Any]], list[str]]:
+    rows: list[dict[str, Any]] = []
+    problems: list[str] = []
+    for number, line in enumerate(raw.splitlines(), start=1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [part.strip() for part in line.split("|")]
+        title = parts[0]
+        if not title:
+            problems.append(f"Строка {number}: пустое название")
+            continue
+        item: dict[str, Any] = {"title": title}
+        if len(parts) > 1 and parts[1]:
+            if parts[1][:4].isdigit():
+                item["year"] = int(parts[1][:4])
+            else:
+                problems.append(f"Строка {number}: год указан не цифрами")
+        rows.append(item)
+    return rows, problems
+
+
+@router.post("/import/resolve", response_class=HTMLResponse)
+async def import_resolve_partial(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    settings = get_settings()
+    form = await request.form()
+    raw_lines = _form_text(form, "resolve_lines")
+    provider = _form_text(form, "provider") or None
+    category_id = _to_int(_form_text(form, "category_id"))
+    rows, problems = _parse_resolve_lines(raw_lines)
+    if category_id is not None:
+        for row in rows:
+            row["category_id"] = category_id
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    if not rows and not problems:
+        error = "Добавьте хотя бы одну строку"
+    elif len(rows) > 100:
+        error = "За один раз можно обработать не более 100 строк"
+    elif rows:
+        try:
+            result = await enrichment.resolve_import(
+                session,
+                settings,
+                ResolveImportRequest(items=rows, provider=provider),
+            )
+        except DomainError as exc:
+            error = exc.detail
+    return _render(
+        request,
+        "partials/resolve_results.html",
+        {
+            "result": result,
+            "problems": problems,
+            "resolve_error": error,
+            "category_id": category_id,
+        },
+    )
+
+
+# ---------- Задания ----------
+
+
+def _job_cards(jobs: list[Job]) -> list[dict[str, Any]]:
+    cards: list[dict[str, Any]] = []
+    for job in jobs:
+        cards.append(
+            {
+                "job": job,
+                "payload_pretty": json.dumps(job.payload or {}, ensure_ascii=False, indent=2),
+                "result_pretty": (json.dumps(job.result, ensure_ascii=False, indent=2) if job.result else ""),
+            }
+        )
+    return cards
+
+
+@router.get("/jobs", response_class=HTMLResponse)
+async def jobs_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    jobs = await jobs_service.list_jobs(session, limit=100)
+    return _render(request, "jobs.html", {"jobs": _job_cards(jobs), "active": "jobs"})
+
+
+@router.post("/jobs/{job_id}/delete")
+async def job_delete(
+    job_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    try:
+        job = await jobs_service.get_job(session, job_id)
+        if job.status == "running":
+            return _redirect("/jobs", error="Нельзя удалить выполняющееся задание")
+        await session.delete(job)
+        await session.commit()
+    except DomainError as exc:
+        return _redirect("/jobs", error=exc.detail)
+    return _redirect("/jobs", notice="Задание удалено")
+
+
+@router.post("/admin/reindex")
+async def admin_reindex(request: Request, session: AsyncSession = Depends(get_db)) -> RedirectResponse:
+    job = await jobs_service.create_job(session, "reindex", {})
+    return _redirect("/jobs", notice=f"Задание #{job.id} на переиндексацию поиска поставлено в очередь")

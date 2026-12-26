@@ -1,0 +1,359 @@
+from __future__ import annotations
+
+from typing import Any
+
+from dwmb.providers.base import (
+    Provider,
+    ProviderCandidate,
+    ProviderError,
+    ProviderExternalId,
+    ProviderPayload,
+    ProviderTitle,
+    RelatedEntity,
+    dedupe_strings,
+    safe_year,
+)
+
+TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
+TMDB_WEB_BASE = "https://www.themoviedb.org"
+_MOVIE_TEMPLATES = {"movie", "episode"}
+_SERIES_TEMPLATES = {"series"}
+
+
+def _image_url(path: str | None) -> str | None:
+    return f"{TMDB_IMAGE_BASE}{path}" if path else None
+
+
+class TmdbProvider(Provider):
+    name = "tmdb"
+    requires_key = True
+    base_url = "https://api.themoviedb.org/3"
+
+    def is_configured(self) -> bool:
+        return bool(self.settings.tmdb_api_key.strip())
+
+    def _auth(self) -> tuple[dict[str, Any], dict[str, str]]:
+        key = self.settings.tmdb_api_key.strip()
+        if not key:
+            raise ProviderError("TMDB: не задан TMDB_API_KEY в .env")
+        if key.startswith("eyJ"):
+            return {}, {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+        return {"api_key": key}, {"Accept": "application/json"}
+
+    async def _request(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
+        auth_params, headers = self._auth()
+        merged = {**auth_params, **(params or {})}
+        return await self._get_json(f"{self.base_url}{path}", params=merged, headers=headers)
+
+    async def search(
+        self, query: str, *, template: str | None = None, limit: int = 10
+    ) -> list[ProviderCandidate]:
+        if not self.is_configured():
+            raise ProviderError("TMDB: не задан TMDB_API_KEY в .env")
+        kinds: list[str]
+        if template in _SERIES_TEMPLATES:
+            kinds = ["tv"]
+        elif template in _MOVIE_TEMPLATES:
+            kinds = ["movie"]
+        else:
+            kinds = ["movie", "tv"]
+        results: list[ProviderCandidate] = []
+        for kind in kinds:
+            data = await self._request(
+                f"/search/{kind}",
+                params={"query": query, "language": "ru-RU", "include_adult": "false", "page": 1},
+            )
+            for item in (data.get("results") or [])[:limit]:
+                if kind == "movie":
+                    original = item.get("original_title")
+                    title = item.get("title") or original or ""
+                    date = item.get("release_date")
+                    cand_template = "movie"
+                else:
+                    original = item.get("original_name")
+                    title = item.get("name") or original or ""
+                    date = item.get("first_air_date")
+                    cand_template = "series"
+                subtitle = original if original and original != title else None
+                results.append(
+                    ProviderCandidate(
+                        provider=self.name,
+                        external_id=f"{kind}:{item['id']}",
+                        title=title,
+                        subtitle=subtitle,
+                        year=safe_year(date),
+                        image_url=_image_url(item.get("poster_path")),
+                        template=cand_template,
+                        score=float(item.get("popularity") or 0.0),
+                        raw={
+                            "overview": item.get("overview"),
+                            "original_title": original,
+                            "vote_average": item.get("vote_average"),
+                            "popularity": item.get("popularity"),
+                        },
+                    )
+                )
+        results.sort(key=lambda c: c.score or 0.0, reverse=True)
+        return results[:limit]
+
+    async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
+        kind, raw_id = self._parse_id(external_id, template)
+        if kind == "movie":
+            return await self._fetch_movie(raw_id)
+        return await self._fetch_tv(raw_id)
+
+    def _parse_id(self, external_id: str, template: str | None) -> tuple[str, str]:
+        value = external_id.strip()
+        if ":" in value:
+            prefix, rest = value.split(":", 1)
+            if prefix in {"movie", "tv"} and rest.isdigit():
+                return prefix, rest
+        if not value.isdigit():
+            raise ProviderError("TMDB: ожидается ID вида movie:123 или tv:456")
+        if template in _SERIES_TEMPLATES:
+            return "tv", value
+        if template in _MOVIE_TEMPLATES:
+            return "movie", value
+        return "movie", value
+
+    async def _fetch_movie(self, movie_id: str) -> ProviderPayload:
+        data = await self._request(
+            f"/movie/{movie_id}",
+            params={"language": "ru-RU", "append_to_response": "credits,alternative_titles,external_ids"},
+        )
+        title = data.get("title") or data.get("original_title") or f"TMDB {movie_id}"
+        original = data.get("original_title")
+        original_lang = data.get("original_language")
+        titles: list[ProviderTitle] = []
+        seen_titles = {title.casefold(), (original or "").casefold()}
+        if original and original != title:
+            titles.append(ProviderTitle(original, original_lang, "original"))
+        for alt in (data.get("alternative_titles") or {}).get("titles") or []:
+            alt_title = (alt.get("title") or "").strip()
+            if alt_title and alt_title.casefold() not in seen_titles:
+                seen_titles.add(alt_title.casefold())
+                iso = (alt.get("iso_3166_1") or "").lower() or None
+                titles.append(ProviderTitle(alt_title, iso, "alternative"))
+
+        genres = dedupe_strings([g.get("name", "") for g in data.get("genres") or []])
+        countries = dedupe_strings([c.get("name", "") for c in data.get("production_countries") or []])
+        languages = dedupe_strings(
+            [lang.get("english_name") or lang.get("name", "") for lang in data.get("spoken_languages") or []]
+        )
+        studios = dedupe_strings([c.get("name", "") for c in data.get("production_companies") or []])
+        meta: dict[str, Any] = {
+            "genres": genres,
+            "countries": countries,
+            "languages": languages,
+            "runtime_minutes": data.get("runtime") or None,
+            "studio": ", ".join(studios) if studios else None,
+            "release_date": data.get("release_date") or None,
+            "tagline": data.get("tagline") or None,
+            "tmdb_rating": data.get("vote_average"),
+            "tmdb_votes": data.get("vote_count"),
+        }
+        meta = {k: v for k, v in meta.items() if v not in (None, "", [])}
+        external_ids: list[ProviderExternalId] = [
+            ProviderExternalId("tmdb", f"movie:{movie_id}", f"{TMDB_WEB_BASE}/movie/{movie_id}")
+        ]
+        imdb_id = (data.get("external_ids") or {}).get("imdb_id") or data.get("imdb_id")
+        if imdb_id:
+            external_ids.append(ProviderExternalId("imdb", imdb_id, f"https://www.imdb.com/title/{imdb_id}/"))
+            meta["imdb_id"] = imdb_id
+        if data.get("vote_average"):
+            meta["external_ratings"] = [
+                f"TMDB: {float(data['vote_average']):.1f}/10 ({int(data.get('vote_count') or 0)} голосов)"
+            ]
+        credits = data.get("credits") or {}
+        related = self._credits_to_relations(credits)
+        return ProviderPayload(
+            provider=self.name,
+            external_id=f"movie:{movie_id}",
+            template="movie",
+            title=title,
+            description=(data.get("overview") or "").strip() or None,
+            year=safe_year(data.get("release_date")),
+            poster_url=_image_url(data.get("poster_path")),
+            image_url=_image_url(data.get("poster_path")),
+            meta=meta,
+            titles=titles,
+            external_ids=external_ids,
+            related=related,
+            raw=data,
+        )
+
+    async def _fetch_tv(self, tv_id: str) -> ProviderPayload:
+        data = await self._request(
+            f"/tv/{tv_id}",
+            params={"language": "ru-RU", "append_to_response": "credits,alternative_titles,external_ids"},
+        )
+        title = data.get("name") or data.get("original_name") or f"TMDB {tv_id}"
+        original = data.get("original_name")
+        original_lang = data.get("original_language")
+        titles: list[ProviderTitle] = []
+        seen_titles = {title.casefold(), (original or "").casefold()}
+        if original and original != title:
+            titles.append(ProviderTitle(original, original_lang, "original"))
+        for alt in (data.get("alternative_titles") or {}).get("results") or []:
+            alt_title = (alt.get("title") or "").strip()
+            if alt_title and alt_title.casefold() not in seen_titles:
+                seen_titles.add(alt_title.casefold())
+                iso = (alt.get("iso_3166_1") or "").lower() or None
+                titles.append(ProviderTitle(alt_title, iso, "alternative"))
+
+        genres = dedupe_strings([g.get("name", "") for g in data.get("genres") or []])
+        countries = dedupe_strings(list(data.get("origin_country") or []))
+        languages = dedupe_strings(
+            [lang.get("english_name") or lang.get("name", "") for lang in data.get("spoken_languages") or []]
+        )
+        networks = dedupe_strings([n.get("name", "") for n in data.get("networks") or []])
+        runtimes = data.get("episode_run_time") or []
+        meta: dict[str, Any] = {
+            "genres": genres,
+            "countries": countries,
+            "languages": languages,
+            "seasons_count": data.get("number_of_seasons"),
+            "episodes_count": data.get("number_of_episodes"),
+            "status": data.get("status"),
+            "network": ", ".join(networks[:2]) if networks else None,
+            "runtime_minutes": runtimes[0] if runtimes else None,
+            "tmdb_rating": data.get("vote_average"),
+            "tmdb_votes": data.get("vote_count"),
+        }
+        meta = {k: v for k, v in meta.items() if v not in (None, "", [])}
+        external_ids: list[ProviderExternalId] = [
+            ProviderExternalId("tmdb", f"tv:{tv_id}", f"{TMDB_WEB_BASE}/tv/{tv_id}")
+        ]
+        imdb_id = (data.get("external_ids") or {}).get("imdb_id") or data.get("imdb_id")
+        if imdb_id:
+            external_ids.append(ProviderExternalId("imdb", imdb_id, f"https://www.imdb.com/title/{imdb_id}/"))
+            meta["imdb_id"] = imdb_id
+        if data.get("vote_average"):
+            meta["external_ratings"] = [
+                f"TMDB: {float(data['vote_average']):.1f}/10 ({int(data.get('vote_count') or 0)} голосов)"
+            ]
+        related: list[RelatedEntity] = []
+        seen_people: set[tuple[str, ...]] = set()
+        for creator in data.get("created_by") or []:
+            key = (str(creator.get("id")), "written_by")
+            if key not in seen_people:
+                seen_people.add(key)
+                related.append(
+                    RelatedEntity(
+                        title=creator.get("name") or "Без имени",
+                        template="person",
+                        relation_type="written_by",
+                        external_ids=[ProviderExternalId("tmdb", f"person:{creator['id']}")],
+                        attributes={"role": "Создатель"},
+                    )
+                )
+        related.extend(self._credits_to_relations(data.get("credits") or {}, seen_people))
+        return ProviderPayload(
+            provider=self.name,
+            external_id=f"tv:{tv_id}",
+            template="series",
+            title=title,
+            description=(data.get("overview") or "").strip() or None,
+            year=safe_year(data.get("first_air_date")),
+            end_year=safe_year(data.get("last_air_date"))
+            if data.get("status") in {"Ended", "Canceled"}
+            else None,
+            poster_url=_image_url(data.get("poster_path")),
+            image_url=_image_url(data.get("poster_path")),
+            meta=meta,
+            titles=titles,
+            external_ids=external_ids,
+            related=related,
+            raw=data,
+        )
+
+    def _credits_to_relations(
+        self, credits: dict[str, Any], seen_people: set[tuple[str, ...]] | None = None
+    ) -> list[RelatedEntity]:
+        related: list[RelatedEntity] = []
+        seen: set[tuple[str, ...]] = seen_people if seen_people is not None else set()
+
+        def add_person(
+            person: dict[str, Any],
+            relation_type: str,
+            attributes: dict[str, Any],
+            position: int | None = None,
+        ) -> None:
+            person_id = person.get("id")
+            name = (person.get("name") or "").strip()
+            if not person_id or not name:
+                return
+            key = (
+                str(person_id),
+                relation_type,
+                str(attributes.get("character") or attributes.get("job") or ""),
+            )
+            if key in seen:
+                return
+            seen.add(key)
+            related.append(
+                RelatedEntity(
+                    title=name,
+                    template="person",
+                    relation_type=relation_type,
+                    external_ids=[ProviderExternalId("tmdb", f"person:{person_id}")],
+                    position=position,
+                    attributes={k: v for k, v in attributes.items() if v},
+                )
+            )
+
+        crew = credits.get("crew") or []
+        seen_directors: set[str] = set()
+        for member in crew:
+            job = member.get("job") or ""
+            person_id = member.get("id")
+            if (member.get("department") == "Directing" or job == "Director") and str(
+                person_id
+            ) not in seen_directors:
+                seen_directors.add(str(person_id))
+                add_person(member, "directed_by", {"job": job or "Director"})
+            if member.get("department") == "Writing" or job in {"Writer", "Screenplay", "Story", "Teleplay"}:
+                add_person(member, "written_by", {"job": job or "Writer"})
+        for index, member in enumerate(credits.get("cast") or []):
+            attrs: dict[str, Any] = {}
+            if member.get("character"):
+                attrs["character"] = member["character"]
+            add_person(member, "starring", attrs, position=index + 1)
+        return related
+
+    async def fetch_tv_season(self, tv_id: str, season_number: int) -> tuple[str, int, list[ProviderPayload]]:
+        kind, raw_tv_id = self._parse_id(tv_id, "series")
+        if kind != "tv":
+            raise ProviderError("TMDB: эпизоды можно загружать только для сериала (tv:ID)")
+        data = await self._request(f"/tv/{raw_tv_id}/season/{season_number}", params={"language": "ru-RU"})
+        episodes: list[ProviderPayload] = []
+        for item in data.get("episodes") or []:
+            number = item.get("episode_number")
+            if number is None:
+                continue
+            meta: dict[str, Any] = {
+                "season_number": season_number,
+                "episode_number": number,
+                "air_date": item.get("air_date") or None,
+                "runtime_minutes": item.get("runtime") or None,
+                "tmdb_rating": item.get("vote_average"),
+            }
+            meta = {k: v for k, v in meta.items() if v is not None}
+            episodes.append(
+                ProviderPayload(
+                    provider=self.name,
+                    external_id=f"episode:{raw_tv_id}:{season_number}:{number}",
+                    template="episode",
+                    title=item.get("name") or f"Эпизод {number}",
+                    description=(item.get("overview") or "").strip() or None,
+                    year=safe_year(item.get("air_date")),
+                    poster_url=_image_url(item.get("still_path")),
+                    image_url=_image_url(item.get("still_path")),
+                    meta=meta,
+                    external_ids=[
+                        ProviderExternalId("tmdb", f"episode:{raw_tv_id}:{season_number}:{number}", None)
+                    ],
+                    raw=item,
+                )
+            )
+        return kind, season_number, episodes

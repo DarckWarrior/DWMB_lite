@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Списки — DWMB{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4">
+  <div>
+    <h1 class="page-title mb-1">Списки</h1>
+    <p class="muted mb-0">Одна сущность может входить в несколько списков; у каждого членства своя дата.</p>
+  </div>
+</div>
+
+<div class="row g-4">
+  <div class="col-lg-8">
+    <h2 class="section-heading">Системные списки</h2>
+    <div class="lists-grid">
+      {% for lst in system_lists %}
+      <a href="/lists/{{ lst.slug }}" class="list-card card-panel">
+        <div class="d-flex justify-content-between align-items-start gap-2">
+          <div class="list-card-name">{{ lst.name }}</div>
+          <span class="badge-count">{{ lst.entity_count }}</span>
+        </div>
+        {% if lst.description %}<div class="muted small mt-1">{{ lst.description }}</div>{% endif %}
+      </a>
+      {% endfor %}
+    </div>
+
+    <h2 class="section-heading mt-4">Мои списки</h2>
+    {% if custom_lists %}
+    <div class="lists-grid">
+      {% for lst in custom_lists %}
+      <a href="/lists/{{ lst.slug }}" class="list-card card-panel">
+        <div class="d-flex justify-content-between align-items-start gap-2">
+          <div class="list-card-name">{{ lst.name }}</div>
+          <span class="badge-count">{{ lst.entity_count }}</span>
+        </div>
+        {% if lst.description %}<div class="muted small mt-1">{{ lst.description }}</div>{% endif %}
+      </a>
+      {% endfor %}
+    </div>
+    {% else %}
+      <p class="muted">Пользовательских списков пока нет — создайте первый справа.</p>
+    {% endif %}
+  </div>
+
+  <div class="col-lg-4">
+    <div class="card-panel">
+      <h2 class="section-heading mt-0">Новый список</h2>
+      <form method="post" action="/lists" class="vstack gap-2">
+        <div>
+          <label class="form-label small" for="list-name">Название *</label>
+          <input id="list-name" name="name" class="form-control" maxlength="200" required placeholder="Например: Лучшие ужасы">
+        </div>
+        <div>
+          <label class="form-label small" for="list-desc">Описание</label>
+          <textarea id="list-desc" name="description" rows="3" class="form-control"></textarea>
+        </div>
+        <button type="submit" class="btn btn-accent">Создать список</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

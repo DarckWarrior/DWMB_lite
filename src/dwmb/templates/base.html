@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}DWMB v0.2 — медиатека{% endblock %}</title>
+  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="/static/vendor/alpine.min.js" defer></script>
+  <script src="/static/vendor/bootstrap.bundle.min.js" defer></script>
+</head>
+<body>
+<header class="site-header">
+  <nav class="navbar navbar-expand-xl container-xxl py-2">
+    <a class="navbar-brand brand me-3" href="/">DWMB <small>v0.2</small></a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#main-nav"
+            aria-controls="main-nav" aria-expanded="false" aria-label="Меню">
+      <span class="navbar-toggler-icon"></span>
+    </button>
+    <div class="collapse navbar-collapse" id="main-nav">
+      <ul class="navbar-nav me-auto mb-2 mb-xl-0 main-nav">
+        <li class="nav-item"><a class="nav-link" href="/search?section=video">Кино и аниме</a></li>
+        <li class="nav-item"><a class="nav-link" href="/search?section=books">Книги</a></li>
+        <li class="nav-item"><a class="nav-link" href="/search?section=music">Музыка</a></li>
+        <li class="nav-item"><a class="nav-link" href="/search?section=people">Люди</a></li>
+        <li class="nav-item"><a class="nav-link" href="/search?section=groups">Франшизы</a></li>
+        <li class="nav-item"><a class="nav-link" href="/lists">Списки</a></li>
+        <li class="nav-item"><a class="nav-link" href="/stats">Статистика</a></li>
+        <li class="nav-item"><a class="nav-link" href="/import">Импорт</a></li>
+        <li class="nav-item"><a class="nav-link" href="/jobs">Задания</a></li>
+        <li class="nav-item"><a class="nav-link" href="/categories">Категории</a></li>
+      </ul>
+      <form class="header-search d-flex gap-2 my-2 my-xl-0 me-xl-2" action="/search" method="get" role="search">
+        <input class="form-control form-control-sm" type="search" name="q"
+               value="{{ request.query_params.get('q', '') }}" placeholder="Поиск по медиатеке…" aria-label="Поиск">
+        <button class="btn btn-sm btn-accent" type="submit">Найти</button>
+      </form>
+      <a href="/entity/new" class="btn btn-sm btn-outline-light">+ Добавить</a>
+    </div>
+  </nav>
+</header>
+
+<main class="container-xxl py-4 flex-grow-1">
+  {% if notice %}
+  <div class="alert alert-success alert-dismissible fade show" role="alert">
+    {{ notice }}
+    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Закрыть"></button>
+  </div>
+  {% endif %}
+  {% if error %}
+  <div class="alert alert-danger alert-dismissible fade show" role="alert">
+    {{ error }}
+    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Закрыть"></button>
+  </div>
+  {% endif %}
+  {% block content %}{% endblock %}
+</main>
+
+<footer class="site-footer">
+  <div class="container-xxl d-flex flex-wrap justify-content-between gap-2">
+    <span>DWMB v0.2 — локальная медиатека</span>
+    <span>
+      <a href="/docs" target="_blank" rel="noopener">REST API</a> ·
+      <a href="/healthz" target="_blank" rel="noopener">healthz</a>
+    </span>
+  </div>
+</footer>
+</body>
+</html>

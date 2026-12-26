@@ -1,0 +1,391 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class SectionDef:
+    code: str
+    label: str
+
+
+SECTIONS: tuple[SectionDef, ...] = (
+    SectionDef("video", "Кино и аниме"),
+    SectionDef("books", "Книги"),
+    SectionDef("music", "Музыка"),
+    SectionDef("people", "Люди"),
+    SectionDef("groups", "Группировки"),
+    SectionDef("other", "Другое"),
+)
+SECTION_LABELS: dict[str, str] = {s.code: s.label for s in SECTIONS}
+
+
+@dataclass(frozen=True)
+class TemplateDef:
+    code: str
+    label: str
+    section: str | None = None
+
+
+TEMPLATES: tuple[TemplateDef, ...] = (
+    TemplateDef("movie", "Фильм", "video"),
+    TemplateDef("series", "Сериал", "video"),
+    TemplateDef("episode", "Эпизод", "video"),
+    TemplateDef("book", "Книга", "books"),
+    TemplateDef("audiobook", "Аудиокнига", "books"),
+    TemplateDef("artist", "Исполнитель", "music"),
+    TemplateDef("album", "Альбом", "music"),
+    TemplateDef("song", "Песня", "music"),
+    TemplateDef("person", "Персона", "people"),
+    TemplateDef("franchise", "Франшиза", "groups"),
+)
+TEMPLATE_LABELS: dict[str, str] = {t.code: t.label for t in TEMPLATES}
+TEMPLATE_CODES: frozenset[str] = frozenset(TEMPLATE_LABELS)
+TEMPLATE_SECTIONS: dict[str, str] = {t.code: t.section or "other" for t in TEMPLATES}
+
+WORK_TEMPLATES: frozenset[str] = frozenset({"movie", "series", "episode", "book", "audiobook", "song"})
+VIDEO_TEMPLATES: frozenset[str] = frozenset({"movie", "series", "episode"})
+BOOK_TEMPLATES: frozenset[str] = frozenset({"book", "audiobook"})
+MUSIC_TEMPLATES: frozenset[str] = frozenset({"artist", "album", "song"})
+
+
+@dataclass(frozen=True)
+class CategorySeed:
+    slug: str
+    name: str
+    section: str
+    template: str
+    is_system: bool = True
+
+
+DEFAULT_CATEGORIES: tuple[CategorySeed, ...] = (
+    CategorySeed("film", "Фильм", "video", "movie"),
+    CategorySeed("series", "Сериал", "video", "series"),
+    CategorySeed("cartoon", "Мультфильм", "video", "movie"),
+    CategorySeed("cartoon-series", "Мультсериал", "video", "series"),
+    CategorySeed("anime-film", "Аниме-фильм", "video", "movie"),
+    CategorySeed("anime-series", "Аниме-сериал", "video", "series"),
+    CategorySeed("episode", "Эпизод", "video", "episode"),
+    CategorySeed("book", "Книга", "books", "book"),
+    CategorySeed("textbook", "Учебник", "books", "book"),
+    CategorySeed("audiobook", "Аудиокнига", "books", "audiobook"),
+    CategorySeed("artist", "Исполнитель", "music", "artist"),
+    CategorySeed("album", "Альбом", "music", "album"),
+    CategorySeed("song", "Песня", "music", "song"),
+    CategorySeed("person", "Персона", "people", "person"),
+    CategorySeed("franchise", "Франшиза", "groups", "franchise"),
+)
+
+
+@dataclass(frozen=True)
+class RelationTypeDef:
+    code: str
+    forward_label: str
+    reverse_label: str
+    hierarchical: bool = False
+    allowed_from: frozenset[str] | None = None
+    allowed_to: frozenset[str] | None = None
+    description: str = ""
+
+
+RELATION_TYPES: dict[str, RelationTypeDef] = {
+    "contains": RelationTypeDef(
+        "contains",
+        "содержит",
+        "входит в",
+        hierarchical=True,
+        allowed_from=frozenset({"franchise", "series", "album"}),
+        description="Иерархия: франшиза → произведения, сериал → эпизоды, альбом → песни",
+    ),
+    "variant_of": RelationTypeDef(
+        "variant_of",
+        "является вариантом",
+        "имеет вариант",
+        hierarchical=True,
+        allowed_from=frozenset({"audiobook"}),
+        allowed_to=frozenset({"book"}),
+        description="Аудиокнига является вариантом книги",
+    ),
+    "adaptation_of": RelationTypeDef(
+        "adaptation_of",
+        "является экранизацией",
+        "имеет экранизацию",
+        allowed_from=frozenset({"movie", "series", "episode"}),
+        allowed_to=frozenset({"book", "audiobook"}),
+        description="Экранизация книги",
+    ),
+    "follows": RelationTypeDef(
+        "follows",
+        "следует за",
+        "предшествует",
+        allowed_from=WORK_TEMPLATES,
+        allowed_to=WORK_TEMPLATES,
+        description="Хронологическое продолжение",
+    ),
+    "spin_off_of": RelationTypeDef(
+        "spin_off_of",
+        "является спин-оффом",
+        "имеет спин-офф",
+        allowed_from=WORK_TEMPLATES,
+        allowed_to=WORK_TEMPLATES,
+        description="Спин-офф произведения",
+    ),
+    "performed_by": RelationTypeDef(
+        "performed_by",
+        "исполняется",
+        "исполняет",
+        allowed_from=frozenset({"album", "song"}),
+        allowed_to=frozenset({"artist"}),
+        description="Исполнитель альбома или песни",
+    ),
+    "authored_by": RelationTypeDef(
+        "authored_by",
+        "написан",
+        "автор",
+        allowed_from=BOOK_TEMPLATES,
+        allowed_to=frozenset({"person", "artist"}),
+        description="Автор книги",
+    ),
+    "directed_by": RelationTypeDef(
+        "directed_by",
+        "снят режиссёром",
+        "режиссёр",
+        allowed_from=VIDEO_TEMPLATES,
+        allowed_to=frozenset({"person", "artist"}),
+        description="Режиссёр фильма, сериала или эпизода",
+    ),
+    "written_by": RelationTypeDef(
+        "written_by",
+        "написан сценаристом",
+        "сценарист",
+        allowed_from=VIDEO_TEMPLATES,
+        allowed_to=frozenset({"person", "artist"}),
+        description="Сценарист",
+    ),
+    "starring": RelationTypeDef(
+        "starring",
+        "в ролях",
+        "снимался в",
+        allowed_from=VIDEO_TEMPLATES,
+        allowed_to=frozenset({"person", "artist"}),
+        description="Актёрский состав",
+    ),
+    "narrated_by": RelationTypeDef(
+        "narrated_by",
+        "читает",
+        "диктор",
+        allowed_from=frozenset({"audiobook"}),
+        allowed_to=frozenset({"person", "artist"}),
+        description="Диктор аудиокниги",
+    ),
+    "related_to": RelationTypeDef(
+        "related_to",
+        "связано с",
+        "связано с",
+        description="Произвольная связь",
+    ),
+}
+RELATION_TYPE_CHOICES: tuple[str, ...] = tuple(RELATION_TYPES.keys())
+
+
+def validate_relation_templates(relation_type: str, from_template: str, to_template: str) -> bool:
+    """Проверяет допустимость пары шаблонов для типа связи."""
+    definition = RELATION_TYPES.get(relation_type)
+    if definition is None:
+        return False
+    if definition.code == "contains":
+        if from_template == "franchise":
+            return to_template in {"franchise", "movie", "series", "book", "audiobook", "episode"}
+        if from_template == "series":
+            return to_template == "episode"
+        if from_template == "album":
+            return to_template == "song"
+        return False
+    if definition.allowed_from is not None and from_template not in definition.allowed_from:
+        return False
+    return not (definition.allowed_to is not None and to_template not in definition.allowed_to)
+
+
+@dataclass(frozen=True)
+class SystemListSeed:
+    code: str
+    name: str
+    description: str = ""
+
+
+DEFAULT_LISTS: tuple[SystemListSeed, ...] = (
+    SystemListSeed("planned", "Буду смотреть / читать / слушать", "Запланировано"),
+    SystemListSeed("in_progress", "Смотрю / читаю / слушаю", "В процессе"),
+    SystemListSeed("completed", "Просмотрено / прочитано / прослушано", "Завершено"),
+    SystemListSeed("collection", "В коллекции", "Есть в коллекции"),
+    SystemListSeed("dropped", "Брошено", "Не завершено"),
+    SystemListSeed("disliked", "Не понравилось", "Отрицательная оценка"),
+    SystemListSeed("once", "На один раз", "Достаточно одного раза"),
+    SystemListSeed("downloaded", "Скачано", "Файлы загружены"),
+    SystemListSeed("want_download", "Буду качать", "Планируется скачать"),
+)
+
+SYSTEM_LIST_LABELS: dict[str, dict[str, str]] = {
+    "planned": {
+        "video": "Буду смотреть",
+        "books": "Буду читать",
+        "music": "Буду слушать",
+        "other": "В планах",
+    },
+    "in_progress": {
+        "video": "Смотрю",
+        "books": "Читаю",
+        "music": "Слушаю",
+        "other": "В процессе",
+    },
+    "completed": {
+        "video": "Просмотрено",
+        "books": "Прочитано",
+        "music": "Прослушано",
+        "other": "Завершено",
+    },
+}
+
+FIELD_LABELS: dict[str, str] = {
+    "genres": "Жанры",
+    "countries": "Страны",
+    "languages": "Языки",
+    "runtime": "Длительность",
+    "runtime_minutes": "Длительность, мин",
+    "seasons_count": "Сезонов",
+    "episodes_count": "Эпизодов",
+    "status": "Статус",
+    "network": "Телеканал / платформа",
+    "studio": "Студия",
+    "age_rating": "Возрастной рейтинг",
+    "release_date": "Дата выхода",
+    "air_date": "Дата эфира",
+    "season_number": "Сезон",
+    "episode_number": "Номер эпизода",
+    "pages": "Страниц",
+    "isbn": "ISBN",
+    "publisher": "Издательство",
+    "language": "Язык",
+    "duration_minutes": "Длительность, мин",
+    "duration_seconds": "Длительность, сек",
+    "label": "Лейбл",
+    "album_type": "Тип релиза",
+    "track_count": "Треков",
+    "disc_count": "Дисков",
+    "bpm": "BPM",
+    "years_active": "Годы активности",
+    "birth_date": "Дата рождения",
+    "death_date": "Дата смерти",
+    "occupations": "Занятия",
+    "original_name": "Оригинальное имя",
+    "disambiguation": "Уточнение",
+    "external_ratings": "Внешние оценки",
+    "external_votes": "Число голосов",
+    "imdb_id": "IMDb ID",
+    "tmdb_id": "TMDB ID",
+    "musicbrainz_id": "MusicBrainz ID",
+    "overview_source": "Источник описания",
+    "ratings": "Внешние рейтинги",
+    "imdb_rating": "Рейтинг IMDb",
+    "imdb_votes": "Голосов IMDb",
+    "metascore": "Metascore",
+    "awards": "Награды",
+}
+
+
+def section_for_template(template: str) -> str:
+    return TEMPLATE_SECTIONS.get(template, "other")
+
+
+def entity_list_label(list_code: str | None, list_name: str, template: str) -> str:
+    """Подпись системного списка с учётом типа сущности."""
+    if not list_code:
+        return list_name
+    if list_code == "completed" and template == "audiobook":
+        return "Прослушано"
+    section = section_for_template(template)
+    if list_code in SYSTEM_LIST_LABELS:
+        return SYSTEM_LIST_LABELS[list_code].get(section, SYSTEM_LIST_LABELS[list_code]["other"])
+    return list_name
+
+
+def humanize_field(key: str) -> str:
+    return FIELD_LABELS.get(key, key.replace("_", " ").capitalize())
+
+
+@dataclass(frozen=True)
+class TemplateField:
+    key: str
+    label: str
+    kind: str = "text"  # text | number | list | date
+
+
+TEMPLATE_FIELDS: dict[str, tuple[TemplateField, ...]] = {
+    "movie": (
+        TemplateField("genres", "Жанры", "list"),
+        TemplateField("countries", "Страны", "list"),
+        TemplateField("languages", "Языки", "list"),
+        TemplateField("runtime_minutes", "Длительность, мин", "number"),
+        TemplateField("studio", "Студия"),
+        TemplateField("age_rating", "Возрастной рейтинг"),
+        TemplateField("release_date", "Дата выхода"),
+    ),
+    "series": (
+        TemplateField("genres", "Жанры", "list"),
+        TemplateField("countries", "Страны", "list"),
+        TemplateField("languages", "Языки", "list"),
+        TemplateField("seasons_count", "Сезонов", "number"),
+        TemplateField("episodes_count", "Эпизодов", "number"),
+        TemplateField("status", "Статус"),
+        TemplateField("network", "Телеканал / платформа"),
+        TemplateField("runtime_minutes", "Длительность серии, мин", "number"),
+    ),
+    "episode": (
+        TemplateField("season_number", "Сезон", "number"),
+        TemplateField("episode_number", "Номер эпизода", "number"),
+        TemplateField("air_date", "Дата эфира"),
+        TemplateField("runtime_minutes", "Длительность, мин", "number"),
+    ),
+    "book": (
+        TemplateField("genres", "Жанры", "list"),
+        TemplateField("pages", "Страниц", "number"),
+        TemplateField("isbn", "ISBN"),
+        TemplateField("publisher", "Издательство"),
+        TemplateField("language", "Язык"),
+    ),
+    "audiobook": (
+        TemplateField("duration_minutes", "Длительность, мин", "number"),
+        TemplateField("publisher", "Издательство"),
+        TemplateField("language", "Язык"),
+        TemplateField("isbn", "ISBN"),
+    ),
+    "artist": (
+        TemplateField("genres", "Жанры", "list"),
+        TemplateField("countries", "Страны", "list"),
+        TemplateField("years_active", "Годы активности"),
+        TemplateField("disambiguation", "Уточнение"),
+    ),
+    "album": (
+        TemplateField("genres", "Жанры", "list"),
+        TemplateField("release_date", "Дата выхода"),
+        TemplateField("label", "Лейбл"),
+        TemplateField("album_type", "Тип релиза"),
+        TemplateField("track_count", "Треков", "number"),
+        TemplateField("duration_minutes", "Длительность, мин", "number"),
+    ),
+    "song": (
+        TemplateField("duration_seconds", "Длительность, сек", "number"),
+        TemplateField("genres", "Жанры", "list"),
+    ),
+    "person": (
+        TemplateField("original_name", "Оригинальное имя"),
+        TemplateField("birth_date", "Дата рождения"),
+        TemplateField("death_date", "Дата смерти"),
+        TemplateField("countries", "Страны", "list"),
+        TemplateField("occupations", "Занятия", "list"),
+    ),
+    "franchise": (
+        TemplateField("genres", "Жанры", "list"),
+        TemplateField("countries", "Страны", "list"),
+    ),
+}

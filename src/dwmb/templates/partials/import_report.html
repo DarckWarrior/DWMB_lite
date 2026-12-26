@@ -1,0 +1,119 @@
+{% if batch_error %}
+  <div class="alert alert-danger mb-0" role="alert">{{ batch_error }}</div>
+{% endif %}
+{% if problems %}
+  <div class="alert alert-warning small" role="alert">
+    <strong>Проблемы в строках:</strong>
+    <ul class="mb-0 mt-1">
+      {% for problem in problems %}<li>{{ problem }}</li>{% endfor %}
+    </ul>
+  </div>
+{% endif %}
+
+{% if report %}
+  {% if report.dry_run %}
+    <div class="alert alert-info small mb-2">
+      <strong>Проверка без записи (dry-run).</strong>
+      Режим: {{ report.mode }}. Записей в базе не изменено.
+    </div>
+    {% if report["items"] %}
+    <div class="table-responsive">
+      <table class="table table-dark table-sm align-middle mb-2">
+        <thead>
+          <tr>
+            <th>Провайдер / ID</th>
+            <th>Действие</th>
+            <th>Запись</th>
+            <th>Связи</th>
+            <th>Внешние ID</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in report["items"] %}
+          <tr>
+            <td class="font-monospace small">{{ item.provider }}:{{ item.external_id }}</td>
+            <td>
+              {% if item.action == "create" %}<span class="job-status queued">создать</span>
+              {% else %}<span class="job-status running">обновить</span>{% endif %}
+            </td>
+            <td>
+              <div class="fw-semibold">{{ item.title }}</div>
+              <div class="muted small">
+                {{ TEMPLATE_LABELS.get(item.template, item.template) }}{% if item.year %} · {{ item.year }}{% endif %}
+                {% if item.existing_entity_id %} · <a href="/entity/{{ item.existing_entity_id }}">#{{ item.existing_entity_id }}</a>{% endif %}
+              </div>
+            </td>
+            <td class="small">
+              Всего: {{ item.relations }}
+              {% if item.related_by_template %}
+                <div class="muted">
+                  {% for tpl, count in item.related_by_template.items() %}
+                    {{ TEMPLATE_LABELS.get(tpl, tpl) }}: {{ count }}{% if not loop.last %}, {% endif %}
+                  {% endfor %}
+                </div>
+              {% endif %}
+            </td>
+            <td class="small">
+              {% for ext in item.external_ids %}<span class="chip me-1">{{ ext }}</span>{% endfor %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p class="muted mb-0">Нет записей для обработки.</p>
+    {% endif %}
+  {% else %}
+    <div class="d-flex flex-wrap gap-2 mb-2">
+      <span class="job-status succeeded">создано: {{ report.created }}</span>
+      <span class="job-status running">обновлено: {{ report.updated }}</span>
+      {% if report.failed %}<span class="job-status failed">ошибок: {{ report.failed }}</span>{% endif %}
+      <span class="chip">всего: {{ report.total }} · режим: {{ report.mode }}</span>
+    </div>
+    {% if report["items"] %}
+    <div class="table-responsive">
+      <table class="table table-dark table-sm align-middle mb-2">
+        <thead>
+          <tr><th>Провайдер / ID</th><th>Действие</th><th>Изменения</th><th>Связи</th></tr>
+        </thead>
+        <tbody>
+          {% for item in report["items"] %}
+          <tr>
+            <td class="font-monospace small">{{ item.provider }}:{{ item.external_id }}</td>
+            <td>{% if item.action == "created" %}<span class="job-status succeeded">создано</span>{% else %}<span class="job-status running">обновлено</span>{% endif %}</td>
+            <td class="small">
+              {% set changed = item.created_fields + item.updated_fields %}
+              {% if changed %}{{ changed|join(", ") }}{% else %}<span class="muted">без изменений полей</span>{% endif %}
+              {% if item.titles_added %}<div class="muted">названий добавлено: {{ item.titles_added }}</div>{% endif %}
+              {% if item.external_ids_added %}<div class="muted">внешних ID добавлено: {{ item.external_ids_added }}</div>{% endif %}
+              {% if item.media_action %}<div class="muted">обложка: {{ item.media_action }}</div>{% endif %}
+            </td>
+            <td class="small">
+              создано связей: {{ item.relations_created }}, уже было: {{ item.relations_existing }}
+              {% if item.relations_invalid %}<span class="text-warning">, недопустимых: {{ item.relations_invalid }}</span>{% endif %}
+              {% if item.related_entities_created %}<div class="muted">связанных сущностей создано: {{ item.related_entities_created }}</div>{% endif %}
+              {% if item.warnings %}
+                <ul class="mb-0 mt-1 text-warning">
+                  {% for warning in item.warnings %}<li>{{ warning }}</li>{% endfor %}
+                </ul>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    {% if report.errors %}
+    <div class="alert alert-danger small mb-0" role="alert">
+      <strong>Ошибки:</strong>
+      <ul class="mb-0 mt-1">
+        {% for err in report.errors %}
+          <li><span class="font-monospace">{{ err.item.provider }}:{{ err.item.external_id }}</span> — {{ err.error }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  {% endif %}
+{% endif %}

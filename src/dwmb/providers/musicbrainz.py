@@ -1,0 +1,363 @@
+from __future__ import annotations
+
+from typing import Any
+
+from dwmb.providers.base import (
+    Provider,
+    ProviderCandidate,
+    ProviderError,
+    ProviderExternalId,
+    ProviderPayload,
+    ProviderTitle,
+    RelatedEntity,
+    dedupe_strings,
+    safe_year,
+)
+
+MB_WEB = "https://musicbrainz.org"
+CAA_BASE = "https://coverartarchive.org/release"
+
+
+def _year_from_date(value: str | None) -> int | None:
+    return safe_year(value) if value else None
+
+
+def _genres(entity: dict[str, Any], limit: int = 12) -> list[str]:
+    items = [g for g in (entity.get("genres") or []) if g.get("name")]
+    if not items:
+        items = [t for t in (entity.get("tags") or []) if t.get("name")]
+    items.sort(key=lambda g: int(g.get("count") or 0), reverse=True)
+    return dedupe_strings([str(g["name"]) for g in items])[:limit]
+
+
+class MusicBrainzProvider(Provider):
+    name = "musicbrainz"
+    min_interval = 1.05
+    base_url = f"{MB_WEB}/ws/2"
+
+    def _headers(self) -> dict[str, str]:
+        agent = self.settings.musicbrainz_user_agent.strip() or "DWMB/0.2 (local-media-library)"
+        return {"User-Agent": agent, "Accept": "application/json"}
+
+    async def _mb(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
+        merged = {"fmt": "json", **(params or {})}
+        return await self._get_json(f"{self.base_url}/{path}", params=merged, headers=self._headers())
+
+    async def search(
+        self, query: str, *, template: str | None = None, limit: int = 10
+    ) -> list[ProviderCandidate]:
+        if template == "artist":
+            return await self._search_artist(query, limit)
+        if template == "album":
+            return await self._search_release(query, limit)
+        if template == "song":
+            return await self._search_recording(query, limit)
+        if template is None:
+            combined: list[ProviderCandidate] = []
+            per = max(2, limit // 3)
+            combined.extend(await self._search_artist(query, per))
+            combined.extend(await self._search_release(query, per))
+            combined.extend(await self._search_recording(query, per))
+            return combined[:limit]
+        raise ProviderError("MusicBrainz: поддерживаются категории Исполнитель, Альбом, Песня")
+
+    async def _search_artist(self, query: str, limit: int) -> list[ProviderCandidate]:
+        data = await self._mb("artist", params={"query": query, "limit": min(limit, 30)})
+        results: list[ProviderCandidate] = []
+        for item in data.get("artists") or []:
+            mbid = item.get("id")
+            if not mbid:
+                continue
+            kind = item.get("type")
+            country = item.get("country")
+            details = [part for part in [kind, country, item.get("disambiguation")] if part]
+            results.append(
+                ProviderCandidate(
+                    provider=self.name,
+                    external_id=mbid,
+                    title=item.get("name") or mbid,
+                    subtitle=" · ".join(details) or None,
+                    year=None,
+                    image_url=None,
+                    template="artist",
+                    score=float(item.get("score") or 0.0) if item.get("score") else None,
+                    raw={
+                        "type": kind,
+                        "country": country,
+                        "disambiguation": item.get("disambiguation"),
+                        "sort_name": item.get("sort-name"),
+                    },
+                )
+            )
+        return results
+
+    async def _search_release(self, query: str, limit: int) -> list[ProviderCandidate]:
+        data = await self._mb("release", params={"query": query, "limit": min(limit, 30)})
+        results: list[ProviderCandidate] = []
+        for item in data.get("releases") or []:
+            mbid = item.get("id")
+            if not mbid:
+                continue
+            artists = self._artist_credit_names(item.get("artist-credit") or [])
+            group = item.get("release-group") or {}
+            parts = []
+            if artists:
+                parts.append(artists)
+            if group.get("primary-type"):
+                parts.append(str(group["primary-type"]))
+            results.append(
+                ProviderCandidate(
+                    provider=self.name,
+                    external_id=mbid,
+                    title=item.get("title") or mbid,
+                    subtitle=" · ".join(parts) or None,
+                    year=_year_from_date(item.get("date")),
+                    image_url=f"{CAA_BASE}/{mbid}/front-500",
+                    template="album",
+                    score=float(item.get("score") or 0.0) if item.get("score") else None,
+                    raw={
+                        "artist-credit": item.get("artist-credit") or [],
+                        "release-group": group,
+                        "date": item.get("date"),
+                    },
+                )
+            )
+        return results
+
+    async def _search_recording(self, query: str, limit: int) -> list[ProviderCandidate]:
+        data = await self._mb("recording", params={"query": query, "limit": min(limit, 30)})
+        results: list[ProviderCandidate] = []
+        for item in data.get("recordings") or []:
+            mbid = item.get("id")
+            if not mbid:
+                continue
+            artists = self._artist_credit_names(item.get("artist-credit") or [])
+            releases = item.get("releases") or []
+            album = releases[0].get("title") if releases else None
+            details = [part for part in [artists, album] if part]
+            length = item.get("length")
+            results.append(
+                ProviderCandidate(
+                    provider=self.name,
+                    external_id=mbid,
+                    title=item.get("title") or mbid,
+                    subtitle=" · ".join(details) or None,
+                    year=None,
+                    image_url=None,
+                    template="song",
+                    score=float(item.get("score") or 0.0) if item.get("score") else None,
+                    raw={
+                        "length": length,
+                        "artist-credit": item.get("artist-credit") or [],
+                    },
+                )
+            )
+        return results
+
+    @staticmethod
+    def _artist_credit_names(credit: list[dict[str, Any]]) -> str:
+        parts: list[str] = []
+        for entry in credit:
+            name = entry.get("name") or (entry.get("artist") or {}).get("name") or ""
+            join = entry.get("joinphrase") or ""
+            parts.append(f"{name}{join}")
+        return "".join(parts).strip()
+
+    @staticmethod
+    def _artist_relations(credit: list[dict[str, Any]]) -> list[RelatedEntity]:
+        related: list[RelatedEntity] = []
+        seen: set[str] = set()
+        for entry in credit:
+            artist = entry.get("artist") or {}
+            mbid = artist.get("id")
+            if not mbid or mbid in seen:
+                continue
+            seen.add(mbid)
+            related.append(
+                RelatedEntity(
+                    title=artist.get("name") or mbid,
+                    template="artist",
+                    relation_type="performed_by",
+                    external_ids=[ProviderExternalId("musicbrainz", mbid, f"{MB_WEB}/artist/{mbid}")],
+                    titles=(
+                        [ProviderTitle(artist["sort-name"], None, "sort_name")]
+                        if artist.get("sort-name") and artist.get("sort-name") != artist.get("name")
+                        else []
+                    ),
+                    position=len(related) + 1,
+                )
+            )
+        return related
+
+    async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
+        mbid = external_id.strip().rsplit("/", 1)[-1]
+        if not mbid:
+            raise ProviderError("MusicBrainz: пустой ID")
+        if template == "artist":
+            return await self.fetch_artist(mbid)
+        if template == "album":
+            return await self.fetch_release(mbid)
+        if template == "song":
+            return await self.fetch_recording(mbid)
+        raise ProviderError(
+            "MusicBrainz: укажите категорию (Исполнитель, Альбом или Песня) для загрузки по MBID"
+        )
+
+    async def fetch_artist(self, mbid: str) -> ProviderPayload:
+        data = await self._mb(f"artist/{mbid}", params={"inc": "genres+tags+url-rels"})
+        name = data.get("name") or mbid
+        lifespan = data.get("life-span") or {}
+        begin = _year_from_date(lifespan.get("begin"))
+        end = _year_from_date(lifespan.get("end"))
+        years_active = f"{begin or '?'}–{end or 'н. в.'}" if begin or end else None
+        meta: dict[str, Any] = {
+            "genres": _genres(data),
+            "disambiguation": data.get("disambiguation") or None,
+            "years_active": years_active,
+            "artist_type": data.get("type") or None,
+            "countries": [data["country"]] if data.get("country") else [],
+        }
+        meta = {k: v for k, v in meta.items() if v not in (None, "", [])}
+        titles: list[ProviderTitle] = []
+        if data.get("sort-name") and data.get("sort-name") != name:
+            titles.append(ProviderTitle(data["sort-name"], None, "sort_name"))
+        return ProviderPayload(
+            provider=self.name,
+            external_id=mbid,
+            template="artist",
+            title=name,
+            description=None,
+            year=begin,
+            end_year=end,
+            meta=meta,
+            titles=titles,
+            external_ids=[ProviderExternalId("musicbrainz", mbid, f"{MB_WEB}/artist/{mbid}")],
+            raw=data,
+        )
+
+    async def fetch_release(self, mbid: str) -> ProviderPayload:
+        data = await self._mb(
+            f"release/{mbid}",
+            params={"inc": "recordings+artist-credits+labels+release-groups+genres+tags"},
+        )
+        title = data.get("title") or mbid
+        group = data.get("release-group") or {}
+        date_text = data.get("date") or group.get("first-release-date")
+        year = _year_from_date(date_text)
+        genres = _genres(data) or _genres(group)
+        if not genres:
+            genres = _genres(data.get("release-group") or {})
+        relations: list[RelatedEntity] = []
+        credit = data.get("artist-credit") or []
+        relations.extend(self._artist_relations(credit))
+        artists_label = self._artist_credit_names(credit)
+
+        media = data.get("media") or []
+        total_ms = 0
+        track_total = 0
+        seen_recordings: set[str] = set()
+        for disc_index, medium in enumerate(media, start=1):
+            disc_number = medium.get("position") or disc_index
+            tracks = medium.get("tracks") or medium.get("recordings") or []
+            for track_index, track in enumerate(tracks, start=1):
+                recording = track.get("recording") or {}
+                recording_id = recording.get("id")
+                track_title = track.get("title") or recording.get("title")
+                if not track_title:
+                    continue
+                length = track.get("length") or recording.get("length")
+                if length:
+                    total_ms += int(length)
+                track_total += 1
+                if not recording_id or recording_id in seen_recordings:
+                    continue
+                seen_recordings.add(recording_id)
+                track_number = track.get("number") or track.get("position") or track_index
+                duration_seconds = round(int(length) / 1000) if length else None
+                relations.append(
+                    RelatedEntity(
+                        title=track_title,
+                        template="song",
+                        relation_type="contains",
+                        year=year,
+                        external_ids=[
+                            ProviderExternalId(
+                                "musicbrainz", recording_id, f"{MB_WEB}/recording/{recording_id}"
+                            )
+                        ],
+                        meta={"duration_seconds": duration_seconds} if duration_seconds else {},
+                        position=track_total,
+                        attributes={
+                            "disc_number": int(disc_number) if str(disc_number).isdigit() else disc_number,
+                            "track_number": int(track_number)
+                            if str(track_number).isdigit()
+                            else track_number,
+                            **({"duration_seconds": duration_seconds} if duration_seconds else {}),
+                        },
+                    )
+                )
+        labels = data.get("label-info") or []
+        label_names = dedupe_strings([(entry.get("label") or {}).get("name") or "" for entry in labels])
+        secondary = group.get("secondary-types") or []
+        album_type = (
+            " / ".join([str(part) for part in [group.get("primary-type"), *secondary] if part]) or None
+        )
+        meta: dict[str, Any] = {
+            "genres": genres,
+            "release_date": date_text or None,
+            "label": ", ".join(label_names) if label_names else None,
+            "album_type": album_type,
+            "track_count": track_total or None,
+            "disc_count": len(media) or None,
+            "duration_minutes": round(total_ms / 60000) if total_ms else None,
+            "release_status": data.get("status") or None,
+            "artists": [artists_label] if artists_label else [],
+            "musicbrainz_release_group": group.get("id"),
+        }
+        meta = {k: v for k, v in meta.items() if v not in (None, "", [])}
+        image_url = f"{CAA_BASE}/{mbid}/front-500"
+        return ProviderPayload(
+            provider=self.name,
+            external_id=mbid,
+            template="album",
+            title=title,
+            description=None,
+            year=year,
+            poster_url=image_url,
+            image_url=image_url,
+            meta=meta,
+            titles=[],
+            external_ids=[ProviderExternalId("musicbrainz", mbid, f"{MB_WEB}/release/{mbid}")],
+            related=relations,
+            raw=data,
+        )
+
+    async def fetch_recording(self, mbid: str) -> ProviderPayload:
+        data = await self._mb(
+            f"recording/{mbid}", params={"inc": "artist-credits+releases+genres+tags+isrcs"}
+        )
+        title = data.get("title") or mbid
+        length = data.get("length")
+        credit = data.get("artist-credit") or []
+        relations = self._artist_relations(credit)
+        releases = data.get("releases") or []
+        meta: dict[str, Any] = {
+            "genres": _genres(data),
+            "duration_seconds": round(int(length) / 1000) if length else None,
+            "appears_on": dedupe_strings([r.get("title") or "" for r in releases])[:10] or None,
+            "isrcs": data.get("isrcs") or None,
+        }
+        meta = {k: v for k, v in meta.items() if v not in (None, "", [])}
+        return ProviderPayload(
+            provider=self.name,
+            external_id=mbid,
+            template="song",
+            title=title,
+            description=None,
+            year=_year_from_date(data.get("first-release-date")),
+            meta=meta,
+            titles=[],
+            external_ids=[ProviderExternalId("musicbrainz", mbid, f"{MB_WEB}/recording/{mbid}")],
+            related=relations,
+            raw=data,
+        )

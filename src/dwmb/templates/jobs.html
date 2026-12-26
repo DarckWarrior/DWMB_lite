@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Задания — DWMB{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+  <div>
+    <h1 class="page-title mb-1">Задания</h1>
+    <p class="muted mb-0">Очередь фоновых заданий: обогащение из провайдеров, импорт, загрузка эпизодов, переиндексация.</p>
+  </div>
+  <form method="post" action="/admin/reindex"
+        onsubmit="return confirm('Поставить в очередь полную пересборку поискового индекса?')">
+    <button type="submit" class="btn btn-sm btn-outline-light">Переиндексировать поиск</button>
+  </form>
+</div>
+
+<div class="alert alert-secondary small mt-3" role="alert">
+  Задания выполняет отдельный процесс <code>worker</code> (контейнер <code>worker</code> в Docker Compose).
+  Статусы: <span class="job-status queued">queued</span> — в очереди,
+  <span class="job-status running">running</span> — выполняется,
+  <span class="job-status succeeded">succeeded</span> — готово,
+  <span class="job-status failed">failed</span> — ошибка. Обновите страницу, чтобы увидеть прогресс.
+</div>
+
+{% if jobs %}
+<div class="jobs-list">
+  {% for card in jobs %}
+  {% set job = card.job %}
+  <article class="job-card card-panel">
+    <div class="job-head">
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <span class="job-id">#{{ job.id }}</span>
+        <span class="job-type">
+          {% if job.type == "enrich_batch" %}Обогащение из провайдеров
+          {% elif job.type == "import_batch" %}Пакетный импорт
+          {% elif job.type == "load_episodes" %}Загрузка эпизодов
+          {% elif job.type == "reindex" %}Переиндексация поиска
+          {% else %}{{ job.type }}{% endif %}
+        </span>
+        <span class="job-status {{ job.status }}">{{ job.status }}</span>
+      </div>
+      <div class="muted small">
+        создано {{ job.created_at|fmt_dt }}
+        {% if job.started_at %} · начато {{ job.started_at|fmt_dt }}{% endif %}
+        {% if job.finished_at %} · завершено {{ job.finished_at|fmt_dt }}{% endif %}
+      </div>
+    </div>
+
+    {% if job.error %}
+    <div class="alert alert-danger small mt-2 mb-0"><strong>Ошибка:</strong> {{ job.error }}</div>
+    {% endif %}
+
+    {% if job.result %}
+    <div class="job-summary muted small mt-2">
+      {% if job.result.total is defined %}Всего: {{ job.result.total }}{% endif %}
+      {% if job.result.succeeded is defined %} · успешно: {{ job.result.succeeded }}{% endif %}
+      {% if job.result.failed is defined %} · ошибок: {{ job.result.failed }}{% endif %}
+      {% if job.result.created is defined %} · создано: {{ job.result.created }}{% endif %}
+      {% if job.result.updated is defined %} · обновлено: {{ job.result.updated }}{% endif %}
+      {% if job.result.existing is defined %} · уже было: {{ job.result.existing }}{% endif %}
+      {% if job.result.rebuilt is defined %} · пересобрано: {{ job.result.rebuilt }}{% endif %}
+    </div>
+    {% endif %}
+
+    <div class="d-flex flex-wrap gap-2 mt-2">
+      <details class="job-details">
+        <summary>Параметры</summary>
+        <pre class="json-block">{{ card.payload_pretty }}</pre>
+      </details>
+      {% if card.result_pretty %}
+      <details class="job-details">
+        <summary>Результат</summary>
+        <pre class="json-block">{{ card.result_pretty }}</pre>
+      </details>
+      {% endif %}
+      {% if job.status != "running" %}
+      <form method="post" action="/jobs/{{ job.id }}/delete" class="ms-auto"
+            onsubmit="return confirm('Удалить задание #{{ job.id }} из журнала?')">
+        <button type="submit" class="btn btn-sm btn-link text-danger p-0">Удалить из журнала</button>
+      </form>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty-state card-panel">
+  <p class="mb-1">Заданий пока нет.</p>
+  <p class="muted small mb-0">Создать задание можно из карточки сущности («Дополнить из провайдера», «Загрузить эпизоды») или через <a href="/import">импорт</a>.</p>
+</div>
+{% endif %}
+{% endblock %}

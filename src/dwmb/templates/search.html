@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% from "_macros.html" import entity_card, pagination %}
+{% block title %}{% if filters.q %}Поиск: {{ filters.q }}{% else %}Медиатека{% endif %} — DWMB{% endblock %}
+
+{% block content %}
+<div class="search-layout">
+  <aside class="filter-panel card-panel">
+    <h2 class="block-title mb-3">Фильтры</h2>
+    <form action="/search" method="get" class="filters-form">
+      <div class="mb-2">
+        <label class="form-label small" for="f-q">Текст</label>
+        <input id="f-q" class="form-control form-control-sm" name="q" value="{{ filters.q }}"
+               placeholder="Название, автор, жанр…">
+      </div>
+      <div class="mb-2">
+        <label class="form-label small" for="f-section">Раздел</label>
+        <select id="f-section" class="form-select form-select-sm" name="section">
+          <option value="">Все разделы</option>
+          {% for sec in SECTIONS %}
+            <option value="{{ sec.code }}" {% if filters.section == sec.code %}selected{% endif %}>{{ sec.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="mb-2">
+        <label class="form-label small" for="f-category">Категория</label>
+        <select id="f-category" class="form-select form-select-sm" name="category">
+          <option value="">Все категории</option>
+          {% for sec in SECTIONS %}
+            <optgroup label="{{ sec.label }}">
+              {% for c in categories if c.section == sec.code %}
+                <option value="{{ c.slug }}" {% if filters.category == c.slug %}selected{% endif %}>
+                  {{ c.name }}{% if c.entity_count %} ({{ c.entity_count }}){% endif %}
+                </option>
+              {% endfor %}
+            </optgroup>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="row g-2 mb-2">
+        <div class="col-6">
+          <label class="form-label small" for="f-year-from">Год от</label>
+          <input id="f-year-from" class="form-control form-control-sm" type="number" name="year_from"
+                 value="{{ filters.year_from }}" min="0" max="3000">
+        </div>
+        <div class="col-6">
+          <label class="form-label small" for="f-year-to">Год до</label>
+          <input id="f-year-to" class="form-control form-control-sm" type="number" name="year_to"
+                 value="{{ filters.year_to }}" min="0" max="3000">
+        </div>
+      </div>
+      <div class="mb-2">
+        <label class="form-label small" for="f-genre">Жанр</label>
+        <input id="f-genre" class="form-control form-control-sm" name="genre" value="{{ filters.genre }}"
+               placeholder="Фантастика">
+      </div>
+      <div class="mb-2">
+        <label class="form-label small" for="f-country">Страна</label>
+        <input id="f-country" class="form-control form-control-sm" name="country" value="{{ filters.country }}"
+               placeholder="США">
+      </div>
+      <div class="mb-2">
+        <label class="form-label small" for="f-list">Список</label>
+        <select id="f-list" class="form-select form-select-sm" name="list">
+          <option value="">Любой</option>
+          {% for lst in all_lists %}
+            <option value="{{ lst.slug }}" {% if filters.list == lst.slug %}selected{% endif %}>
+              {{ lst.name }}{% if lst.entity_count %} ({{ lst.entity_count }}){% endif %}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="row g-2 mb-2">
+        <div class="col-7">
+          <label class="form-label small" for="f-rated">Оценка</label>
+          <select id="f-rated" class="form-select form-select-sm" name="rated">
+            <option value="" {% if not filters.rated %}selected{% endif %}>Любая</option>
+            <option value="yes" {% if filters.rated == 'yes' %}selected{% endif %}>Есть оценка</option>
+            <option value="no" {% if filters.rated == 'no' %}selected{% endif %}>Без оценки</option>
+          </select>
+        </div>
+        <div class="col-5">
+          <label class="form-label small" for="f-min">Не ниже</label>
+          <select id="f-min" class="form-select form-select-sm" name="min_rating">
+            <option value="">—</option>
+            {% for score in range(1, 11) %}
+              <option value="{{ score }}" {% if filters.min_rating == score|string %}selected{% endif %}>{{ score }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="mb-3">
+        <label class="form-label small" for="f-sort">Сортировка</label>
+        <select id="f-sort" class="form-select form-select-sm" name="sort">
+          {% for code, label in sort_options %}
+            <option value="{{ code }}" {% if filters.sort == code %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="d-grid gap-2">
+        <button class="btn btn-accent" type="submit">Применить</button>
+        {% if has_active_filters %}
+          <a href="/search" class="btn btn-sm btn-outline-secondary">Сбросить фильтры</a>
+        {% endif %}
+      </div>
+    </form>
+  </aside>
+
+  <section class="results-panel">
+    <div class="results-head">
+      <div>
+        <h1 class="page-title">
+          {% if filters.q %}Поиск: «{{ filters.q }}»{% else %}Медиатека{% endif %}
+        </h1>
+        <div class="muted small">Найдено: {{ result.total }}</div>
+      </div>
+      <a href="/entity/new" class="btn btn-sm btn-outline-light">+ Добавить сущность</a>
+    </div>
+
+    {% if result.items %}
+      <div class="media-grid">
+        {% for item in result.items %}
+          {{ entity_card(item) }}
+        {% endfor %}
+      </div>
+      {{ pagination(page_links) }}
+    {% else %}
+      <div class="empty-state card-panel">
+        <p class="mb-2">Ничего не найдено.</p>
+        <p class="muted small mb-0">
+          Попробуйте изменить запрос или фильтры, а также
+          <a href="/import">импортировать запись из провайдера</a>.
+        </p>
+      </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

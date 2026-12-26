@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from dwmb.config import Settings, get_settings
+from dwmb.db.session import get_db
+from dwmb.providers import PROVIDER_INFO, provider_configured
+from dwmb.schemas import (
+    EnrichmentApplyResponse,
+    EnrichmentBatchRequest,
+    EntityDetail,
+    ImportBatchRequest,
+    JobRead,
+    LoadEpisodesRequest,
+    ProviderApplyRequest,
+    ProviderSearchRequest,
+    ProviderSearchResponse,
+    ResolveImportRequest,
+)
+from dwmb.services import enrichment as enrichment_service
+from dwmb.services import jobs as jobs_service
+from dwmb.services.entities import get_entity_detail
+
+router = APIRouter()
+
+
+@router.get("/providers", tags=["providers"])
+async def providers_list(settings: Settings = Depends(get_settings)) -> list[dict[str, Any]]:
+    return [
+        {
+            "code": info.code,
+            "label": info.label,
+            "description": info.description,
+            "env_var": info.env_var,
+            "optional_key": info.optional_key,
+            "searchable": info.searchable,
+            "templates": list(info.templates),
+            "configured": provider_configured(info.code, settings),
+        }
+        for info in PROVIDER_INFO.values()
+    ]
+
+
+@router.post("/providers/search", response_model=ProviderSearchResponse, tags=["providers"])
+async def providers_search(
+    data: ProviderSearchRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ProviderSearchResponse:
+    return await enrichment_service.provider_search(session, settings, data)
+
+
+@router.post("/providers/apply", response_model=EnrichmentApplyResponse, tags=["providers"])
+async def providers_apply(
+    data: ProviderApplyRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> EnrichmentApplyResponse:
+    entity_id, report = await enrichment_service.apply_provider_request(session, settings, data)
+    entity: EntityDetail = await get_entity_detail(session, entity_id)
+    return EnrichmentApplyResponse(entity=entity, report=report)
+
+
+@router.post(
+    "/providers/enrich",
+    response_model=JobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["jobs"],
+)
+async def providers_enrich(
+    data: EnrichmentBatchRequest,
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    job = await jobs_service.create_job(
+        session,
+        "enrich_batch",
+        {
+            "items": data.items,
+            "mode": data.mode,
+            "download_media": data.download_media,
+        },
+    )
+    return job
+
+
+@router.post("/providers/load-episodes", tags=["providers"])
+async def providers_load_episodes(
+    data: LoadEpisodesRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    return await enrichment_service.load_series_episodes(
+        session,
+        settings,
+        entity_id=data.entity_id,
+        season_numbers=data.season_numbers,
+        download_media=data.download_media,
+    )
+
+
+@router.post(
+    "/providers/load-episodes/async",
+    response_model=JobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["jobs"],
+)
+async def providers_load_episodes_async(
+    data: LoadEpisodesRequest,
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    job = await jobs_service.create_job(
+        session,
+        "load_episodes",
+        {
+            "entity_id": data.entity_id,
+            "season_numbers": data.season_numbers or [],
+            "download_media": data.download_media,
+        },
+    )
+    return job
+
+
+@router.post("/import/resolve", tags=["import"])
+async def import_resolve(
+    data: ResolveImportRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    return await enrichment_service.resolve_import(session, settings, data)
+
+
+@router.post("/import/batch", tags=["import"])
+async def import_batch_endpoint(
+    data: ImportBatchRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    return await enrichment_service.import_batch(session, settings, data)
+
+
+@router.post(
+    "/import/batch/async",
+    response_model=JobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["jobs"],
+)
+async def import_batch_async(
+    data: ImportBatchRequest,
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    job = await jobs_service.create_job(session, "import_batch", data.model_dump(mode="json"))
+    return job
+
+
+@router.post(
+    "/admin/reindex",
+    response_model=JobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["admin"],
+)
+async def admin_reindex(session: AsyncSession = Depends(get_db)) -> Any:
+    return await jobs_service.create_job(session, "reindex", {})
+
+
+@router.get("/jobs", response_model=list[JobRead], tags=["jobs"])
+async def jobs_list(
+    limit: int = Query(50, ge=1, le=200),
+    session: AsyncSession = Depends(get_db),
+) -> list[JobRead]:
+    return [JobRead.model_validate(job) for job in await jobs_service.list_jobs(session, limit)]
+
+
+@router.get("/jobs/{job_id}", response_model=JobRead, tags=["jobs"])
+async def jobs_get(job_id: int, session: AsyncSession = Depends(get_db)) -> JobRead:
+    return JobRead.model_validate(await jobs_service.get_job(session, job_id))
+
+
+@router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["jobs"])
+async def jobs_delete(job_id: int, session: AsyncSession = Depends(get_db)) -> Response:
+    job = await jobs_service.get_job(session, job_id)
+    if job.status == "running":
+        from dwmb.services.errors import ConflictError
+
+        raise ConflictError("Нельзя удалить выполняющееся задание")
+    await session.delete(job)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

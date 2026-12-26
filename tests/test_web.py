@@ -1,0 +1,1622 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from httpx import AsyncClient
+from test_providers import PNG_DATA, mock_client
+
+from dwmb.config import get_settings
+from dwmb.db.models import Job
+from dwmb.db.session import get_sessionmaker
+from dwmb.services import enrichment
+from dwmb.services.jobs import claim_next_job, execute_job
+
+# ---------- Вспомогательные функции ----------
+
+
+async def _categories(client: AsyncClient) -> dict[str, dict[str, Any]]:
+    response = await client.get("/api/v1/categories")
+    assert response.status_code == 200, response.text
+    return {item["slug"]: item for item in response.json()}
+
+
+async def _create(client: AsyncClient, **payload: Any) -> dict[str, Any]:
+    response = await client.post("/api/v1/entities", json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def _relate(client: AsyncClient, from_id: int, relation_type: str, to_id: int, **extra: Any) -> None:
+    response = await client.post(
+        f"/api/v1/entities/{from_id}/relations",
+        json={"relation_type": relation_type, "to_entity_id": to_id, **extra},
+    )
+    assert response.status_code == 200, response.text
+
+
+async def _detail(client: AsyncClient, entity_id: int) -> dict[str, Any]:
+    response = await client.get(f"/api/v1/entities/{entity_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _lists(client: AsyncClient) -> list[dict[str, Any]]:
+    response = await client.get("/api/v1/lists")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _location(response: Any) -> str:
+    assert response.status_code == 303, f"{response.status_code}: {response.text[:500]}"
+    return str(response.headers["location"])
+
+
+def _entity_id_from_location(location: str) -> int:
+    match = re.search(r"/entity/(\d+)", location)
+    assert match, location
+    return int(match.group(1))
+
+
+def _query(location: str) -> dict[str, str]:
+    parsed = urlparse(location)
+    return {key: values[0] for key, values in parse_qs(parsed.query).items()}
+
+
+async def _post(client: AsyncClient, url: str, data: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+    return await client.post(url, data=data or {}, follow_redirects=False, **kwargs)
+
+
+def _card_titles(html: str) -> list[str]:
+    return [match.strip() for match in re.findall(r'<div class="media-card-title">(.*?)</div>', html, re.S)]
+
+
+def _list_item_titles(html: str) -> list[str]:
+    return [
+        match.strip()
+        for match in re.findall(r'<a href="/entity/\d+" class="list-item-title">(.*?)</a>', html, re.S)
+    ]
+
+
+async def _run_next_job(client: AsyncClient, expected_type: str) -> dict[str, Any]:
+    settings = get_settings()
+    async with get_sessionmaker()() as worker_session:
+        job = await claim_next_job(worker_session)
+        assert job is not None, "в очереди нет заданий"
+        assert job.type == expected_type
+        job_id = job.id
+        await execute_job(worker_session, settings, job_id)
+    response = await client.get(f"/api/v1/jobs/{job_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+# ---------- Тесты ----------
+
+
+async def test_web_pages_and_not_found(client: AsyncClient) -> None:
+    pages = [
+        ("/", "Медиатека"),
+        ("/search", "Фильтры"),
+        ("/search?section=video", "Кино и аниме"),
+        ("/entity/new", "Новая сущность"),
+        ("/lists", "Системные списки"),
+        ("/stats", "Статистика"),
+        ("/categories", "Категории"),
+        ("/jobs", "Задания"),
+        ("/import", "Импорт и обогащение"),
+    ]
+    for path, needle in pages:
+        response = await client.get(path)
+        assert response.status_code == 200, f"{path}: {response.text[:400]}"
+        assert needle in response.text, path
+        assert '<html lang="ru">' in response.text
+
+    assert (await client.get("/static/app.css")).status_code == 200
+    assert (await client.get("/static/vendor/bootstrap.min.css")).status_code == 200
+
+    missing_entity = await client.get("/entity/99999")
+    assert missing_entity.status_code == 404
+    assert "Сущность не найдена" in missing_entity.text
+
+    missing_edit = await client.get("/entity/99999/edit")
+    assert missing_edit.status_code == 404
+
+    missing_list = await client.get("/lists/no-such-list")
+    assert missing_list.status_code == 404
+    assert "Список не найден" in missing_list.text
+
+    # Категории и системные списки засеяны.
+    categories_page = await client.get("/categories")
+    assert "Аниме-сериал" in categories_page.text
+    assert "системная" in categories_page.text
+    lists_page = await client.get("/lists")
+    assert "Просмотрено / прочитано / прослушано" in lists_page.text
+
+
+async def test_web_entity_create_duplicate_warning_and_edit(client: AsyncClient) -> None:
+    cats = await _categories(client)
+    film_id = cats["film"]["id"]
+
+    create_data = {
+        "category_id": str(film_id),
+        "title": "Начало",
+        "year": "2010",
+        "description": "Кобб крадёт идеи из снов.",
+        "titles_text": "Inception | en\nНачало (ориг.)",
+        "external_ids_text": "tmdb:movie:27205 | https://www.themoviedb.org/movie/27205",
+        "meta__genres": "Фантастика, Боевик",
+        "meta__countries": "США; Великобритания",
+        "meta__runtime_minutes": "148",
+        "meta_extra": '{"tagline": "Твой разум — место преступления"}',
+    }
+    response = await _post(client, "/entity/new", create_data)
+    location = _location(response)
+    entity_id = _entity_id_from_location(location)
+    assert _query(location).get("notice") == "Сущность создана"
+
+    card = await client.get(location)
+    assert card.status_code == 200
+    html = card.text
+    assert '<h1 class="entity-title">Начало</h1>' in html
+    assert "Кобб крадёт идеи из снов." in html
+    assert "2010" in html
+    assert "Фантастика, Боевик" in html
+    assert "США, Великобритания" in html
+    assert "148" in html
+    assert "Inception" in html
+    assert "(en)" in html
+    assert "https://www.themoviedb.org/movie/27205" in html
+    assert "tmdb" in html
+    assert "Tagline" in html
+    assert "Твой разум — место преступления" in html
+
+    detail = await _detail(client, entity_id)
+    assert detail["titles"] and any(
+        t["title"] == "Inception" and t["language_code"] == "en" for t in detail["titles"]
+    )
+    assert detail["external_ids"] == [
+        {
+            "id": detail["external_ids"][0]["id"],
+            "provider": "tmdb",
+            "external_id": "movie:27205",
+            "url": "https://www.themoviedb.org/movie/27205",
+        }
+    ]
+    assert detail["meta"]["genres"] == ["Фантастика", "Боевик"]
+    assert detail["meta"]["runtime_minutes"] == 148
+    assert detail["meta"]["tagline"] == "Твой разум — место преступления"
+
+    # Повторное создание с тем же названием — предупреждение о дубле без записи.
+    duplicate = await _post(client, "/entity/new", {**create_data, "year": "2010"})
+    assert duplicate.status_code == 200
+    assert "Возможные дубли" in duplicate.text
+    assert f'href="/entity/{entity_id}"' in duplicate.text
+    assert "сходство" in duplicate.text
+    assert 'name="force"' in duplicate.text
+    assert "Начало" in duplicate.text
+    search = (await client.get("/api/v1/search", params={"q": "Начало"})).json()
+    assert search["total"] == 1
+
+    # С force=1 дубль всё же создаётся.
+    forced = await _post(client, "/entity/new", {**create_data, "force": "1", "external_ids_text": ""})
+    forced_id = _entity_id_from_location(_location(forced))
+    assert forced_id != entity_id
+    search = (await client.get("/api/v1/search", params={"q": "Начало"})).json()
+    assert search["total"] == 2
+
+    # Редактирование: форма предзаполнена.
+    edit_form = await client.get(f"/entity/{entity_id}/edit")
+    assert edit_form.status_code == 200
+    assert 'value="Начало"' in edit_form.text
+    assert "tmdb:movie:27205" in edit_form.text
+    assert "Фантастика, Боевик" in edit_form.text
+    assert "tagline" in edit_form.text
+
+    edit_data = {
+        "category_id": str(film_id),
+        "title": "Начало",
+        "year": "2010",
+        "end_year": "",
+        "description": "Новое описание.",
+        "poster_url": "",
+        "titles_text": "Inception | en",
+        "external_ids_text": "tmdb:movie:27205",
+        "meta__genres": "Драма",
+        "meta__countries": "",
+        "meta__runtime_minutes": "149",
+        "meta_extra": "",
+    }
+    edited = await _post(client, f"/entity/{entity_id}/edit", edit_data)
+    edit_location = _location(edited)
+    assert _query(edit_location).get("notice") == "Изменения сохранены"
+    edited_card = await client.get(edit_location)
+    assert "Новое описание." in edited_card.text
+    assert "Драма" in edited_card.text
+    assert "Фантастика" not in edited_card.text
+    assert "Tagline" not in edited_card.text
+    assert "149" in edited_card.text
+    assert "Inception" in edited_card.text
+    assert "148" not in edited_card.text
+    detail = await _detail(client, entity_id)
+    assert detail["description"] == "Новое описание."
+    assert detail["meta"] == {"genres": ["Драма"], "runtime_minutes": 149}
+    assert [t["title"] for t in detail["titles"] if not t["is_primary"]] == ["Inception"]
+
+    # Ошибки валидации формы (остаются на странице формы, 200).
+    error_cases: list[tuple[dict[str, Any], str]] = [
+        ({**create_data, "title": ""}, "Укажите название"),
+        ({**create_data, "category_id": ""}, "Выберите категорию"),
+        ({**create_data, "year": "не год"}, "Год должен быть числом"),
+        ({**create_data, "meta__runtime_minutes": "abc"}, "должно быть числом"),
+        ({**create_data, "meta_extra": "{не json"}, "некорректный JSON"),
+        ({**create_data, "meta_extra": "[1, 2]"}, "JSON-объектом"),
+        ({**create_data, "external_ids_text": "без двоеточия"}, "Внешний ID должен быть"),
+    ]
+    for data, expected in error_cases:
+        result = await _post(client, "/entity/new", data)
+        assert result.status_code == 200, expected
+        assert expected in result.text, (expected, result.text[:500])
+
+    # Ошибка в форме редактирования.
+    bad_edit = await _post(client, f"/entity/{entity_id}/edit", {**edit_data, "meta_extra": "oops"})
+    assert bad_edit.status_code == 200
+    assert "некорректный JSON" in bad_edit.text
+    bad_edit_title = await _post(client, f"/entity/{entity_id}/edit", {**edit_data, "title": " "})
+    assert bad_edit_title.status_code == 200
+    assert "Укажите название" in bad_edit_title.text
+
+
+async def test_web_entity_card_actions(client: AsyncClient) -> None:
+    film = await _create(
+        client,
+        category="film",
+        title="Начало",
+        year=2010,
+        description="Описание фильма.",
+        meta={"genres": ["Фантастика"]},
+    )
+    film_id = film["id"]
+    person = await _create(client, category="person", title="Кристофер Нолан")
+    person_id = person["id"]
+    other = await _create(client, category="film", title="Довод", year=2020)
+    other_id = other["id"]
+
+    card = await client.get(f"/entity/{film_id}")
+    assert card.status_code == 200
+    html = card.text
+    assert "Описание фильма." in html
+    assert "Без оценки" in html
+    assert "Сущность пока не входит ни в один список." in html
+    assert "Рецензий пока нет." in html
+    assert "Добавить связь" in html
+    assert "Загрузить обложку" in html
+    assert f"Довод (2020) — #{other_id}" in html  # подсказки datalist
+
+    # ---- Оценка ----
+    rating = await _post(client, f"/entity/{film_id}/rating", {"score": "9"})
+    rating_location = _location(rating)
+    assert _query(rating_location).get("notice") == "Оценка 9/10 сохранена"
+    rated_card = await client.get(rating_location)
+    assert "9 / 10" in rated_card.text
+    assert 'class="score-btn active"' in rated_card.text
+    assert "★" in rated_card.text
+
+    bad_rating = await _post(client, f"/entity/{film_id}/rating", {"score": "11"})
+    bad_location = _location(bad_rating)
+    assert "Оценка должна быть от 1 до 10" in _query(bad_location).get("error", "")
+    missing_rating = await _post(client, f"/entity/{film_id}/rating", {"score": ""})
+    assert "Оценка должна быть числом" in _query(_location(missing_rating)).get("error", "")
+
+    cleared = await _post(client, f"/entity/{film_id}/rating/delete")
+    assert _query(_location(cleared)).get("notice") == "Оценка сброшена"
+    assert "Без оценки" in (await client.get(f"/entity/{film_id}")).text
+    # Повторная оценка для дальнейших проверок фильтрации.
+    await _post(client, f"/entity/{film_id}/rating", {"score": "8"})
+
+    # ---- Рецензии ----
+    review_data = {
+        "next": f"/entity/{film_id}",
+        "source": "kinopoisk",
+        "author": "Иван Петров",
+        "title": "Отличное кино",
+        "body": "Подробный текст рецензии про сны.",
+        "normalized_score": "8.5",
+        "original_score": "8/10",
+        "published_at": "2024-05-01",
+        "url": "https://example.com/review/1",
+        "is_spoiler": "1",
+    }
+    review_response = await _post(client, f"/entity/{film_id}/reviews", review_data)
+    assert _query(_location(review_response)).get("notice") == "Рецензия сохранена"
+    with_review = await client.get(f"/entity/{film_id}")
+    assert "Иван Петров" in with_review.text
+    assert "Отличное кино" in with_review.text
+    assert "kinopoisk" in with_review.text
+    assert "Показать рецензию (содержит спойлеры)" in with_review.text
+    assert "Подробный текст рецензии про сны." in with_review.text
+    assert "01.05.2024" in with_review.text
+    assert "8/10" in with_review.text
+    assert "https://example.com/review/1" in with_review.text
+
+    # Обычная рецензия без спойлера.
+    plain_review = await _post(
+        client,
+        f"/entity/{film_id}/reviews",
+        {
+            "next": f"/entity/{film_id}",
+            "source": "local",
+            "author": "Я",
+            "body": "Коротко и без спойлеров.",
+            "published_at": "2024-06-02T15:30:00+03:00",
+        },
+    )
+    assert _query(_location(plain_review)).get("notice") == "Рецензия сохранена"
+    reviews_card = await client.get(f"/entity/{film_id}")
+    assert "Коротко и без спойлеров." in reviews_card.text
+    assert "02.06.2024" in reviews_card.text
+    assert reviews_card.text.count("review-card") >= 2
+
+    empty_review = await _post(
+        client, f"/entity/{film_id}/reviews", {"next": f"/entity/{film_id}", "body": "   "}
+    )
+    assert "Текст рецензии не может быть пустым" in _query(_location(empty_review)).get("error", "")
+    bad_score_review = await _post(
+        client,
+        f"/entity/{film_id}/reviews",
+        {"next": f"/entity/{film_id}", "body": "Текст", "normalized_score": "12"},
+    )
+    assert "от 1 до 10" in _query(_location(bad_score_review)).get("error", "")
+    bad_score_text = await _post(
+        client,
+        f"/entity/{film_id}/reviews",
+        {"next": f"/entity/{film_id}", "body": "Текст", "normalized_score": "abc"},
+    )
+    assert "должна быть числом" in _query(_location(bad_score_text)).get("error", "")
+    bad_date = await _post(
+        client,
+        f"/entity/{film_id}/reviews",
+        {"next": f"/entity/{film_id}", "body": "Текст", "published_at": "вчера"},
+    )
+    assert "Некорректная дата" in _query(_location(bad_date)).get("error", "")
+
+    detail = await _detail(client, film_id)
+    assert len(detail["reviews"]) == 2
+    spoiler_review = next(review for review in detail["reviews"] if review["source"] == "kinopoisk")
+    assert spoiler_review["is_spoiler"] is True
+    assert spoiler_review["normalized_score"] == 8.5
+    assert spoiler_review["published_at"].startswith("2024-05-01T00:00:00")
+
+    delete_review = await _post(
+        client,
+        f"/reviews/{spoiler_review['id']}/delete",
+        {"next": f"/entity/{film_id}"},
+    )
+    assert _query(_location(delete_review)).get("notice") == "Рецензия удалена"
+    after_delete = await client.get(f"/entity/{film_id}")
+    assert "Иван Петров" not in after_delete.text
+    assert "Коротко и без спойлеров." in after_delete.text
+
+    # ---- Списки ----
+    system_lists = await _lists(client)
+    completed_id = next(item["id"] for item in system_lists if item["system_code"] == "completed")
+    add_list = await _post(
+        client,
+        f"/entity/{film_id}/lists",
+        {"next": f"/entity/{film_id}", "list_id": str(completed_id), "dated_at": "2024-01-15"},
+    )
+    assert _query(_location(add_list)).get("notice") == "Добавлено в список"
+    membership_card = await client.get(f"/entity/{film_id}")
+    assert "Просмотрено" in membership_card.text
+    assert 'value="2024-01-15"' in membership_card.text
+    assert f"/lists/{completed_id}/items/{film_id}/date" in membership_card.text
+
+    date_update = await _post(
+        client,
+        f"/lists/{completed_id}/items/{film_id}/date",
+        {"next": f"/entity/{film_id}", "dated_at": "2024-02-20"},
+    )
+    assert _query(_location(date_update)).get("notice") == "Дата обновлена"
+    assert 'value="2024-02-20"' in (await client.get(f"/entity/{film_id}")).text
+
+    bad_list_add = await _post(
+        client,
+        f"/entity/{film_id}/lists",
+        {"next": f"/entity/{film_id}", "list_id": str(completed_id), "dated_at": "не дата"},
+    )
+    assert "Некорректная дата" in _query(_location(bad_list_add)).get("error", "")
+    missing_list = await _post(
+        client, f"/entity/{film_id}/lists", {"next": f"/entity/{film_id}", "list_id": ""}
+    )
+    assert "Выберите список" in _query(_location(missing_list)).get("error", "")
+
+    remove_from_list = await _post(
+        client,
+        f"/lists/{completed_id}/items/{film_id}/remove",
+        {"next": f"/entity/{film_id}"},
+    )
+    assert _query(_location(remove_from_list)).get("notice") == "Удалено из списка"
+    removed_card = await client.get(f"/entity/{film_id}")
+    assert f"/lists/{completed_id}/items/{film_id}/date" not in removed_card.text
+
+    # ---- Связи ----
+    relation_response = await _post(
+        client,
+        f"/entity/{film_id}/relations",
+        {
+            "next": f"/entity/{film_id}",
+            "relation_type": "starring",
+            "to_entity_ref": f"Кристофер Нолан — #{person_id}",
+            "position": "",
+            "attributes": '{"character": "Дом Кобб"}',
+        },
+    )
+    relation_location = _location(relation_response)
+    assert _query(relation_location).get("notice") == "Связь добавлена"
+    with_relation = await client.get(relation_location)
+    assert "В ролях" in with_relation.text
+    assert "роль: Дом Кобб" in with_relation.text
+    assert f'href="/entity/{person_id}"' in with_relation.text
+
+    # Обратная сторона связи видна на карточке персоны.
+    person_card = await client.get(f"/entity/{person_id}")
+    assert "Снимался в" in person_card.text
+    assert "Начало" in person_card.text
+
+    film_detail = await _detail(client, film_id)
+    assert len(film_detail["relations"]) == 1
+    relation_id = film_detail["relations"][0]["id"]
+    assert film_detail["relations"][0]["attributes"] == {"character": "Дом Кобб"}
+
+    # Ошибки добавления связи.
+    bad_relation_type = await _post(
+        client,
+        f"/entity/{film_id}/relations",
+        {"next": f"/entity/{film_id}", "relation_type": "nope", "to_entity_ref": f"#{person_id}"},
+    )
+    assert "Выберите тип связи" in _query(_location(bad_relation_type)).get("error", "")
+    bad_ref = await _post(
+        client,
+        f"/entity/{film_id}/relations",
+        {"next": f"/entity/{film_id}", "relation_type": "related_to", "to_entity_ref": "что-то непонятное"},
+    )
+    assert "Выберите сущность" in _query(_location(bad_ref)).get("error", "")
+    bad_json = await _post(
+        client,
+        f"/entity/{film_id}/relations",
+        {
+            "next": f"/entity/{film_id}",
+            "relation_type": "related_to",
+            "to_entity_ref": f"#{other_id}",
+            "attributes": "{oops",
+        },
+    )
+    assert "некорректный JSON" in _query(_location(bad_json)).get("error", "")
+    bad_position = await _post(
+        client,
+        f"/entity/{film_id}/relations",
+        {
+            "next": f"/entity/{film_id}",
+            "relation_type": "related_to",
+            "to_entity_ref": f"#{other_id}",
+            "position": "abc",
+        },
+    )
+    assert "Позиция должна быть целым числом" in _query(_location(bad_position)).get("error", "")
+
+    # Связь related_to с позицией — и удаление.
+    related = await _post(
+        client,
+        f"/entity/{film_id}/relations",
+        {
+            "next": f"/entity/{film_id}",
+            "relation_type": "related_to",
+            "to_entity_ref": f"#{other_id}",
+            "position": "3",
+            "attributes": "{}",
+        },
+    )
+    assert _query(_location(related)).get("notice") == "Связь добавлена"
+    detail = await _detail(client, film_id)
+    assert len(detail["relations"]) == 2
+    related_edge = next(rel for rel in detail["relations"] if rel["relation_type"] == "related_to")
+    assert related_edge["position"] == 3
+    delete_relation = await _post(
+        client, f"/relations/{related_edge['id']}/delete", {"next": f"/entity/{film_id}"}
+    )
+    assert _query(_location(delete_relation)).get("notice") == "Связь удалена"
+    assert f'href="/entity/{other_id}"' not in (await client.get(f"/entity/{film_id}")).text
+
+    delete_starring = await _post(client, f"/relations/{relation_id}/delete", {"next": f"/entity/{film_id}"})
+    assert _query(_location(delete_starring)).get("notice") == "Связь удалена"
+    film_after_relation_delete = await client.get(f"/entity/{film_id}")
+    assert f'href="/entity/{person_id}"' not in film_after_relation_delete.text
+    assert ">В ролях <span" not in film_after_relation_delete.text
+
+    # ---- Постер ----
+    upload = await _post(
+        client,
+        f"/entity/{film_id}/poster",
+        files={"file": ("poster.png", PNG_DATA, "image/png")},
+    )
+    upload_location = _location(upload)
+    assert _query(upload_location).get("notice") == "Обложка обновлена"
+    poster_card = await client.get(upload_location)
+    match = re.search(r'<img src="(/media/[^"]+)" class="poster-img poster-lg"', poster_card.text)
+    assert match, poster_card.text[:1000]
+    media_url = match.group(1)
+    media_response = await client.get(media_url)
+    assert media_response.status_code == 200
+    assert len(media_response.content) > 100
+    detail = await _detail(client, film_id)
+    assert detail["media"] and detail["media"][0]["path"]
+    assert detail["poster_path"] == detail["media"][0]["path"]
+
+    bad_upload = await _post(
+        client,
+        f"/entity/{film_id}/poster",
+        files={"file": ("note.txt", b"this is not an image", "text/plain")},
+    )
+    bad_upload_location = _location(bad_upload)
+    assert "Не удалось сохранить изображение" in _query(bad_upload_location).get("error", "")
+    no_file = await _post(client, f"/entity/{film_id}/poster", {})
+    assert "Выберите файл изображения" in _query(_location(no_file)).get("error", "")
+    # Обложка осталась на месте.
+    assert match.group(1) in (await client.get(f"/entity/{film_id}")).text
+
+    # ---- Удаление сущности ----
+    delete_response = await _post(client, f"/entity/{film_id}/delete")
+    delete_location = _location(delete_response)
+    assert _query(delete_location).get("notice") == "Сущность удалена"
+    assert (await client.get(f"/entity/{film_id}")).status_code == 404
+    # Персона осталась, но без связи.
+    person_after = await client.get(f"/entity/{person_id}")
+    assert person_after.status_code == 200
+    assert "снимался в" not in person_after.text
+
+
+async def test_web_music_cards(client: AsyncClient) -> None:
+    artist = await _create(client, category="artist", title="Daft Punk", meta={"countries": ["Франция"]})
+    album1 = await _create(client, category="album", title="Random Access Memories", year=2013)
+    album2 = await _create(client, category="album", title="Discovery", year=2001)
+    song1 = await _create(
+        client, category="song", title="Give Life Back to Music", meta={"duration_seconds": 265}
+    )
+    song2 = await _create(client, category="song", title="The Game of Love", meta={"duration_seconds": 322})
+    song3 = await _create(client, category="song", title="One More Time", meta={"duration_seconds": 320})
+    song4 = await _create(client, category="song", title="Motherboard")
+
+    await _relate(client, album1["id"], "performed_by", artist["id"])
+    await _relate(client, album2["id"], "performed_by", artist["id"])
+    await _relate(
+        client,
+        album1["id"],
+        "contains",
+        song1["id"],
+        position=1,
+        attributes={"disc_number": 1, "track_number": 1},
+    )
+    await _relate(
+        client,
+        album1["id"],
+        "contains",
+        song2["id"],
+        position=2,
+        attributes={"disc_number": 1, "track_number": 2},
+    )
+    await _relate(
+        client,
+        album2["id"],
+        "contains",
+        song3["id"],
+        position=1,
+        attributes={"track_number": 1},
+    )
+    await _relate(
+        client,
+        album2["id"],
+        "contains",
+        song1["id"],
+        position=2,
+        attributes={"track_number": 2},
+    )
+
+    # Карточка альбома: треклист с длительностями и сортировкой.
+    album_card = await client.get(f"/entity/{album1['id']}")
+    assert album_card.status_code == 200
+    html = album_card.text
+    assert "Random Access Memories" in html
+    assert "Треклист" in html
+    assert "Give Life Back to Music" in html
+    assert "4:25" in html
+    assert "The Game of Love" in html
+    assert "5:22" in html
+    assert "Daft Punk" in html
+    assert "Франция" not in html  # страны артиста не относятся к альбому
+    first_idx = html.index("Give Life Back to Music")
+    second_idx = html.index("The Game of Love")
+    assert first_idx < second_idx
+
+    # Добавление трека в альбом через веб-форму с метаданными связи.
+    add_track = await _post(
+        client,
+        f"/entity/{album1['id']}/relations",
+        {
+            "next": f"/entity/{album1['id']}",
+            "relation_type": "contains",
+            "to_entity_ref": f"Motherboard — #{song4['id']}",
+            "position": "",
+            "attributes": '{"disc_number": 2, "track_number": 1, "duration_seconds": 65}',
+        },
+    )
+    assert _query(_location(add_track)).get("notice") == "Связь добавлена"
+    album_with_track = await client.get(f"/entity/{album1['id']}")
+    assert "Motherboard" in album_with_track.text
+    assert "1:05" in album_with_track.text
+    assert "2-1" in album_with_track.text
+    assert album_with_track.text.index("The Game of Love") < album_with_track.text.index("Motherboard")
+
+    # Карточка песни: входит в оба альбома.
+    song_card = await client.get(f"/entity/{song1['id']}")
+    assert song_card.status_code == 200
+    song_html = song_card.text
+    assert "Входит в" in song_html
+    assert f'href="/entity/{album1["id"]}"' in song_html
+    assert f'href="/entity/{album2["id"]}"' in song_html
+    assert "265" in song_html
+
+    # Карточка исполнителя: альбомы спойлерами с треками.
+    artist_card = await client.get(f"/entity/{artist['id']}")
+    assert artist_card.status_code == 200
+    artist_html = artist_card.text
+    assert "Альбомы" in artist_html
+    assert "спойлеры с треками" in artist_html
+    assert artist_html.count('<details class="spoiler-card">') == 2
+    assert artist_html.index("Random Access Memories") < artist_html.index("Discovery")
+    assert artist_html.split("<datalist")[0].count("Give Life Back to Music") == 2
+    assert "One More Time" in artist_html
+    assert "4:25" in artist_html
+    assert "Франция" in artist_html
+    assert "5:22" in artist_html
+    # Связи performed_by не выводятся отдельной группой.
+    assert "Исполняет" not in artist_html
+    # Трек с диском 2 отображается в спойлере альбома.
+    assert "Motherboard" in artist_html
+
+
+async def test_web_series_franchise_audiobook_cards(client: AsyncClient) -> None:
+    # ---- Сериал: эпизоды добавляются через форму и группируются по сезонам ----
+    series = await _create(client, category="series", title="Ручной сериал", year=2020, end_year=2021)
+    ep1 = await _create(client, category="episode", title="Первый эпизод")
+    ep2 = await _create(client, category="episode", title="Второй эпизод")
+    ep3 = await _create(client, category="episode", title="Эпизод второго сезона")
+    add_ep2 = await _post(
+        client,
+        f"/entity/{series['id']}/relations",
+        {
+            "next": f"/entity/{series['id']}",
+            "relation_type": "contains",
+            "to_entity_ref": f"#{ep2['id']}",
+            "attributes": '{"season_number": 1, "episode_number": 2}',
+        },
+    )
+    assert _query(_location(add_ep2)).get("notice") == "Связь добавлена"
+    add_ep1 = await _post(
+        client,
+        f"/entity/{series['id']}/relations",
+        {
+            "next": "/entity/" + str(series["id"]),
+            "relation_type": "contains",
+            "to_entity_ref": f"#{ep1['id']}",
+            "attributes": '{"season_number": 1, "episode_number": 1}',
+        },
+    )
+    assert _query(_location(add_ep1)).get("notice") == "Связь добавлена"
+    add_ep3 = await _post(
+        client,
+        f"/entity/{series['id']}/relations",
+        {
+            "next": "/entity/" + str(series["id"]),
+            "relation_type": "contains",
+            "to_entity_ref": f"#{ep3['id']}",
+            "attributes": '{"season_number": 2, "episode_number": 1}',
+        },
+    )
+    assert _query(_location(add_ep3)).get("notice") == "Связь добавлена"
+
+    series_card = await client.get(f"/entity/{series['id']}")
+    assert series_card.status_code == 200
+    series_html = series_card.text
+    assert "2020–2021" in series_html
+    assert "Сезон 1" in series_html
+    assert "Сезон 2" in series_html
+    assert "1x01" in series_html and "1x02" in series_html and "2x01" in series_html
+    # Внутри сезона эпизоды упорядочены по номеру, сезоны — по номеру.
+    assert series_html.index("Сезон 1") < series_html.index("1x01") < series_html.index("1x02")
+    assert series_html.index("1x02") < series_html.index("Сезон 2") < series_html.index("2x01")
+    assert "Загрузить эпизоды из TMDB" in series_html
+    assert f'action="/entity/{series["id"]}/episodes"' in series_html
+
+    # Эпизоды не попадают в обычные группы связей сериала.
+    assert "Входит в" not in series_html
+
+    episode_card = await client.get(f"/entity/{ep1['id']}")
+    assert episode_card.status_code == 200
+    assert "Входит в" in episode_card.text
+    assert "Ручной сериал" in episode_card.text
+
+    # ---- Франшиза и экранизация ----
+    franchise = await _create(client, category="franchise", title="Трилогия", meta={"genres": ["Фантастика"]})
+    film = await _create(client, category="film", title="Матрица", year=1999)
+    book = await _create(
+        client,
+        category="book",
+        title="Матрица: Книга",
+        year=1990,
+        description="Оригинальное описание книги.",
+    )
+    for target, position in ((film["id"], "1"), (book["id"], "2")):
+        added = await _post(
+            client,
+            f"/entity/{franchise['id']}/relations",
+            {
+                "next": f"/entity/{franchise['id']}",
+                "relation_type": "contains",
+                "to_entity_ref": f"#{target}",
+                "position": position,
+            },
+        )
+        assert _query(_location(added)).get("notice") == "Связь добавлена"
+
+    franchise_card = await client.get(f"/entity/{franchise['id']}")
+    assert franchise_card.status_code == 200
+    franchise_html = franchise_card.text
+    assert "Состав" in franchise_html
+    assert "Матрица" in franchise_html
+    assert "Матрица: Книга" in franchise_html
+    assert franchise_html.index('href="/entity/' + str(film["id"])) < franchise_html.index(
+        'href="/entity/' + str(book["id"])
+    )
+    # Состав не дублируется в общих группах связей.
+    assert ">Содержит <span" not in franchise_html
+
+    # Экранизация: фильм → книга.
+    adaptation = await _post(
+        client,
+        f"/entity/{film['id']}/relations",
+        {
+            "next": f"/entity/{film['id']}",
+            "relation_type": "adaptation_of",
+            "to_entity_ref": f"Матрица: Книга — #{book['id']}",
+        },
+    )
+    assert _query(_location(adaptation)).get("notice") == "Связь добавлена"
+    film_card = await client.get(f"/entity/{film['id']}")
+    assert "Является экранизацией" in film_card.text
+    assert "Матрица: Книга" in film_card.text
+    book_card = await client.get(f"/entity/{book['id']}")
+    assert "Имеет экранизацию" in book_card.text
+    assert "Матрица" in book_card.text
+    # Книга входит во франшизу (обратная сторона contains) и имеет экранизацию.
+    assert "Входит в" in book_card.text
+    assert "Трилогия" in book_card.text
+
+    # Удаление элемента франшизы через кнопку в секции «Состав».
+    franchise_detail = await _detail(client, franchise["id"])
+    edge = next(
+        rel
+        for rel in franchise_detail["relations"]
+        if rel["relation_type"] == "contains" and rel["entity"]["id"] == film["id"]
+    )
+    removed = await _post(client, f"/relations/{edge['id']}/delete", {"next": f"/entity/{franchise['id']}"})
+    assert _query(_location(removed)).get("notice") == "Связь удалена"
+    assert f'href="/entity/{film["id"]}"' not in (await client.get(f"/entity/{franchise['id']}")).text
+    # Самосвязь запрещена.
+    self_link = await _post(
+        client,
+        f"/entity/{franchise['id']}/relations",
+        {
+            "next": f"/entity/{franchise['id']}",
+            "relation_type": "related_to",
+            "to_entity_ref": f"#{franchise['id']}",
+        },
+    )
+    self_error = _query(_location(self_link)).get("error", "")
+    assert self_error
+    self_page = await client.get(_location(self_link))
+    assert self_error in self_page.text
+
+    # ---- Аудиокнига: вариант книги, общее описание, диктор ----
+    narrator = await _create(client, category="person", title="Игорь Князев")
+    audiobook = await _create(client, category="audiobook", title="Матрица: Аудиокнига")
+    variant = await _post(
+        client,
+        f"/entity/{audiobook['id']}/relations",
+        {
+            "next": f"/entity/{audiobook['id']}",
+            "relation_type": "variant_of",
+            "to_entity_ref": f"#{book['id']}",
+        },
+    )
+    assert _query(_location(variant)).get("notice") == "Связь добавлена"
+    narrator_add = await _post(
+        client,
+        f"/entity/{audiobook['id']}/relations",
+        {
+            "next": f"/entity/{audiobook['id']}",
+            "relation_type": "narrated_by",
+            "to_entity_ref": f"#{narrator['id']}",
+        },
+    )
+    assert _query(_location(narrator_add)).get("notice") == "Связь добавлена"
+
+    audio_card = await client.get(f"/entity/{audiobook['id']}")
+    assert audio_card.status_code == 200
+    audio_html = audio_card.text
+    assert "Вариант книги" in audio_html
+    assert "Матрица: Книга" in audio_html
+    assert "Оригинальное описание книги." in audio_html
+    assert "из книги-первоисточника" in audio_html
+    assert "Читает" in audio_html
+    assert "Игорь Князев" in audio_html
+    assert "Имеет вариант" in (await client.get(f"/entity/{book['id']}")).text
+
+    # Своё описание аудиокниги имеет приоритет над описанием книги.
+    patch = await client.patch(
+        f"/api/v1/entities/{audiobook['id']}", json={"description": "Своё описание аудиокниги."}
+    )
+    assert patch.status_code == 200, patch.text
+    own_card = await client.get(f"/entity/{audiobook['id']}")
+    assert "Своё описание аудиокниги." in own_card.text
+    assert "Оригинальное описание книги." not in own_card.text
+    assert "из книги-первоисточника" not in own_card.text
+    assert "Матрица: Книга" in own_card.text  # блок «Вариант книги» остался
+
+
+async def test_web_import_and_jobs(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    cats = await _categories(client)
+    film_id = cats["film"]["id"]
+
+    # ---- Страница импорта ----
+    import_page = await client.get("/import")
+    assert import_page.status_code == 200
+    assert "TMDB" in import_page.text
+    assert "Open Library" in import_page.text
+    assert "MusicBrainz" in import_page.text
+    assert "настроен" in import_page.text
+
+    # ---- HTMX: поиск по провайдеру ----
+    found = await _post(
+        client,
+        "/import/search",
+        {"provider": "tmdb", "query": "Начало", "category_id": str(film_id), "limit": "5"},
+    )
+    assert found.status_code == 200
+    assert "<!doctype" not in found.text.lower()
+    assert "Начало" in found.text
+    assert "movie:27205" in found.text
+    assert 'action="/import/apply"' in found.text
+    assert "обложка" in found.text
+    assert "Фильм" in found.text
+
+    empty_query = await _post(client, "/import/search", {"provider": "tmdb", "query": ""})
+    assert empty_query.status_code == 200
+    assert "Введите запрос для поиска" in empty_query.text
+
+    unknown_provider = await _post(
+        client, "/import/search", {"provider": "nope", "query": "Начало", "category_id": str(film_id)}
+    )
+    assert unknown_provider.status_code == 200
+    assert "Неизвестный провайдер" in unknown_provider.text
+
+    # Провайдер не настроен — предупреждение в партиале.
+    monkeypatch.setattr(settings, "tmdb_api_key", "")
+    not_configured = await _post(
+        client, "/import/search", {"provider": "tmdb", "query": "Начало", "category_id": str(film_id)}
+    )
+    assert not_configured.status_code == 200
+    assert "не настроен" in not_configured.text
+    assert "TMDB_API_KEY" in not_configured.text
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+
+    nothing = await _post(
+        client, "/import/search", {"provider": "tmdb", "query": "Ничего", "category_id": str(film_id)}
+    )
+    assert nothing.status_code == 200
+    assert "ничего не найдено" in nothing.text.lower()
+
+    # ---- Применение кандидата ----
+    applied = await _post(
+        client,
+        "/import/apply",
+        {
+            "provider": "tmdb",
+            "external_id": "movie:27205",
+            "category_id": str(film_id),
+            "mode": "fill_empty",
+            "download_media": "1",
+        },
+    )
+    applied_location = _location(applied)
+    film_entity_id = _entity_id_from_location(applied_location)
+    applied_notice = _query(applied_location).get("notice", "")
+    assert "создана" in applied_notice
+    assert "связанных сущностей создано: 3" in applied_notice
+    film_card = await client.get(applied_location)
+    assert film_card.status_code == 200
+    film_html = film_card.text
+    assert "Начало" in film_html
+    assert "Кобб — талантливый вор, крадущий идеи." in film_html
+    assert "Боевик, Фантастика" in film_html
+    assert "Снят режиссёром" in film_html
+    assert "Кристофер Нолан" in film_html
+    assert ">В ролях <span" in film_html
+    assert "роль: Дом Кобб" in film_html
+    assert "Написан сценаристом" in film_html
+    assert re.search(r'<img src="/media/[^"]+" class="poster-img poster-lg"', film_html)
+    assert "8.4" in film_html  # внешний рейтинг TMDB
+
+    missing_apply = await _post(client, "/import/apply", {"provider": "tmdb", "external_id": ""})
+    missing_location = _location(missing_apply)
+    assert _query(missing_location).get("error") == "Не выбрана запись провайдера"
+    assert "Не выбрана запись провайдера" in (await client.get(missing_location)).text
+
+    failed_apply = await _post(
+        client,
+        "/import/apply",
+        {"provider": "tmdb", "external_id": "movie:999", "category_id": str(film_id)},
+    )
+    failed_location = _location(failed_apply)
+    assert _query(failed_location).get("error")
+    assert "alert-danger" in (await client.get(failed_location)).text
+
+    # ---- Пакетный импорт: dry-run ----
+    dry = await _post(
+        client,
+        "/import/batch",
+        {
+            "batch_lines": "tmdb movie:27205 film\ntmdb tv:1396 series\n",
+            "mode": "fill_empty",
+            "download_media": "1",
+            "dry_run": "1",
+        },
+    )
+    assert dry.status_code == 200
+    assert "<!doctype" not in dry.text.lower()
+    assert "dry-run" in dry.text
+    assert "movie:27205" in dry.text
+    assert "tv:1396" in dry.text
+    assert "создать" in dry.text
+    # В dry-run ничего не создалось: сериала в базе нет.
+    assert (await client.get("/api/v1/search", params={"q": "Во все тяжкие"})).json()["total"] == 0
+    # А фильм уже был импортирован выше — для него план «обновить».
+    assert "обновить" in dry.text
+    assert f"/entity/{film_entity_id}" in dry.text
+
+    # Ошибки и границы пакета.
+    no_lines = await _post(client, "/import/batch", {"batch_lines": "  \n# комментарий\n"})
+    assert "Добавьте хотя бы одну строку" in no_lines.text
+    problems = await _post(client, "/import/batch", {"batch_lines": "tmdb\n"})
+    assert "Проблемы в строках" in problems.text
+    assert "нужен формат" in problems.text
+    too_many = await _post(
+        client, "/import/batch", {"batch_lines": "tmdb movie:27205 film\n" * 101 + "tmdb\n"}
+    )
+    assert "не более 100 записей" in too_many.text
+
+    # ---- Пакетный импорт: запись и идемпотентность ----
+    batch = await _post(
+        client,
+        "/import/batch",
+        {
+            "batch_lines": "tmdb tv:1396 series\ntmdb movie:999 film\n",
+            "mode": "fill_empty",
+            "download_media": "1",
+        },
+    )
+    assert batch.status_code == 200
+    assert "создано: 1" in batch.text
+    assert "ошибок: 1" in batch.text
+    assert "tv:1396" in batch.text
+    assert "movie:999" in batch.text
+    assert "обложка: stored" in batch.text
+    assert "связанных сущностей создано" in batch.text
+
+    repeat = await _post(
+        client,
+        "/import/batch",
+        {"batch_lines": "tmdb tv:1396 series\n", "mode": "fill_empty", "download_media": "0"},
+    )
+    assert repeat.status_code == 200
+    assert "обновлено: 1" in repeat.text
+    assert "tv:1396" in repeat.text
+
+    series_search = (await client.get("/api/v1/search", params={"q": "Во все тяжкие"})).json()
+    assert series_search["total"] == 1
+    series_entity_id = series_search["items"][0]["id"]
+
+    # ---- Подбор по списку названий ----
+    resolved = await _post(
+        client,
+        "/import/resolve",
+        {
+            "resolve_lines": "Начало | 2010\nНеизвестное | abc\n | 2000\n",
+            "provider": "tmdb",
+            "category_id": str(film_id),
+        },
+    )
+    assert resolved.status_code == 200
+    assert "Начало" in resolved.text
+    assert "movie:27205" in resolved.text
+    assert "рекомендуется" in resolved.text
+    assert "Проблемы в строках" in resolved.text
+    assert "год указан не цифрами" in resolved.text
+    assert "пустое название" in resolved.text
+    assert f"категория #{film_id}" in resolved.text
+
+    empty_resolve = await _post(client, "/import/resolve", {"resolve_lines": "", "provider": "tmdb"})
+    assert "Добавьте хотя бы одну строку" in empty_resolve.text
+
+    # ---- Обогащение из провайдера ----
+    manual = await _create(client, category="film", title="Начало", force=True)
+    enrich_response = await _post(client, f"/entity/{manual['id']}/enrich")
+    enrich_location = _location(enrich_response)
+    assert "поставлено в очередь" in _query(enrich_location).get("notice", "")
+    assert enrich_location.startswith("/jobs")
+    jobs_before = (await client.get("/api/v1/jobs")).json()
+    enrich_job = next(job for job in jobs_before if job["type"] == "enrich_batch")
+    assert enrich_job["status"] == "queued"
+    assert enrich_job["payload"]["items"] == [{"entity_id": manual["id"]}]
+    assert enrich_job["payload"]["mode"] == "fill_empty"
+    jobs_page = await client.get("/jobs")
+    assert "Обогащение из провайдеров" in jobs_page.text
+    assert f"#{enrich_job['id']}" in jobs_page.text
+    assert "queued" in jobs_page.text
+
+    # Франшиза не имеет провайдеров.
+    franchise = await _create(client, category="franchise", title="Без провайдеров")
+    no_provider = await _post(client, f"/entity/{franchise['id']}/enrich")
+    no_provider_location = _location(no_provider)
+    assert "нет провайдеров" in _query(no_provider_location).get("error", "")
+
+    # Выполняем задание воркером.
+    await _run_next_job(client, "enrich_batch")
+    jobs_after = (await client.get("/api/v1/jobs")).json()
+    enrich_job_after = next(job for job in jobs_after if job["id"] == enrich_job["id"])
+    assert enrich_job_after["status"] == "succeeded", enrich_job_after
+    assert enrich_job_after["result"]["succeeded"] == 1
+    enriched_card = await client.get(f"/entity/{manual['id']}")
+    assert "Кобб — талантливый вор, крадущий идеи." in enriched_card.text
+    assert "Боевик, Фантастика" in enriched_card.text
+    assert "В ролях" in enriched_card.text
+    assert re.search(r'<img src="/media/[^"]+" class="poster-img poster-lg"', enriched_card.text)
+    jobs_page_after = await client.get("/jobs")
+    assert "succeeded" in jobs_page_after.text
+    assert "успешно: 1" in jobs_page_after.text
+
+    # ---- Загрузка эпизодов сериала по запросу ----
+    series_card = await client.get(f"/entity/{series_entity_id}")
+    assert "Эпизоды ещё не загружены" in series_card.text
+    assert "Сезонов" in series_card.text and "5" in series_card.text
+    series_episodes = await _post(
+        client,
+        f"/entity/{series_entity_id}/episodes",
+        {"season_numbers": "1", "download_media": "1"},
+    )
+    episodes_location = _location(series_episodes)
+    assert episodes_location.startswith("/jobs")
+    assert "на загрузку эпизодов" in _query(episodes_location).get("notice", "")
+    jobs_now = (await client.get("/api/v1/jobs")).json()
+    episodes_job = next(job for job in jobs_now if job["type"] == "load_episodes")
+    assert episodes_job["payload"] == {
+        "entity_id": series_entity_id,
+        "season_numbers": [1],
+        "download_media": True,
+    }
+    await _run_next_job(client, "load_episodes")
+    series_after = await client.get(f"/entity/{series_entity_id}")
+    assert "Сезон 1" in series_after.text
+    assert "Пилот" in series_after.text
+    assert "Кот в мешке" in series_after.text
+    assert "1x01" in series_after.text and "1x02" in series_after.text
+    assert "Эпизоды ещё не загружены" not in series_after.text
+    episode_match = re.search(r'<a href="/entity/(\d+)">Пилот</a>', series_after.text)
+    assert episode_match, series_after.text[:2000]
+    episode_page = await client.get(f"/entity/{episode_match.group(1)}")
+    assert episode_page.status_code == 200
+    assert "Первый эпизод" in episode_page.text
+    assert "2008" in episode_page.text
+    episode_detail = await _detail(client, int(episode_match.group(1)))
+    assert episode_detail["meta"]["season_number"] == 1
+    assert episode_detail["meta"]["episode_number"] == 1
+    # Эпизоды загружаются только для сериалов.
+    not_series = await _post(client, f"/entity/{film_entity_id}/episodes", {"season_numbers": "1"})
+    assert "только у сериала" in _query(_location(not_series)).get("error", "")
+
+    # Задание обогащения автосоздаёт сериал? Нет — проверяем, что задание эпизодов завершилось.
+    jobs_list = (await client.get("/api/v1/jobs")).json()
+    episodes_job_after = next(job for job in jobs_list if job["id"] == episodes_job["id"])
+    assert episodes_job_after["status"] == "succeeded", episodes_job_after
+    assert episodes_job_after["result"]["created"] == 2
+    jobs_page_done = await client.get("/jobs")
+    assert "Загрузка эпизодов" in jobs_page_done.text
+    assert "создано: 2" in jobs_page_done.text
+
+    # ---- Переиндексация ----
+    reindex = await _post(client, "/admin/reindex")
+    reindex_location = _location(reindex)
+    assert "переиндексацию" in _query(reindex_location).get("notice", "")
+    jobs_now = (await client.get("/api/v1/jobs")).json()
+    reindex_job = next(job for job in jobs_now if job["type"] == "reindex")
+    await _run_next_job(client, "reindex")
+    reindex_after = (await client.get(f"/api/v1/jobs/{reindex_job['id']}")).json()
+    assert reindex_after["status"] == "succeeded"
+    assert reindex_after["result"]["rebuilt"] >= 2
+    jobs_page_reindex = await client.get("/jobs")
+    assert "Переиндексация поиска" in jobs_page_reindex.text
+    assert f"пересобрано: {reindex_after['result']['rebuilt']}" in jobs_page_reindex.text
+
+    # ---- Удаление заданий ----
+    delete_job = await _post(client, f"/jobs/{reindex_job['id']}/delete")
+    assert _query(_location(delete_job)).get("notice") == "Задание удалено"
+    assert (await client.get(f"/api/v1/jobs/{reindex_job['id']}")).status_code == 404
+
+    async with get_sessionmaker()() as session:
+        job_row = await session.get(Job, episodes_job["id"])
+        assert job_row is not None
+        job_row.status = "running"
+        await session.commit()
+    running_delete = await _post(client, f"/jobs/{episodes_job['id']}/delete")
+    running_location = _location(running_delete)
+    assert "Нельзя удалить выполняющееся задание" in _query(running_location).get("error", "")
+    assert f"#{episodes_job['id']}" in (await client.get("/jobs")).text
+    # Возвращаем статус, чтобы удалить задание штатно.
+    async with get_sessionmaker()() as session:
+        job_row = await session.get(Job, episodes_job["id"])
+        assert job_row is not None
+        job_row.status = "failed"
+        await session.commit()
+    final_delete = await _post(client, f"/jobs/{episodes_job['id']}/delete")
+    assert _query(_location(final_delete)).get("notice") == "Задание удалено"
+
+    missing_job = await _post(client, "/jobs/99999/delete")
+    missing_job_location = _location(missing_job)
+    assert "не найдено" in _query(missing_job_location).get("error", "").lower()
+
+
+async def test_web_lists_categories_and_stats(client: AsyncClient) -> None:
+    film_a = await _create(client, category="film", title="Фильм А", year=2005, meta={"genres": ["Драма"]})
+    film_v = await _create(
+        client,
+        category="film",
+        title="Фильм В",
+        year=2020,
+        meta={"genres": ["Комедия"], "countries": ["Россия"]},
+    )
+
+    # ---- Списки ----
+    created = await _post(client, "/lists", {"name": "Лучшие фильмы", "description": "Подборка"})
+    created_location = _location(created)
+    assert _query(created_location).get("notice") == "Список создан"
+    assert "/lists/luchshie-filmy" in created_location
+    list_page = await client.get(created_location)
+    assert list_page.status_code == 200
+    assert "Лучшие фильмы" in list_page.text
+    assert "пользовательский" in list_page.text
+    assert "Список пуст." in list_page.text
+    custom_list = next(item for item in await _lists(client) if item["name"] == "Лучшие фильмы")
+    list_id = custom_list["id"]
+
+    add_item = await _post(
+        client,
+        f"/lists/{list_id}/items",
+        {
+            "next": f"/lists/{custom_list['slug']}",
+            "entity_ref": f"Фильм А — #{film_a['id']}",
+            "dated_at": "2024-03-01",
+        },
+    )
+    add_location = _location(add_item)
+    assert _query(add_location).get("notice") == "Добавлено в список"
+    list_with_item = await client.get(add_location)
+    assert _list_item_titles(list_with_item.text) == ["Фильм А"]
+    assert 'value="2024-03-01"' in list_with_item.text
+    assert "2005" in list_with_item.text
+    assert "Фильм · 2005" in list_with_item.text
+
+    add_second = await _post(
+        client,
+        f"/lists/{list_id}/items",
+        {"next": f"/lists/{custom_list['slug']}", "entity_ref": f"#{film_v['id']}", "dated_at": "2024-01-01"},
+    )
+    assert _query(_location(add_second)).get("notice") == "Добавлено в список"
+    by_title = await client.get(f"/lists/{custom_list['slug']}?sort=title")
+    assert _list_item_titles(by_title.text) == ["Фильм А", "Фильм В"]
+    by_dated_desc = await client.get(f"/lists/{custom_list['slug']}?sort=dated_desc")
+    assert _list_item_titles(by_dated_desc.text) == ["Фильм А", "Фильм В"]
+    by_dated_asc = await client.get(f"/lists/{custom_list['slug']}?sort=dated_asc")
+    assert _list_item_titles(by_dated_asc.text) == ["Фильм В", "Фильм А"]
+    by_year_desc = await client.get(f"/lists/{custom_list['slug']}?sort=year_desc")
+    assert _list_item_titles(by_year_desc.text) == ["Фильм В", "Фильм А"]
+    by_year_asc = await client.get(f"/lists/{custom_list['slug']}?sort=year_asc")
+    assert _list_item_titles(by_year_asc.text) == ["Фильм А", "Фильм В"]
+    # Неизвестная сортировка не ломает страницу.
+    bad_sort = await client.get(f"/lists/{custom_list['slug']}?sort=nope")
+    assert bad_sort.status_code == 200
+    assert _list_item_titles(bad_sort.text) == ["Фильм А", "Фильм В"]
+
+    date_change = await _post(
+        client,
+        f"/lists/{list_id}/items/{film_a['id']}/date",
+        {"next": f"/lists/{custom_list['slug']}", "dated_at": "2024-04-02"},
+    )
+    assert _query(_location(date_change)).get("notice") == "Дата обновлена"
+    assert 'value="2024-04-02"' in (await client.get(f"/lists/{custom_list['slug']}")).text
+    bad_date = await _post(
+        client,
+        f"/lists/{list_id}/items/{film_a['id']}/date",
+        {"next": f"/lists/{custom_list['slug']}", "dated_at": ""},
+    )
+    bad_date_location = _location(bad_date)
+    assert "Укажите дату" in _query(bad_date_location).get("error", "")
+    missing_item = await _post(
+        client,
+        f"/lists/{list_id}/items/99999/date",
+        {"next": f"/lists/{custom_list['slug']}", "dated_at": "2024-04-02"},
+    )
+    assert "не найдена" in _query(_location(missing_item)).get("error", "")
+
+    bad_add = await _post(
+        client,
+        f"/lists/{list_id}/items",
+        {"next": f"/lists/{custom_list['slug']}", "entity_ref": "мусор"},
+    )
+    assert "Выберите сущность" in _query(_location(bad_add)).get("error", "")
+
+    renamed = await _post(
+        client,
+        f"/lists/{list_id}/update",
+        {"name": "Лучшие фильмы 2", "description": "Новое описание"},
+    )
+    renamed_location = _location(renamed)
+    assert _query(renamed_location).get("notice") == "Список обновлён"
+    renamed_page = await client.get(renamed_location)
+    assert "Лучшие фильмы 2" in renamed_page.text
+    assert "Новое описание" in renamed_page.text
+
+    empty_list_create = await _post(client, "/lists", {"name": "  "})
+    assert "Укажите название списка" in _query(_location(empty_list_create)).get("error", "")
+    duplicate_list = await _post(client, "/lists", {"name": "Лучшие фильмы 2"})
+    assert "уже существует" in _query(_location(duplicate_list)).get("error", "")
+
+    remove_item = await _post(
+        client,
+        f"/lists/{list_id}/items/{film_v['id']}/remove",
+        {"next": f"/lists/{custom_list['slug']}"},
+    )
+    assert _query(_location(remove_item)).get("notice") == "Удалено из списка"
+    assert _list_item_titles((await client.get(f"/lists/{custom_list['slug']}")).text) == ["Фильм А"]
+    missing_remove = await _post(
+        client,
+        f"/lists/{list_id}/items/{film_v['id']}/remove",
+        {"next": f"/lists/{custom_list['slug']}"},
+    )
+    assert "не найдена" in _query(_location(missing_remove)).get("error", "")
+
+    # Системный список удалить нельзя.
+    system_lists = await _lists(client)
+    als_completed = next(item for item in system_lists if item["system_code"] == "completed")
+    system_delete = await _post(client, f"/lists/{als_completed['id']}/delete")
+    system_location = _location(system_delete)
+    assert "Системный список удалить нельзя" in _query(system_location).get("error", "")
+    assert "Системный список удалить нельзя" in (await client.get(system_location)).text
+
+    # Удаление пользовательского списка.
+    delete_list = await _post(client, f"/lists/{list_id}/delete")
+    delete_location = _location(delete_list)
+    assert _query(delete_location).get("notice") == "Список удалён"
+    assert (await client.get(f"/lists/{custom_list['slug']}")).status_code == 404
+    # Сущность осталась в базе.
+    assert (await client.get(f"/entity/{film_a['id']}")).status_code == 200
+
+    # ---- Категории ----
+    new_category = await _post(
+        client,
+        "/categories",
+        {
+            "name": "Компьютерные игры",
+            "section": "other",
+            "template": "franchise",
+            "description": "Игры и серии игр",
+        },
+    )
+    category_location = _location(new_category)
+    assert _query(category_location).get("notice") == "Категория создана"
+    categories_page = await client.get(category_location)
+    assert "Компьютерные игры" in categories_page.text
+    assert "пользовательская" in categories_page.text
+    custom_category = next(
+        item for item in (await _categories(client)).values() if item["name"] == "Компьютерные игры"
+    )
+    assert custom_category["slug"] == "kompyuternye-igry"
+    assert custom_category["is_system"] is False
+
+    # Создаём сущность в пользовательской категории через форму.
+    game = await _post(
+        client,
+        "/entity/new",
+        {
+            "category_id": str(custom_category["id"]),
+            "title": "Игра 1",
+            "year": "2023",
+            "meta__genres": "RPG, Фэнтези",
+            "meta__countries": "Япония",
+            "titles_text": "",
+            "external_ids_text": "",
+            "meta_extra": "",
+        },
+    )
+    game_location = _location(game)
+    game_id = _entity_id_from_location(game_location)
+    game_card = await client.get(game_location)
+    assert "Компьютерные игры" in game_card.text
+    assert "Франшиза" in game_card.text
+    assert "RPG, Фэнтези" in game_card.text
+    search_custom = await client.get("/search?category=kompyuternye-igry")
+    assert _card_titles(search_custom.text) == ["Игра 1"]
+
+    # Категорию с сущностями удалить нельзя.
+    blocked_delete = await _post(client, f"/categories/{custom_category['id']}/delete")
+    blocked_location = _location(blocked_delete)
+    assert "Нельзя удалить категорию, в которой есть сущности" in _query(blocked_location).get("error", "")
+    assert custom_category["name"] in (await client.get(blocked_location)).text
+
+    # Ошибки создания категории.
+    blank_category = await _post(client, "/categories", {"name": "", "section": "other", "template": "book"})
+    assert "Укажите название категории" in _query(_location(blank_category)).get("error", "")
+    bad_section = await _post(
+        client, "/categories", {"name": "Плохая", "section": "nope", "template": "book"}
+    )
+    assert "Неизвестный раздел" in _query(_location(bad_section)).get("error", "")
+    bad_template = await _post(
+        client, "/categories", {"name": "Плохая", "section": "other", "template": "nope"}
+    )
+    assert "Неизвестный шаблон" in _query(_location(bad_template)).get("error", "")
+    duplicate_category = await _post(
+        client, "/categories", {"name": "Компьютерные игры", "section": "other", "template": "franchise"}
+    )
+    assert "уже существует" in _query(_location(duplicate_category)).get("error", "")
+
+    # Удаляем сущность и категорию.
+    assert _query(_location(await _post(client, f"/entity/{game_id}/delete"))).get("notice")
+    deleted_category = await _post(client, f"/categories/{custom_category['id']}/delete")
+    assert _query(_location(deleted_category)).get("notice") == "Категория удалена"
+    assert 'href="/search?category=kompyuternye-igry"' not in (await client.get("/categories")).text
+    assert all(cat["name"] != "Компьютерные игры" for cat in (await _categories(client)).values())
+
+    # ---- Статистика ----
+    await client.put(f"/api/v1/entities/{film_a['id']}/rating", json={"score": 9})
+    system_lists = await _lists(client)
+    completed_list = next(item for item in system_lists if item["system_code"] == "completed")
+    added = await client.post(
+        f"/api/v1/lists/{completed_list['id']}/items",
+        json={"entity_id": film_a["id"], "dated_at": "2024-01-10"},
+    )
+    assert added.status_code in {200, 201}, added.text
+    await _post(
+        client,
+        f"/entity/{film_a['id']}/reviews",
+        {"next": f"/entity/{film_a['id']}", "body": "Хороший фильм."},
+    )
+
+    stats = await client.get("/stats")
+    assert stats.status_code == 200
+    stats_html = stats.text
+    assert "Статистика" in stats_html
+    assert "По разделам" in stats_html
+    assert "Кино и аниме" in stats_html
+    assert "По категориям" in stats_html
+    assert 'href="/search?category=film"' in stats_html
+    assert "Популярные жанры" in stats_html
+    assert 'href="/search?genre=' in stats_html
+    assert "По годам" in stats_html
+    assert 'href="/search?year_from=2005&year_to=2005"' in stats_html
+    assert "Недавно добавленные" in stats_html
+    assert "Фильм В" in stats_html  # недавние карточки
+    assert "9" in stats_html  # оценка / количество
+    assert "Фильм А" in stats_html and "Фильм В" in stats_html
+    stats_api = (await client.get("/api/v1/stats")).json()
+    assert stats_api["total_entities"] == 2
+    assert stats_api["total_reviews"] == 1
+    assert stats_api["rating"]["rated_count"] == 1
+    assert stats_api["rating"]["average"] == 9.0
+    # Ссылка на категорию из статистики действительно фильтрует.
+    linked = await client.get("/search?category=film")
+    assert set(_card_titles(linked.text)) == {"Фильм А", "Фильм В"}
+
+
+async def test_web_search_filters_fuzzy_and_pagination(client: AsyncClient) -> None:
+    film_a = await _create(client, category="film", title="Фильм А", year=2005, meta={"genres": ["Драма"]})
+    await _create(client, category="anime-film", title="Аниме Б", year=2010, meta={"genres": ["Драма"]})
+    film_v = await _create(client, category="film", title="Фильм В", year=2020, meta={"genres": ["Комедия"]})
+    await _create(client, category="book", title="Книга Г", year=1984, meta={"genres": ["Драма"]})
+    await _create(
+        client,
+        category="film",
+        title="Звёздные войны: Новая надежда",
+        year=1977,
+        meta={"genres": ["Фантастика"]},
+    )
+    await client.put(f"/api/v1/entities/{film_a['id']}/rating", json={"score": 9})
+    await client.put(f"/api/v1/entities/{film_v['id']}/rating", json={"score": 5})
+    system_lists = await _lists(client)
+    completed = next(item for item in system_lists if item["system_code"] == "completed")
+    added = await client.post(f"/api/v1/lists/{completed['id']}/items", json={"entity_id": film_a["id"]})
+    assert added.status_code in {200, 201}, added.text
+
+    async def titles(path: str, **params: Any) -> list[str]:
+        response = await client.get(path, params=params)
+        assert response.status_code == 200, f"{path} {params}: {response.text[:300]}"
+        return _card_titles(response.text)
+
+    # Текстовый поиск по названию.
+    assert set(await titles("/search", q="Надежда")) == {"Звёздные войны: Новая надежда"}
+    # Поиск по слову из категории («Фильм») находит и фильмы, и аниме-фильмы.
+    assert set(await titles("/search", q="Фильм")) == {
+        "Фильм А",
+        "Фильм В",
+        "Звёздные войны: Новая надежда",
+        "Аниме Б",
+    }
+    # Поиск по жанру из метаданных.
+    assert set(await titles("/search", q="Драма")) == {"Фильм А", "Аниме Б", "Книга Г"}
+    # Точная категория «Фильм» не включает аниме и книги.
+    assert set(await titles("/search", category="film")) == {
+        "Фильм А",
+        "Фильм В",
+        "Звёздные войны: Новая надежда",
+    }
+    assert set(await titles("/search", category="anime-film")) == {"Аниме Б"}
+    # Раздел video включает фильмы и аниме, но не книги.
+    assert set(await titles("/search", section="video")) == {
+        "Фильм А",
+        "Фильм В",
+        "Аниме Б",
+        "Звёздные войны: Новая надежда",
+    }
+    assert set(await titles("/search", section="books")) == {"Книга Г"}
+    empty_music = await client.get("/search?section=music")
+    assert "Ничего не найдено." in empty_music.text
+    assert "Найдено: 0" in empty_music.text
+    # Год, жанр, страна.
+    assert set(await titles("/search", category="film", year_from=2000, year_to=2010)) == {"Фильм А"}
+    assert set(await titles("/search", genre="Комедия")) == {"Фильм В"}
+    assert set(await titles("/search", country="США")) == set()
+    country_entity = await _create(
+        client, category="film", title="Страна США", year=2001, meta={"countries": ["США"]}
+    )
+    assert set(await titles("/search", country="США")) == {"Страна США"}
+    await _post(client, f"/entity/{country_entity['id']}/delete")
+    # Список.
+    assert set(await titles("/search", list="completed")) == {"Фильм А"}
+    # Оценки.
+    assert set(await titles("/search", rated="yes")) == {"Фильм А", "Фильм В"}
+    assert set(await titles("/search", rated="no")) == {
+        "Аниме Б",
+        "Книга Г",
+        "Звёздные войны: Новая надежда",
+    }
+    assert set(await titles("/search", min_rating=8)) == {"Фильм А"}
+    # Нечёткий поиск с опечаткой.
+    assert "Звёздные войны: Новая надежда" in await titles("/search", q="звезадные")
+    # Сортировки.
+    assert await titles("/search", sort="year_desc") == [
+        "Фильм В",
+        "Аниме Б",
+        "Фильм А",
+        "Книга Г",
+        "Звёздные войны: Новая надежда",
+    ]
+    assert await titles("/search", sort="year_asc") == [
+        "Звёздные войны: Новая надежда",
+        "Книга Г",
+        "Фильм А",
+        "Аниме Б",
+        "Фильм В",
+    ]
+    rating_sorted = await titles("/search", sort="rating_desc")
+    assert rating_sorted[:2] == ["Фильм А", "Фильм В"]
+    # Неизвестная сортировка сбрасывается на релевантность, страница не падает.
+    assert set(await titles("/search", sort="bogus")) == {
+        "Фильм А",
+        "Фильм В",
+        "Аниме Б",
+        "Книга Г",
+        "Звёздные войны: Новая надежда",
+    }
+
+    # HTML фильтров: значения сохраняются, есть сброс.
+    filtered = await client.get("/search?category=film&rated=yes&sort=rating_desc")
+    assert 'value="Фильм"' not in filtered.text  # slug в option value
+    assert 'value="film" selected' in filtered.text
+    assert 'value="yes" selected' in filtered.text
+    assert 'value="rating_desc" selected' in filtered.text
+    assert "Сбросить фильтры" in filtered.text
+    assert 'href="/search"' in filtered.text
+    # Поиск из шапки подставляет q в поле.
+    searched = await client.get("/search", params={"q": "Фильм А"})
+    assert 'value="Фильм А"' in searched.text
+    assert _card_titles(searched.text)
+
+    # Пустой результат.
+    nothing = await client.get("/search", params={"q": "Ничего такого"})
+    assert "Ничего не найдено." in nothing.text
+    assert "Найдено: 0" in nothing.text
+    assert _card_titles(nothing.text) == []
+
+    # ---- Пагинация ----
+    for index in range(1, 26):
+        await _create(
+            client,
+            category="film",
+            title=f"Массовый фильм {index}",
+            year=1990 + index,
+            meta={"genres": ["Массовое"]},
+            force=True,
+        )
+    page1 = await client.get("/search", params={"q": "Массовый", "sort": "title", "page": 1})
+    assert page1.status_code == 200
+    page1_titles = _card_titles(page1.text)
+    assert len(page1_titles) == 24
+    assert "Найдено: 25" in page1.text
+    assert "page=2" in page1.text
+    assert 'aria-current="page"' in page1.text
+    page2 = await client.get("/search", params={"q": "Массовый", "sort": "title", "page": 2})
+    assert page2.status_code == 200
+    page2_titles = _card_titles(page2.text)
+    assert len(page2_titles) == 1
+    assert set(page1_titles) | set(page2_titles) == {f"Массовый фильм {index}" for index in range(1, 26)}
+    assert not (set(page1_titles) & set(page2_titles))
+    assert "Найдено: 25" in page2.text
+    # Страница за пределами диапазона отдаёт пустой результат без ошибки.
+    far_page = await client.get("/search", params={"q": "Массовый", "page": 99})
+    assert far_page.status_code == 200
+    assert _card_titles(far_page.text) == []
+    # Некорректные числовые параметры игнорируются.
+    garbage = await client.get("/search?year_from=abc&year_to=&min_rating=xyz&page=0")
+    assert garbage.status_code == 200
+
+
+async def test_web_merge_route(client: AsyncClient) -> None:
+    source = await _create(client, category="film", title="Дубликат фильма", year=2001)
+    target = await _create(
+        client,
+        category="film",
+        title="Оригинальный фильм",
+        year=2001,
+        description="Описание цели.",
+    )
+    await _relate(client, source["id"], "related_to", target["id"])
+    # Нельзя объединить с самим собой.
+    self_merge = await _post(client, f"/entity/{source['id']}/merge", {"target_ref": f"#{source['id']}"})
+    self_location = _location(self_merge)
+    assert "самой собой" in _query(self_location).get("error", "")
+    bad_ref = await _post(client, f"/entity/{source['id']}/merge", {"target_ref": "не id"})
+    assert _query(_location(bad_ref)).get("error")
+
+    edit_page = await client.get(f"/entity/{source['id']}/edit")
+    assert "Объединить с другой сущностью" in edit_page.text
+    merged = await _post(client, f"/entity/{source['id']}/merge", {"target_ref": f"#{target['id']}"})
+    merged_location = _location(merged)
+    assert _query(merged_location).get("notice") == "Сущности объединены"
+    assert merged_location.startswith(f"/entity/{target['id']}")
+    assert (await client.get(f"/entity/{source['id']}")).status_code == 404
+    target_detail = await _detail(client, target["id"])
+    assert target_detail["title"] == "Оригинальный фильм"
+    # Связь-петля source→target после объединения не должна превратиться в самосвязь.
+    assert all(rel["entity"]["id"] != target["id"] for rel in target_detail["relations"])

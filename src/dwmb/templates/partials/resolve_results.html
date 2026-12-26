@@ -1,0 +1,67 @@
+{% if resolve_error %}
+  <div class="alert alert-danger mb-0" role="alert">{{ resolve_error }}</div>
+{% endif %}
+{% if problems %}
+  <div class="alert alert-warning small" role="alert">
+    <strong>Проблемы в строках:</strong>
+    <ul class="mb-0 mt-1">
+      {% for problem in problems %}<li>{{ problem }}</li>{% endfor %}
+    </ul>
+  </div>
+{% endif %}
+
+{% if result %}
+  {% for entry in result["items"] %}
+  <div class="resolve-entry card-panel mb-3">
+    <div class="d-flex flex-wrap align-items-baseline gap-2 mb-2">
+      <strong>{{ entry.query }}</strong>
+      {% if entry.year %}<span class="muted small">{{ entry.year }}</span>{% endif %}
+      {% if entry.item.category_id %}<span class="chip">категория #{{ entry.item.category_id }}</span>{% endif %}
+      {% if entry.errors %}
+        <span class="text-warning small ms-auto">{{ entry.errors|join("; ") }}</span>
+      {% endif %}
+    </div>
+    {% if entry.candidates %}
+      <div class="candidates-list">
+        {% for cand in entry.candidates %}
+        <div class="candidate-card{% if entry.suggested and entry.suggested.provider == cand.provider and entry.suggested.external_id == cand.external_id %} candidate-suggested{% endif %}">
+          {% if cand.image_url %}
+            <img src="{{ cand.image_url }}" class="candidate-poster" alt="" loading="lazy" referrerpolicy="no-referrer">
+          {% else %}
+            <span class="candidate-poster poster-placeholder">{{ cand.title[:1] }}</span>
+          {% endif %}
+          <div class="candidate-body">
+            <div class="candidate-title">
+              {{ cand.title }}
+              {% if entry.suggested and entry.suggested.provider == cand.provider and entry.suggested.external_id == cand.external_id %}
+                <span class="chip chip-ok">рекомендуется · {{ "%.2f"|format(entry.suggested.match_confidence) }}</span>
+              {% endif %}
+            </div>
+            <div class="muted small">
+              {% if cand.year %}{{ cand.year }} · {% endif %}{% if cand.subtitle %}{{ cand.subtitle }} · {% endif %}
+              <span class="chip">{{ cand.provider }}</span>
+              {% if cand.template %}<span class="chip">{{ TEMPLATE_LABELS.get(cand.template, cand.template) }}</span>{% endif %}
+              <span class="font-monospace">{{ cand.external_id }}</span>
+            </div>
+          </div>
+          <form method="post" action="/import/apply" class="candidate-actions">
+            <input type="hidden" name="provider" value="{{ cand.provider }}">
+            <input type="hidden" name="external_id" value="{{ cand.external_id }}">
+            {% if entry.item.category_id %}<input type="hidden" name="category_id" value="{{ entry.item.category_id }}">{% endif %}
+            <input type="hidden" name="mode" value="fill_empty">
+            <label class="form-check form-check-inline small mb-0">
+              <input type="checkbox" name="download_media" value="1" class="form-check-input" checked> обложка
+            </label>
+            <button type="submit" class="btn btn-sm btn-accent">Импортировать</button>
+          </form>
+        </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="muted small mb-0">Кандидаты не найдены.</p>
+    {% endif %}
+  </div>
+  {% else %}
+    <p class="muted mb-0">Нет строк для обработки.</p>
+  {% endfor %}
+{% endif %}

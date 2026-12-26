@@ -1,0 +1,666 @@
+from __future__ import annotations
+
+import io
+import json
+from typing import Any
+
+import httpx
+import pytest
+from httpx import AsyncClient
+from PIL import Image
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from dwmb.config import get_settings
+from dwmb.db.models import SourceRecord
+from dwmb.db.session import get_sessionmaker
+from dwmb.providers.base import ProviderError
+from dwmb.providers.books import GoogleBooksProvider, OpenLibraryProvider
+from dwmb.providers.musicbrainz import MusicBrainzProvider
+from dwmb.providers.tmdb import TmdbProvider
+from dwmb.services import enrichment
+from dwmb.services.entities import get_entity_detail
+from dwmb.services.jobs import claim_next_job, execute_job
+
+PNG_BYTES = io.BytesIO()
+Image.new("RGB", (60, 90), (25, 120, 200)).save(PNG_BYTES, "PNG")
+PNG_DATA = PNG_BYTES.getvalue()
+
+
+def _json(payload: Any, status: int = 200) -> httpx.Response:
+    return httpx.Response(
+        status, content=json.dumps(payload).encode(), headers={"content-type": "application/json"}
+    )
+
+
+def _image() -> httpx.Response:
+    return httpx.Response(200, content=PNG_DATA, headers={"content-type": "image/png"})
+
+
+MOVIE = {
+    "id": 27205,
+    "title": "Начало",
+    "original_title": "Inception",
+    "original_language": "en",
+    "overview": "Кобб — талантливый вор, крадущий идеи.",
+    "release_date": "2010-07-15",
+    "poster_path": "/poster.jpg",
+    "vote_average": 8.4,
+    "vote_count": 36000,
+    "runtime": 148,
+    "genres": [{"name": "Боевик"}, {"name": "Фантастика"}],
+    "production_countries": [{"name": "США"}, {"name": "Великобритания"}],
+    "spoken_languages": [{"english_name": "English"}],
+    "production_companies": [{"name": "Warner Bros."}],
+    "external_ids": {"imdb_id": "tt1375666"},
+    "alternative_titles": {"titles": [{"title": "Inception", "iso_3166_1": "US"}]},
+    "credits": {
+        "crew": [
+            {"id": 525, "name": "Кристофер Нолан", "department": "Directing", "job": "Director"},
+            {"id": 525, "name": "Кристофер Нолан", "department": "Writing", "job": "Writer"},
+        ],
+        "cast": [
+            {"id": 6193, "name": "Леонардо ДиКаприо", "character": "Дом Кобб", "order": 0},
+            {"id": 24045, "name": "Джозеф Гордон-Левитт", "character": "Артур", "order": 1},
+        ],
+    },
+}
+
+TV = {
+    "id": 1396,
+    "name": "Во все тяжкие",
+    "original_name": "Breaking Bad",
+    "original_language": "en",
+    "overview": "Учитель химии становится наркобароном.",
+    "first_air_date": "2008-01-20",
+    "last_air_date": "2013-09-29",
+    "status": "Ended",
+    "poster_path": "/tv.jpg",
+    "vote_average": 8.9,
+    "vote_count": 14000,
+    "number_of_seasons": 5,
+    "number_of_episodes": 62,
+    "episode_run_time": [47],
+    "genres": [{"name": "Драма"}, {"name": "Криминал"}],
+    "origin_country": ["US"],
+    "spoken_languages": [{"english_name": "English"}],
+    "networks": [{"name": "AMC"}],
+    "external_ids": {"imdb_id": "tt0903747"},
+    "alternative_titles": {"results": []},
+    "created_by": [{"id": 66633, "name": "Винс Гиллиган"}],
+    "credits": {
+        "crew": [],
+        "cast": [{"id": 17419, "name": "Брайан Крэнстон", "character": "Уолтер Уайт", "order": 0}],
+    },
+}
+
+
+def mock_handler(request: httpx.Request) -> httpx.Response:
+    host = request.url.host
+    path = request.url.path
+    if host == "image.tmdb.org":
+        return _image()
+    if host == "api.themoviedb.org":
+        if path == "/3/search/movie":
+            query = request.url.params.get("query", "")
+            if "Ничего" in query:
+                return _json({"page": 1, "results": []})
+            return _json({"page": 1, "results": [MOVIE]})
+        if path == "/3/search/tv":
+            return _json({"page": 1, "results": [TV]})
+        if path == "/3/movie/27205":
+            return _json(MOVIE)
+        if path == "/3/movie/999":
+            return _json({"status_message": "Not found"}, status=404)
+        if path == "/3/tv/1396":
+            return _json(TV)
+        if path == "/3/tv/1396/season/1":
+            return _json(
+                {
+                    "name": "Сезон 1",
+                    "episodes": [
+                        {
+                            "episode_number": 1,
+                            "name": "Пилот",
+                            "overview": "Первый эпизод",
+                            "air_date": "2008-01-20",
+                            "runtime": 58,
+                            "still_path": "/still1.jpg",
+                        },
+                        {
+                            "episode_number": 2,
+                            "name": "Кот в мешке",
+                            "overview": "Второй эпизод",
+                            "air_date": "2008-01-27",
+                            "runtime": 48,
+                            "still_path": None,
+                        },
+                    ],
+                }
+            )
+        return _json({"status_message": "unexpected"}, status=500)
+    if host == "coverartarchive.org":
+        return _image()
+    if host == "musicbrainz.org":
+        if path == "/ws/2/release/rel-1":
+            return _json(
+                {
+                    "id": "rel-1",
+                    "title": "Random Access Memories",
+                    "date": "2013-05-17",
+                    "status": "Official",
+                    "artist-credit": [
+                        {
+                            "name": "Daft Punk",
+                            "artist": {"id": "artist-1", "name": "Daft Punk", "sort-name": "Daft Punk"},
+                        }
+                    ],
+                    "release-group": {"id": "group-1", "primary-type": "Album", "secondary-types": []},
+                    "genres": [{"name": "electronic", "count": 3}, {"name": "funk", "count": 1}],
+                    "label-info": [{"label": {"name": "Columbia"}}],
+                    "media": [
+                        {
+                            "position": 1,
+                            "tracks": [
+                                {
+                                    "title": "Give Life Back to Music",
+                                    "number": "1",
+                                    "length": 265000,
+                                    "recording": {
+                                        "id": "rec-1",
+                                        "title": "Give Life Back to Music",
+                                        "length": 265000,
+                                    },
+                                },
+                                {
+                                    "title": "The Game of Love",
+                                    "number": "2",
+                                    "length": 322000,
+                                    "recording": {
+                                        "id": "rec-2",
+                                        "title": "The Game of Love",
+                                        "length": 322000,
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                }
+            )
+        if path == "/ws/2/release/rel-2":
+            return _json(
+                {
+                    "id": "rel-2",
+                    "title": "Discovery",
+                    "date": "2001-02-26",
+                    "status": "Official",
+                    "artist-credit": [
+                        {
+                            "name": "Daft Punk",
+                            "artist": {"id": "artist-1", "name": "Daft Punk", "sort-name": "Daft Punk"},
+                        }
+                    ],
+                    "release-group": {"id": "group-2", "primary-type": "Album", "secondary-types": []},
+                    "genres": [{"name": "electronic", "count": 5}],
+                    "label-info": [{"label": {"name": "Virgin"}}],
+                    "media": [
+                        {
+                            "position": 1,
+                            "tracks": [
+                                {
+                                    "title": "One More Time",
+                                    "number": "1",
+                                    "length": 320000,
+                                    "recording": {"id": "rec-9", "title": "One More Time", "length": 320000},
+                                },
+                                {
+                                    "title": "Give Life Back to Music",
+                                    "number": "2",
+                                    "length": 265000,
+                                    "recording": {
+                                        "id": "rec-1",
+                                        "title": "Give Life Back to Music",
+                                        "length": 265000,
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                }
+            )
+        return _json({"error": "unexpected"}, status=404)
+    if host == "openlibrary.org":
+        if path == "/works/OL123W.json":
+            return _json(
+                {
+                    "title": "1984",
+                    "description": {"value": "Роман-антиутопия."},
+                    "subjects": ["Dystopia", "Totalitarianism", "Science fiction"],
+                    "covers": [42],
+                    "first_publish_date": "1949",
+                    "authors": [{"author": {"key": "/authors/OL1A"}}],
+                }
+            )
+        if path == "/authors/OL1A.json":
+            return _json({"name": "Джордж Оруэлл"})
+        return _json({"error": "unexpected"}, status=404)
+    if host in {"covers.openlibrary.org", "books.google.com"}:
+        return _image()
+    if host == "www.googleapis.com":
+        if path == "/books/v1/volumes/gb1":
+            return _json(
+                {
+                    "id": "gb1",
+                    "volumeInfo": {
+                        "title": "1984",
+                        "subtitle": "A Novel",
+                        "authors": ["George Orwell"],
+                        "description": "English description",
+                        "publishedDate": "1949-06-08",
+                        "publisher": "Secker & Warburg",
+                        "pageCount": 328,
+                        "language": "en",
+                        "categories": ["Fiction", "Dystopian"],
+                        "industryIdentifiers": [{"type": "ISBN_13", "identifier": "9780451524935"}],
+                        "imageLinks": {"thumbnail": "http://books.google.com/books/content?id=gb1"},
+                    },
+                }
+            )
+        return _json({"error": "unexpected"}, status=404)
+    return _json({"error": f"unexpected host {host}"}, status=500)
+
+
+def mock_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(mock_handler))
+
+
+def _settings(**updates: Any) -> Any:
+    return get_settings().model_copy(
+        update={"tmdb_api_key": "test-key", "omdb_api_key": "", "google_books_api_key": "", **updates}
+    )
+
+
+async def test_tmdb_provider_mapping() -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        provider = TmdbProvider(settings, client)
+        candidates = await provider.search("Начало", template="movie", limit=5)
+        assert [c.external_id for c in candidates] == ["movie:27205"]
+        assert candidates[0].title == "Начало"
+        assert candidates[0].year == 2010
+
+        movie = await provider.fetch("movie:27205")
+        assert movie.template == "movie"
+        assert movie.title == "Начало"
+        assert movie.year == 2010
+        assert movie.description and "Кобб" in movie.description
+        assert movie.meta["genres"] == ["Боевик", "Фантастика"]
+        assert movie.meta["runtime_minutes"] == 148
+        assert movie.meta["countries"] == ["США", "Великобритания"]
+        assert {e.provider for e in movie.external_ids} == {"tmdb", "imdb"}
+        assert [t.title for t in movie.titles] == ["Inception"]
+        by_type: dict[str, int] = {}
+        for rel in movie.related:
+            by_type[rel.relation_type] = by_type.get(rel.relation_type, 0) + 1
+        assert by_type == {"directed_by": 1, "written_by": 1, "starring": 2}
+
+        tv = await provider.fetch("tv:1396", template="series")
+        assert tv.template == "series"
+        assert tv.end_year == 2013
+        assert tv.meta["seasons_count"] == 5
+        assert tv.meta["network"] == "AMC"
+        assert any(rel.relation_type == "written_by" and rel.title == "Винс Гиллиган" for rel in tv.related)
+
+        _, season, episodes = await provider.fetch_tv_season("tv:1396", 1)
+        assert season == 1
+        assert [ep.external_id for ep in episodes] == ["episode:1396:1:1", "episode:1396:1:2"]
+        assert episodes[0].meta["season_number"] == 1
+        assert episodes[0].title == "Пилот"
+
+
+async def test_apply_tmdb_creates_people_media_and_protects_manual(db_session: AsyncSession) -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        entity, report = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="tmdb",
+            external_id="movie:27205",
+            category="film",
+            client=client,
+        )
+        assert report["action"] == "created"
+        assert report["related_entities_created"] == 3
+        assert report["relations_created"] == 4
+        assert report["media_path"].startswith("posters/")
+
+        detail = await get_entity_detail(db_session, entity.id)
+        assert detail.title == "Начало"
+        assert detail.template == "movie"
+        assert detail.meta["genres"] == ["Боевик", "Фантастика"]
+        assert {e.provider for e in detail.external_ids} == {"tmdb", "imdb"}
+        assert len(detail.media) == 1
+        poster_path = settings.media_dir / detail.media[0].path
+        assert poster_path.is_file()
+        assert poster_path.read_bytes() == PNG_DATA
+        assert detail.media[0].thumbnail_path
+        assert (settings.media_dir / detail.media[0].thumbnail_path).is_file()
+        relations = {(r.relation_type, r.entity.title) for r in detail.relations}
+        assert ("directed_by", "Кристофер Нолан") in relations
+        assert ("starring", "Леонардо ДиКаприо") in relations
+        assert len(detail.relations) == 4
+        starring = next(r for r in detail.relations if r.relation_type == "starring")
+        assert starring.attributes.get("character") in {"Дом Кобб", "Артур"}
+        # Кэш сырого ответа.
+        assert await db_session.scalar(select(func.count(SourceRecord.id))) == 1
+
+        # Ручное значение защищено при fill_empty.
+        entity.description = "Моё описание"
+        entity.meta["genres"] = ["Мой жанр"]
+        await db_session.commit()
+        async with mock_client() as client2:
+            _, report2 = await enrichment.apply_provider_item(
+                db_session,
+                settings,
+                provider_name="tmdb",
+                external_id="movie:27205",
+                entity_id=entity.id,
+                mode="fill_empty",
+                client=client2,
+            )
+        assert report2["action"] == "updated"
+        assert report2["related_entities_created"] == 0
+        assert report2["relations_created"] == 0
+        assert report2["relations_existing"] == 4
+        refreshed = await get_entity_detail(db_session, entity.id)
+        assert refreshed.description == "Моё описание"
+        assert refreshed.meta["genres"] == ["Мой жанр"]
+
+        # overwrite заменяет описание и метаданные провайдера.
+        async with mock_client() as client3:
+            _, report3 = await enrichment.apply_provider_item(
+                db_session,
+                settings,
+                provider_name="tmdb",
+                external_id="movie:27205",
+                entity_id=entity.id,
+                mode="overwrite",
+                client=client3,
+            )
+        assert "description" in report3["updated_fields"]
+        overwritten = await get_entity_detail(db_session, entity.id)
+        assert overwritten.description and "Кобб" in overwritten.description
+        assert overwritten.meta["genres"] == ["Боевик", "Фантастика"]
+        assert len(overwritten.media) == 1
+
+
+async def test_apply_album_songs_artist_and_reuse(db_session: AsyncSession) -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        album, report = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="musicbrainz",
+            external_id="rel-1",
+            category="album",
+            client=client,
+        )
+    assert report["action"] == "created"
+    assert report["related_entities_created"] == 3
+    assert report["relations_created"] == 3
+    detail = await get_entity_detail(db_session, album.id)
+    assert detail.title == "Random Access Memories"
+    assert detail.year == 2013
+    assert detail.meta["genres"] == ["electronic", "funk"]
+    assert detail.meta["label"] == "Columbia"
+    assert detail.meta["track_count"] == 2
+    assert detail.meta["duration_minutes"] == 10
+    assert len(detail.media) == 1
+    assert detail.meta["album_type"] == "Album"
+    by_type = {r.relation_type: r for r in detail.relations}
+    assert by_type["performed_by"].entity.title == "Daft Punk"
+    songs = sorted(
+        [r for r in detail.relations if r.relation_type == "contains"], key=lambda r: r.position or 0
+    )
+    assert [s.entity.title for s in songs] == ["Give Life Back to Music", "The Game of Love"]
+    assert songs[0].attributes == {"disc_number": 1, "track_number": 1, "duration_seconds": 265}
+    assert songs[1].attributes["track_number"] == 2
+    song_detail = await get_entity_detail(db_session, songs[0].entity.id)
+    assert song_detail.meta["duration_seconds"] == 265
+    assert song_detail.relations[0].direction == "in"
+    assert song_detail.relations[0].relation_type == "contains"
+
+    # Второй альбом: артист и трек rec-1 переиспользуются, новый только трек rec-9.
+    async with mock_client() as client2:
+        _, report2 = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="musicbrainz",
+            external_id="rel-2",
+            category="album",
+            client=client2,
+        )
+    assert report2["action"] == "created"
+    assert report2["related_entities_created"] == 1
+    assert report2["relations_created"] == 3
+    # Артист и песня rec-1 не задублированы: 2 альбома + 3 песни + 1 артист.
+    assert await db_session.scalar(select(func.count(SourceRecord.id))) == 2
+
+
+async def test_apply_book_and_enrich_with_google_books(db_session: AsyncSession) -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        book, report = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="openlibrary",
+            external_id="OL123W",
+            category="book",
+            client=client,
+        )
+    assert report["action"] == "created"
+    assert report["related_entities_created"] == 1
+    assert report["media_path"]
+    detail = await get_entity_detail(db_session, book.id)
+    assert detail.title == "1984"
+    assert detail.year == 1949
+    assert detail.meta["genres"][:3] == ["Dystopia", "Totalitarianism", "Science fiction"]
+    relations = {(r.relation_type, r.entity.title) for r in detail.relations}
+    assert relations == {("authored_by", "Джордж Оруэлл")}
+
+    # Заполняем пустые поля из Google Books, не перезаписывая описание Open Library.
+    async with mock_client() as client2:
+        _, report2 = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="googlebooks",
+            external_id="gb1",
+            entity_id=book.id,
+            mode="fill_empty",
+            download_media=False,
+            client=client2,
+        )
+    assert report2["action"] == "updated"
+    enriched = await get_entity_detail(db_session, book.id)
+    assert enriched.description and "антиутопия" in enriched.description
+    assert enriched.meta["pages"] == 328
+    assert enriched.meta["isbn"] == "9780451524935"
+    assert enriched.meta["publisher"] == "Secker & Warburg"
+    assert "googlebooks" in {e.provider for e in enriched.external_ids}
+    assert enriched.meta["genres"][:3] == ["Dystopia", "Totalitarianism", "Science fiction"]
+
+
+async def test_openlibrary_and_googlebooks_providers_mapping() -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        ol = OpenLibraryProvider(settings, client)
+        book = await ol.fetch("OL123W")
+        assert book.title == "1984"
+        assert book.year == 1949
+        assert book.meta["genres"][0] == "Dystopia"
+        assert book.related[0].title == "Джордж Оруэлл"
+        assert book.related[0].relation_type == "authored_by"
+
+        gb = GoogleBooksProvider(settings, client)
+        gb_book = await gb.fetch("gb1")
+        assert gb_book.title == "1984"
+        assert gb_book.year == 1949
+        assert gb_book.meta["pages"] == 328
+        assert gb_book.meta["isbn"] == "9780451524935"
+        assert gb_book.image_url and gb_book.image_url.startswith("https://")
+        assert gb_book.titles[0].title == "A Novel"
+
+
+async def test_musicbrainz_provider_mapping() -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        mb = MusicBrainzProvider(settings, client)
+        album = await mb.fetch("rel-1", template="album")
+        assert album.template == "album"
+        assert album.title == "Random Access Memories"
+        assert album.meta["track_count"] == 2
+        assert album.image_url and album.image_url.endswith("/rel-1/front-500")
+        assert {r.template for r in album.related} == {"artist", "song"}
+        with pytest.raises(ProviderError):
+            await mb.fetch("rel-1")
+
+
+async def test_provider_search_api_and_apply_endpoint(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+
+    providers = (await client.get("/api/v1/providers")).json()
+    tmdb_info = next(p for p in providers if p["code"] == "tmdb")
+    assert tmdb_info["configured"] is True
+
+    search = await client.post(
+        "/api/v1/providers/search",
+        json={"query": "Начало", "category": "film", "provider": "tmdb", "limit": 5},
+    )
+    assert search.status_code == 200, search.text
+    data = search.json()
+    assert data["errors"] == []
+    assert [c["external_id"] for c in data["candidates"]] == ["movie:27205"]
+
+    applied = await client.post(
+        "/api/v1/providers/apply",
+        json={"provider": "tmdb", "external_id": "movie:27205", "category": "film"},
+    )
+    assert applied.status_code == 200, applied.text
+    body = applied.json()
+    assert body["entity"]["title"] == "Начало"
+    assert body["report"]["action"] == "created"
+    film_id = body["entity"]["id"]
+
+    # Сериал + загрузка эпизодов только по запросу.
+    series_resp = await client.post(
+        "/api/v1/providers/apply",
+        json={"provider": "tmdb", "external_id": "tv:1396", "category": "series"},
+    )
+    assert series_resp.status_code == 200, series_resp.text
+    series_id = series_resp.json()["entity"]["id"]
+    series_detail = (await client.get(f"/api/v1/entities/{series_id}")).json()
+    assert series_detail["meta"]["seasons_count"] == 5
+    # Эпизоды автоматически не загружаются (есть только связи с людьми).
+    assert not any(rel["relation_type"] == "contains" for rel in series_detail["relations"])
+
+    episodes_resp = await client.post(
+        "/api/v1/providers/load-episodes", json={"entity_id": series_id, "season_numbers": [1]}
+    )
+    assert episodes_resp.status_code == 200, episodes_resp.text
+    assert episodes_resp.json()["created"] == 2
+    series_after = (await client.get(f"/api/v1/entities/{series_id}")).json()
+    contained = sorted(
+        [r for r in series_after["relations"] if r["relation_type"] == "contains"],
+        key=lambda r: r["position"],
+    )
+    assert [r["entity"]["title"] for r in contained] == ["Пилот", "Кот в мешке"]
+    assert contained[0]["attributes"] == {"season_number": 1, "episode_number": 1}
+    episode_card = (await client.get(f"/api/v1/entities/{contained[0]['entity']['id']}")).json()
+    assert episode_card["template"] == "episode"
+    assert episode_card["meta"]["season_number"] == 1
+
+    # Повторная загрузка эпизодов идемпотентна.
+    repeat = await client.post(
+        "/api/v1/providers/load-episodes", json={"entity_id": series_id, "season_numbers": [1]}
+    )
+    assert repeat.json()["created"] == 0
+    assert repeat.json()["existing"] == 2
+
+    # Фоновая задача обогащения: ставим в очередь и обрабатываем как worker.
+    job_resp = await client.post(
+        "/api/v1/providers/enrich",
+        json={"items": [{"entity_id": film_id, "provider": "tmdb", "external_id": "movie:27205"}]},
+    )
+    assert job_resp.status_code == 202, job_resp.text
+    job_id = job_resp.json()["id"]
+    assert job_resp.json()["status"] == "queued"
+    async with get_sessionmaker()() as worker_session:
+        claimed = await claim_next_job(worker_session)
+        assert claimed is not None and claimed.id == job_id
+        finished = await execute_job(worker_session, settings, job_id)
+    assert finished.status == "succeeded", finished.error
+    assert finished.result and finished.result["succeeded"] == 1
+    job_check = (await client.get(f"/api/v1/jobs/{job_id}")).json()
+    assert job_check["status"] == "succeeded"
+
+
+async def test_import_batch_dry_run_commit_idempotent_and_resolve(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+
+    items = [
+        {"provider": "tmdb", "external_id": "movie:27205", "category": "film"},
+        {"provider": "tmdb", "external_id": "tv:1396", "category": "series"},
+    ]
+    dry = await client.post("/api/v1/import/batch", json={"items": items, "dry_run": True})
+    assert dry.status_code == 200, dry.text
+    dry_report = dry.json()
+    assert dry_report["dry_run"] is True
+    assert [i["action"] for i in dry_report["items"]] == ["create", "create"]
+    assert dry_report["items"][0]["title"] == "Начало"
+    assert dry_report["items"][0]["related_by_template"]["person"] == 4
+    assert (await client.get("/api/v1/search", params={"q": "Начало"})).json()["total"] == 0
+
+    commit = await client.post(
+        "/api/v1/import/batch",
+        json={"items": [*items, {"provider": "tmdb", "external_id": "movie:999", "category": "film"}]},
+    )
+    assert commit.status_code == 200, commit.text
+    report = commit.json()
+    assert report["created"] == 2
+    assert report["failed"] == 1
+    assert "404" in report["errors"][0]["error"]
+    assert (await client.get("/api/v1/search", params={"q": "Начало"})).json()["total"] == 1
+
+    # Повторный импорт обновляет, а не плодит дубли.
+    again = await client.post("/api/v1/import/batch", json={"items": items})
+    assert again.status_code == 200
+    assert again.json()["created"] == 0
+    assert again.json()["updated"] == 2
+    assert (await client.get("/api/v1/search", params={"q": "Начало"})).json()["total"] == 1
+
+    resolve = await client.post(
+        "/api/v1/import/resolve",
+        json={
+            "provider": "tmdb",
+            "items": [{"title": "Начало", "year": 2010, "category": "film"}],
+        },
+    )
+    assert resolve.status_code == 200, resolve.text
+    resolved = resolve.json()["items"][0]
+    assert resolved["suggested"]["external_id"] == "movie:27205"
+    assert resolved["suggested"]["match_confidence"] >= 0.9
+    assert resolved["candidates"][0]["provider"] == "tmdb"
+
+    nothing = await client.post(
+        "/api/v1/import/resolve",
+        json={"provider": "tmdb", "items": [{"title": "Ничего", "category": "film"}]},
+    )
+    assert nothing.json()["items"][0]["suggested"] is None

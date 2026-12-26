@@ -1,0 +1,1067 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import asdict
+from difflib import SequenceMatcher
+from functools import partial
+from typing import Any
+
+import httpx
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from dwmb.config import Settings
+from dwmb.db.models import (
+    Category,
+    Entity,
+    EntityRelation,
+    EntityTitle,
+    ExternalId,
+    SourceRecord,
+)
+from dwmb.domain import validate_relation_templates
+from dwmb.normalize import normalize_title
+from dwmb.providers import (
+    PROVIDER_INFO,
+    ProviderCandidate,
+    ProviderError,
+    build_provider,
+    make_http_client,
+    provider_configured,
+    providers_for_template,
+)
+from dwmb.providers.base import ProviderPayload, RelatedEntity
+from dwmb.providers.omdb import OmdbProvider
+from dwmb.providers.tmdb import TmdbProvider
+from dwmb.schemas import (
+    EntityCreate,
+    ExternalIdInput,
+    ImportBatchRequest,
+    ProviderApplyRequest,
+    ProviderSearchRequest,
+    ProviderSearchResponse,
+    ResolveImportRequest,
+    TitleInput,
+)
+from dwmb.schemas import ProviderCandidate as ProviderCandidateSchema
+from dwmb.services.entities import (
+    _normalize_external_inputs,
+    create_entity,
+    find_existing_by_external_id,
+    get_entity,
+    resolve_category,
+)
+from dwmb.services.errors import DomainError
+from dwmb.services.media import fetch_and_store_image
+from dwmb.services.search import refresh_search_document
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_CATEGORY_BY_TEMPLATE: dict[str, str] = {
+    "movie": "film",
+    "series": "series",
+    "episode": "episode",
+    "book": "book",
+    "audiobook": "audiobook",
+    "artist": "artist",
+    "album": "album",
+    "song": "song",
+    "person": "person",
+    "franchise": "franchise",
+}
+
+_LATER_YEAR_TOLERANCE = 1
+
+
+def _is_empty(value: Any) -> bool:
+    return value is None or value == "" or value == [] or value == {}
+
+
+def _unique_append(existing: list[Any], extra: list[Any]) -> list[Any]:
+    result = list(existing)
+    seen = {str(x).strip().casefold() for x in result}
+    for item in extra:
+        key = str(item).strip().casefold()
+        if key and key not in seen:
+            seen.add(key)
+            result.append(item)
+    return result
+
+
+async def _provider_search_impl(
+    session: AsyncSession,
+    settings: Settings,
+    data: ProviderSearchRequest,
+) -> ProviderSearchResponse:
+    template: str | None = data.template
+    if data.category_id is not None or data.category:
+        category = await resolve_category(session, data.category_id, data.category)
+        template = category.template
+    names: list[str]
+    if data.provider:
+        if data.provider not in PROVIDER_INFO:
+            raise DomainError(f"Неизвестный провайдер: {data.provider}")
+        if not PROVIDER_INFO[data.provider].searchable:
+            raise DomainError(f"Провайдер {data.provider} не поддерживает поиск сущностей")
+        names = [data.provider]
+    else:
+        names = providers_for_template(template)
+    if not names:
+        return ProviderSearchResponse(
+            query=data.query,
+            candidates=[],
+            errors=["Для этого типа сущностей нет внешних провайдеров поиска"],
+        )
+    candidates: list[ProviderCandidateSchema] = []
+    errors: list[str] = []
+    async with make_http_client(settings) as client:
+
+        async def run(name: str) -> list[ProviderCandidate]:
+            provider = build_provider(name, settings, client)
+            if not provider.is_configured():
+                raise ProviderError(
+                    f"{name}: провайдер не настроен (проверьте {PROVIDER_INFO[name].env_var})"
+                )
+            return await provider.search(data.query, template=template, limit=data.limit)
+
+        results = await asyncio.gather(*(run(name) for name in names), return_exceptions=True)
+        for name, result in zip(names, results, strict=True):
+            if isinstance(result, BaseException):
+                errors.append(str(result) or f"{name}: ошибка поиска")
+            else:
+                candidates.extend(ProviderCandidateSchema(**asdict(c)) for c in result)
+    # Провайдеры возвращают свои кандидаты; общий список ограничен в пределах лимита.
+    candidates = candidates[: max(data.limit, min(len(candidates), data.limit * max(1, len(names))))]
+    return ProviderSearchResponse(query=data.query, candidates=candidates, errors=errors)
+
+
+async def provider_search(
+    session: AsyncSession,
+    settings: Settings,
+    data: ProviderSearchRequest,
+) -> ProviderSearchResponse:
+    return await _provider_search_impl(session, settings, data)
+
+
+async def _load_titles(session: AsyncSession, entity_id: int) -> set[str]:
+    rows = await session.scalars(
+        select(EntityTitle.normalized_title).where(EntityTitle.entity_id == entity_id)
+    )
+    return set(rows.all())
+
+
+async def _add_missing_titles(
+    session: AsyncSession,
+    entity: Entity,
+    titles: list[tuple[str, str | None, str]],
+) -> int:
+    existing = await _load_titles(session, entity.id)
+    added = 0
+    for raw_title, language_code, title_type in titles:
+        title = (raw_title or "").strip()
+        if not title:
+            continue
+        norm = normalize_title(title)
+        if not norm or norm in existing:
+            continue
+        existing.add(norm)
+        session.add(
+            EntityTitle(
+                entity_id=entity.id,
+                title=title,
+                normalized_title=norm,
+                language_code=language_code,
+                title_type=title_type or "alternative",
+                is_primary=False,
+            )
+        )
+        added += 1
+    if added:
+        session.expire(entity, ["titles"])
+    return added
+
+
+async def _add_missing_external_ids(
+    session: AsyncSession,
+    entity: Entity,
+    external_ids: list[ExternalIdInput],
+    warnings: list[str],
+) -> int:
+    added = 0
+    for ext in _normalize_external_inputs(external_ids):
+        owner = await session.scalar(
+            select(ExternalId.entity_id).where(
+                ExternalId.provider == ext.provider, ExternalId.external_id == ext.external_id
+            )
+        )
+        if owner is not None:
+            if owner != entity.id:
+                warnings.append(
+                    f"Внешний ID {ext.provider}:{ext.external_id} уже привязан к сущности id={owner}"
+                )
+            continue
+        session.add(
+            ExternalId(entity_id=entity.id, provider=ext.provider, external_id=ext.external_id, url=ext.url)
+        )
+        added += 1
+    if added:
+        await session.flush()
+        session.expire(entity, ["external_ids"])
+    return added
+
+
+def _payload_external_inputs(payload: ProviderPayload) -> list[ExternalIdInput]:
+    return [
+        ExternalIdInput(provider=item.provider, external_id=item.external_id, url=item.url)
+        for item in payload.all_external_ids()
+    ]
+
+
+def _merge_meta(existing: dict[str, Any], incoming: dict[str, Any], *, overwrite: bool) -> list[str]:
+    changed: list[str] = []
+    for key, value in incoming.items():
+        if _is_empty(value):
+            continue
+        if key == "external_ratings":
+            existing_ratings = existing.get(key)
+            current: list[Any] = list(existing_ratings) if isinstance(existing_ratings, list) else []
+            merged = _unique_append(current, list(value) if isinstance(value, list) else [value])
+            if merged != existing.get(key):
+                existing[key] = merged
+                changed.append(key)
+            continue
+        if (overwrite or _is_empty(existing.get(key))) and existing.get(key) != value:
+            existing[key] = value
+            changed.append(key)
+    return changed
+
+
+async def _find_by_title_and_template(session: AsyncSession, title: str, template: str) -> Entity | None:
+    text_title = (title or "").strip()
+    if not text_title:
+        return None
+    stmt = (
+        select(Entity.id)
+        .join(Category, Category.id == Entity.category_id)
+        .where(Category.template == template, func.lower(Entity.title) == text_title.lower())
+        .order_by(Entity.id)
+        .limit(1)
+    )
+    entity_id = await session.scalar(stmt)
+    if entity_id is None:
+        norm = normalize_title(text_title)
+        if norm:
+            stmt = (
+                select(EntityTitle.entity_id)
+                .join(Entity, Entity.id == EntityTitle.entity_id)
+                .join(Category, Category.id == Entity.category_id)
+                .where(Category.template == template, EntityTitle.normalized_title == norm)
+                .order_by(EntityTitle.entity_id)
+                .limit(1)
+            )
+            entity_id = await session.scalar(stmt)
+    if entity_id is None:
+        return None
+    return await get_entity(session, int(entity_id))
+
+
+async def _find_by_external_ids(session: AsyncSession, external_ids: list[ExternalIdInput]) -> Entity | None:
+    for ext in _normalize_external_inputs(external_ids):
+        entity_id = await session.scalar(
+            select(ExternalId.entity_id).where(
+                ExternalId.provider == ext.provider, ExternalId.external_id == ext.external_id
+            )
+        )
+        if entity_id is not None:
+            return await get_entity(session, int(entity_id))
+    return None
+
+
+async def find_or_create_related(
+    session: AsyncSession,
+    related: RelatedEntity,
+) -> tuple[Entity, bool]:
+    """Находит сущность по внешнему ID/названию или создаёт её (без подтверждения дублей)."""
+    warnings: list[str] = []
+    ext_inputs = [
+        ExternalIdInput(provider=item.provider, external_id=item.external_id, url=item.url)
+        for item in related.external_ids
+    ]
+    existing = await _find_by_external_ids(session, ext_inputs)
+    if existing is None:
+        existing = await _find_by_title_and_template(session, related.title, related.template)
+    if existing is not None:
+        await _add_missing_titles(
+            session,
+            existing,
+            [(t.title, t.language_code, t.title_type) for t in related.titles],
+        )
+        await _add_missing_external_ids(session, existing, ext_inputs, warnings)
+        changed = False
+        if related.description and not existing.description:
+            existing.description = related.description
+            changed = True
+        if related.year is not None and existing.year is None:
+            existing.year = related.year
+            changed = True
+        if related.image_url and not existing.poster_url:
+            existing.poster_url = related.image_url
+            changed = True
+        if related.meta:
+            merged = dict(existing.meta or {})
+            changed_keys = _merge_meta(merged, related.meta, overwrite=False)
+            if changed_keys:
+                existing.meta = merged
+                changed = True
+        if changed:
+            await session.flush()
+            await refresh_search_document(session, existing.id)
+        return existing, False
+
+    category_slug = DEFAULT_CATEGORY_BY_TEMPLATE.get(related.template)
+    if category_slug is None:
+        raise DomainError(f"Нет категории по умолчанию для шаблона {related.template}")
+    create_data = EntityCreate(
+        category=category_slug,
+        title=related.title,
+        description=related.description,
+        year=related.year,
+        poster_url=related.image_url,
+        meta=dict(related.meta or {}),
+        titles=[
+            TitleInput(title=t.title, language_code=t.language_code, title_type=t.title_type)
+            for t in related.titles
+        ],
+        external_ids=ext_inputs,
+    )
+    entity = await create_entity(session, create_data, commit=False, check_duplicates=False)
+    return await get_entity(session, entity.id), True
+
+
+async def _ensure_relation(
+    session: AsyncSession,
+    from_entity: Entity,
+    to_entity: Entity,
+    related: RelatedEntity,
+    *,
+    overwrite: bool,
+) -> str:
+    if from_entity.id == to_entity.id:
+        return "skipped"
+    if not validate_relation_templates(
+        related.relation_type, from_entity.category.template, to_entity.category.template
+    ):
+        return "invalid"
+    existing = await session.scalar(
+        select(EntityRelation).where(
+            EntityRelation.from_entity_id == from_entity.id,
+            EntityRelation.to_entity_id == to_entity.id,
+            EntityRelation.relation_type == related.relation_type,
+        )
+    )
+    if existing is not None:
+        if overwrite:
+            existing.position = related.position
+            existing.attributes = dict(related.attributes or {})
+        return "existing"
+    session.add(
+        EntityRelation(
+            from_entity_id=from_entity.id,
+            to_entity_id=to_entity.id,
+            relation_type=related.relation_type,
+            position=related.position,
+            attributes=dict(related.attributes or {}),
+        )
+    )
+    await session.flush()
+    return "created"
+
+
+async def _apply_omdb_ratings(
+    session: AsyncSession, settings: Settings, client: httpx.AsyncClient, entity: Entity
+) -> list[str]:
+    warnings: list[str] = []
+    if not settings.omdb_api_key.strip():
+        return warnings
+    imdb_id = (entity.meta or {}).get("imdb_id")
+    if not imdb_id:
+        return warnings
+    try:
+        provider = OmdbProvider(settings, client)
+        ratings = await provider.fetch_ratings(str(imdb_id))
+    except ProviderError as exc:
+        warnings.append(f"OMDb: {exc}")
+        return warnings
+    meta = dict(entity.meta or {})
+    changed = _merge_meta(meta, ratings, overwrite=False)
+    if changed:
+        entity.meta = meta
+        await session.flush()
+        await refresh_search_document(session, entity.id)
+    return warnings
+
+
+async def apply_provider_item(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    provider_name: str,
+    external_id: str,
+    entity_id: int | None = None,
+    category_id: int | None = None,
+    category: str | None = None,
+    mode: str = "fill_empty",
+    download_media: bool = True,
+    client: httpx.AsyncClient | None = None,
+    commit: bool = True,
+) -> tuple[Entity, dict[str, Any]]:
+    """Применяет данные провайдера к сущности (или создаёт её). Возвращает (entity, report)."""
+    overwrite = mode == "overwrite"
+    warnings: list[str] = []
+    report: dict[str, Any] = {
+        "provider": provider_name,
+        "external_id": external_id,
+        "mode": mode,
+        "action": "updated",
+        "created_fields": [],
+        "updated_fields": [],
+        "titles_added": 0,
+        "external_ids_added": 0,
+        "relations_created": 0,
+        "relations_existing": 0,
+        "relations_invalid": 0,
+        "related_entities_created": 0,
+        "warnings": warnings,
+    }
+
+    own_client = client is None
+    if own_client:
+        client = make_http_client(settings)
+    assert client is not None
+
+    async def run() -> Entity:
+        provider = build_provider(provider_name, settings, client)
+        if not provider.is_configured():
+            info = PROVIDER_INFO.get(provider_name)
+            env_hint = info.env_var if info else ""
+            raise DomainError(f"Провайдер {provider_name} не настроен ({env_hint})")
+
+        target: Entity | None = None
+        template_hint: str | None = None
+        if entity_id is not None:
+            target = await get_entity(session, entity_id)
+            template_hint = target.category.template
+        elif category_id is not None or category:
+            category_obj = await resolve_category(session, category_id, category)
+            template_hint = category_obj.template
+
+        payload = await provider.fetch(external_id, template=template_hint)
+
+        if target is None:
+            target = await find_existing_by_external_id(session, provider_name, payload.external_id)
+        if target is not None:
+            template_hint = target.category.template
+
+        if target is None:
+            new_category: Category
+            if category_id is not None or category:
+                new_category = await resolve_category(session, category_id, category)
+            else:
+                slug = DEFAULT_CATEGORY_BY_TEMPLATE.get(payload.template)
+                if slug is None:
+                    raise DomainError(f"Нет категории по умолчанию для шаблона {payload.template}")
+                new_category = await resolve_category(session, None, slug)
+            create_data = EntityCreate(
+                category_id=new_category.id,
+                title=payload.title,
+                description=payload.description,
+                year=payload.year,
+                end_year=payload.end_year,
+                poster_url=payload.poster_url,
+                meta=dict(payload.meta or {}),
+                titles=[
+                    TitleInput(title=t.title, language_code=t.language_code, title_type=t.title_type)
+                    for t in payload.titles
+                    if t.title and t.title.strip().casefold() != payload.title.strip().casefold()
+                ],
+                external_ids=_payload_external_inputs(payload),
+            )
+            created_entity = await create_entity(session, create_data, commit=False, check_duplicates=False)
+            target = await get_entity(session, created_entity.id)
+            report["action"] = "created"
+            report["entity_id"] = target.id
+            report["created_fields"] = ["title", "titles", "external_ids"]
+        else:
+            report["entity_id"] = target.id
+            changed: list[str] = []
+            if (
+                payload.description
+                and (overwrite or not target.description)
+                and target.description != payload.description
+            ):
+                target.description = payload.description
+                changed.append("description")
+            if (
+                payload.year is not None
+                and (overwrite or target.year is None)
+                and target.year != payload.year
+            ):
+                target.year = payload.year
+                changed.append("year")
+            if (
+                payload.end_year is not None
+                and (overwrite or target.end_year is None)
+                and target.end_year != payload.end_year
+            ):
+                target.end_year = payload.end_year
+                changed.append("end_year")
+            if (
+                payload.poster_url
+                and (overwrite or not target.poster_url)
+                and target.poster_url != payload.poster_url
+            ):
+                target.poster_url = payload.poster_url
+                changed.append("poster_url")
+            if payload.meta:
+                meta = dict(target.meta or {})
+                meta_changed = _merge_meta(meta, payload.meta, overwrite=overwrite)
+                if meta_changed:
+                    target.meta = meta
+                    changed.extend(f"meta.{key}" for key in meta_changed)
+            if changed:
+                await session.flush()
+                report["updated_fields"] = changed
+
+        # Названия и внешние ID.
+        titles_added = await _add_missing_titles(
+            session,
+            target,
+            [(t.title, t.language_code, t.title_type) for t in payload.titles],
+        )
+        report["titles_added"] = titles_added
+        external_added = await _add_missing_external_ids(
+            session, target, _payload_external_inputs(payload), warnings
+        )
+        report["external_ids_added"] = external_added
+
+        # Кэш сырого ответа провайдера.
+        source_stmt = (
+            pg_insert(SourceRecord)
+            .values(
+                entity_id=target.id,
+                provider=provider_name,
+                external_id=payload.external_id,
+                payload=payload.raw,
+                fetched_at=func.now(),
+            )
+            .on_conflict_do_update(
+                constraint="uq_source_records_entity_provider_external",
+                set_={"payload": payload.raw, "fetched_at": func.now()},
+            )
+        )
+        await session.execute(source_stmt)
+
+        # Связи и связанные сущности.
+        for related in payload.related:
+            try:
+                related_entity, was_created = await find_or_create_related(session, related)
+            except DomainError as exc:
+                warnings.append(f"Связанная сущность «{related.title}» пропущена: {exc.detail}")
+                continue
+            if was_created:
+                report["related_entities_created"] += 1
+            outcome = await _ensure_relation(session, target, related_entity, related, overwrite=overwrite)
+            if outcome == "created":
+                report["relations_created"] += 1
+            elif outcome == "existing":
+                report["relations_existing"] += 1
+            elif outcome == "invalid":
+                report["relations_invalid"] += 1
+                warnings.append(
+                    f"Связь «{related.relation_type}» ({target.category.template} → "
+                    f"{related_entity.category.template}) недопустима и пропущена"
+                )
+
+        # Обложка.
+        if download_media and payload.image_url:
+            asset, media_warning = await fetch_and_store_image(
+                session,
+                target,
+                client,
+                payload.image_url,
+                provider=provider_name,
+                role="poster",
+                replace=overwrite,
+            )
+            if asset is not None:
+                report["media_path"] = asset.path
+                report["media_action"] = "stored"
+            else:
+                report["media_action"] = "skipped" if media_warning is None else "failed"
+            if media_warning:
+                warnings.append(media_warning)
+        elif download_media and not payload.image_url:
+            report["media_action"] = "no_image"
+
+        await session.flush()
+        await refresh_search_document(session, target.id)
+
+        # Внешние рейтинги OMDb (если настроен ключ и есть IMDb ID).
+        if provider_name == "tmdb":
+            warnings.extend(await _apply_omdb_ratings(session, settings, client, target))
+
+        if commit:
+            await session.commit()
+            return await get_entity(session, target.id)
+        return await get_entity(session, target.id)
+
+    try:
+        entity = await run()
+        return entity, report
+    except DomainError:
+        if commit:
+            await session.rollback()
+        raise
+    except ProviderError as exc:
+        if commit:
+            await session.rollback()
+        raise DomainError(str(exc)) from exc
+    except Exception:
+        if commit:
+            await session.rollback()
+        raise
+    finally:
+        if own_client:
+            await client.aclose()
+
+
+async def apply_provider_request(
+    session: AsyncSession, settings: Settings, data: ProviderApplyRequest
+) -> tuple[int, dict[str, Any]]:
+    entity, report = await apply_provider_item(
+        session,
+        settings,
+        provider_name=data.provider,
+        external_id=data.external_id,
+        entity_id=data.entity_id,
+        category_id=data.category_id,
+        category=data.category,
+        mode=data.mode,
+        download_media=data.download_media,
+    )
+    return entity.id, report
+
+
+async def _resolve_best_candidate(
+    session: AsyncSession,
+    settings: Settings,
+    client: httpx.AsyncClient,
+    entity: Entity,
+    provider_name: str,
+    query: str | None = None,
+) -> ProviderCandidate:
+    provider = build_provider(provider_name, settings, client)
+    if not provider.is_configured():
+        raise DomainError(f"Провайдер {provider_name} не настроен")
+    template = entity.category.template
+    text = (query or entity.title).strip()
+    candidates = await provider.search(text, template=template, limit=10)
+    if not candidates:
+        raise DomainError(f"{provider_name}: по запросу «{text}» ничего не найдено")
+    norm_query = normalize_title(text)
+    entity_norm = normalize_title(entity.title)
+
+    def score(candidate: ProviderCandidate) -> float:
+        cand_norm = normalize_title(candidate.title)
+        sim = max(
+            SequenceMatcher(None, entity_norm, cand_norm).ratio(),
+            SequenceMatcher(None, norm_query, cand_norm).ratio(),
+        )
+        bonus = 0.0
+        if entity.year is not None and candidate.year is not None:
+            diff = abs(entity.year - candidate.year)
+            if diff == 0:
+                bonus += 0.15
+            elif diff <= _LATER_YEAR_TOLERANCE:
+                bonus += 0.05
+            else:
+                bonus -= 0.1
+        return sim + bonus
+
+    best = max(candidates, key=score)
+    best_score = score(best)
+    if best_score < 0.55:
+        raise DomainError(
+            f"{provider_name}: не найдено надёжного совпадения для «{entity.title}» "
+            f"(лучший кандидат «{best.title}», {best.year})"
+        )
+    return best
+
+
+async def enrich_item(
+    session: AsyncSession,
+    settings: Settings,
+    client: httpx.AsyncClient,
+    item: dict[str, Any],
+    *,
+    mode: str,
+    download_media: bool,
+) -> dict[str, Any]:
+    entity_id = item.get("entity_id")
+    if entity_id is None:
+        raise DomainError("В элементе обогащения не указан entity_id")
+    entity = await get_entity(session, int(entity_id))
+    provider_name = item.get("provider")
+    external_id = item.get("external_id")
+    template = entity.category.template
+    if not provider_name:
+        names = providers_for_template(template)
+        configured = [n for n in names if provider_configured(n, settings)]
+        if not configured:
+            raise DomainError(f"Для шаблона {template} нет настроенных провайдеров")
+        provider_name = configured[0]
+    if not external_id:
+        best = await _resolve_best_candidate(
+            session, settings, client, entity, provider_name, item.get("query")
+        )
+        external_id = best.external_id
+    _, report = await apply_provider_item(
+        session,
+        settings,
+        provider_name=provider_name,
+        external_id=str(external_id),
+        entity_id=entity.id,
+        mode=mode,
+        download_media=download_media,
+        client=client,
+        commit=False,
+    )
+    await session.commit()
+    return report
+
+
+async def enrich_batch(
+    session: AsyncSession,
+    settings: Settings,
+    items: list[dict[str, Any]],
+    *,
+    mode: str = "fill_empty",
+    download_media: bool = True,
+) -> dict[str, Any]:
+    reports: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    async with make_http_client(settings) as client:
+        for item in items:
+            try:
+                report = await enrich_item(
+                    session, settings, client, item, mode=mode, download_media=download_media
+                )
+                reports.append(report)
+            except Exception as exc:
+                await session.rollback()
+                detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+                errors.append({"item": item, "error": detail})
+    return {
+        "total": len(items),
+        "succeeded": len(reports),
+        "failed": len(errors),
+        "reports": reports,
+        "errors": errors,
+    }
+
+
+async def plan_provider_item(
+    session: AsyncSession,
+    settings: Settings,
+    client: httpx.AsyncClient,
+    item: dict[str, Any],
+    *,
+    scope: str = "import",
+) -> dict[str, Any]:
+    provider_name = str(item.get("provider") or "")
+    external_id = str(item.get("external_id") or "")
+    if not provider_name or not external_id:
+        raise DomainError("Нужны provider и external_id")
+    category: Category | None = None
+    if item.get("category_id") is not None or item.get("category"):
+        category = await resolve_category(session, item.get("category_id"), item.get("category"))
+    template = category.template if category else None
+    provider = build_provider(provider_name, settings, client)
+    if not provider.is_configured():
+        raise DomainError(f"Провайдер {provider_name} не настроен")
+    payload = await provider.fetch(external_id, template=template)
+    existing = await find_existing_by_external_id(session, provider_name, payload.external_id)
+    action = "update" if existing is not None else "create"
+    related_by_template: dict[str, int] = {}
+    for related in payload.related:
+        related_by_template[related.template] = related_by_template.get(related.template, 0) + 1
+    return {
+        "provider": provider_name,
+        "external_id": payload.external_id,
+        "action": action,
+        "scope": scope,
+        "existing_entity_id": existing.id if existing else None,
+        "title": payload.title,
+        "template": payload.template,
+        "year": payload.year,
+        "titles_count": len([t for t in payload.titles if t.title]),
+        "external_ids": [f"{e.provider}:{e.external_id}" for e in payload.all_external_ids()],
+        "description_present": bool(payload.description),
+        "image_url": payload.image_url,
+        "relations": len(payload.related),
+        "related_by_template": related_by_template,
+        "meta_fields": sorted(payload.meta.keys()),
+    }
+
+
+async def import_batch(
+    session: AsyncSession,
+    settings: Settings,
+    data: ImportBatchRequest,
+) -> dict[str, Any]:
+    report: dict[str, Any] = {
+        "total": len(data.items),
+        "created": 0,
+        "updated": 0,
+        "failed": 0,
+        "dry_run": data.dry_run,
+        "mode": data.mode,
+        "items": [],
+        "errors": [],
+    }
+    async with make_http_client(settings) as client:
+        if data.dry_run:
+            for item in data.items:
+                try:
+                    plan = await plan_provider_item(session, settings, client, item)
+                    report["items"].append(plan)
+                except Exception as exc:
+                    await session.rollback()
+                    detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+                    report["errors"].append({"item": item, "error": detail})
+                    report["failed"] += 1
+            report["total"] = len(data.items)
+            return report
+
+        for item in data.items:
+            try:
+                _, item_report = await apply_provider_item(
+                    session,
+                    settings,
+                    provider_name=str(item.get("provider") or ""),
+                    external_id=str(item.get("external_id") or ""),
+                    entity_id=int(item["entity_id"]) if item.get("entity_id") is not None else None,
+                    category_id=int(item["category_id"]) if item.get("category_id") is not None else None,
+                    category=item.get("category"),
+                    mode=str(item.get("mode") or data.mode),
+                    download_media=bool(item.get("download_media", data.download_media)),
+                    client=client,
+                    commit=True,
+                )
+                if item_report["action"] == "created":
+                    report["created"] += 1
+                else:
+                    report["updated"] += 1
+                report["items"].append(item_report)
+            except Exception as exc:
+                await session.rollback()
+                detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+                report["failed"] += 1
+                report["errors"].append({"item": item, "error": detail})
+    report["total"] = len(data.items)
+    return report
+
+
+def _candidate_match_score(candidate: ProviderCandidate, *, norm_q: str, year: Any) -> float:
+    sim = SequenceMatcher(None, norm_q, normalize_title(candidate.title)).ratio()
+    if isinstance(year, int) and candidate.year is not None:
+        if candidate.year == year:
+            sim += 0.15
+        elif abs(candidate.year - year) <= 1:
+            sim += 0.05
+        else:
+            sim -= 0.05
+    return sim
+
+
+async def resolve_import(
+    session: AsyncSession, settings: Settings, data: ResolveImportRequest
+) -> dict[str, Any]:
+    items_result: list[dict[str, Any]] = []
+    async with make_http_client(settings) as client:
+        for raw in data.items:
+            query = str(raw.get("title") or raw.get("query") or raw.get("name") or "").strip()
+            if not query:
+                items_result.append(
+                    {"item": raw, "candidates": [], "suggested": None, "error": "Пустой запрос"}
+                )
+                continue
+            category = None
+            if raw.get("category_id") is not None or raw.get("category"):
+                category = await resolve_category(session, raw.get("category_id"), raw.get("category"))
+            template = raw.get("template") or (category.template if category else None)
+            provider_name = raw.get("provider") or data.provider
+            names = [provider_name] if provider_name else providers_for_template(template)
+            year = raw.get("year")
+            if isinstance(year, str) and year[:4].isdigit():
+                year = int(year[:4])
+            errors: list[str] = []
+            candidates: list[ProviderCandidate] = []
+            for name in names:
+                if name not in PROVIDER_INFO or not PROVIDER_INFO[name].searchable:
+                    errors.append(f"Неизвестный провайдер: {name}")
+                    continue
+                try:
+                    provider = build_provider(name, settings, client)
+                    if not provider.is_configured():
+                        errors.append(f"{name}: не настроен")
+                        continue
+                    found = await provider.search(query, template=template, limit=5)
+                    candidates.extend(found)
+                except Exception as exc:
+                    errors.append(str(exc))
+            norm_q = normalize_title(query)
+
+            ordered = sorted(
+                candidates,
+                key=partial(_candidate_match_score, norm_q=norm_q, year=year),
+                reverse=True,
+            )
+            best = ordered[0] if ordered else None
+            best_score = _candidate_match_score(best, norm_q=norm_q, year=year) if best else 0.0
+            suggested: dict[str, Any] | None = None
+            if best is not None and best_score >= 0.5:
+                suggested = asdict(best)
+                suggested["match_confidence"] = round(best_score, 3)
+            items_result.append(
+                {
+                    "item": raw,
+                    "query": query,
+                    "year": year,
+                    "candidates": [asdict(c) for c in ordered[:5]],
+                    "suggested": suggested,
+                    "errors": errors,
+                }
+            )
+    return {"items": items_result}
+
+
+async def load_series_episodes(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    entity_id: int,
+    season_numbers: list[int] | None = None,
+    download_media: bool = False,
+) -> dict[str, Any]:
+    series = await get_entity(session, entity_id)
+    if series.category.template != "series":
+        raise DomainError("Эпизоды можно загружать только для сущности с шаблоном «Сериал»")
+    tmdb_ext = await session.scalar(
+        select(ExternalId).where(ExternalId.entity_id == entity_id, ExternalId.provider == "tmdb")
+    )
+    if tmdb_ext is None:
+        raise DomainError("У сериала нет внешнего ID TMDB")
+    if not settings.tmdb_api_key.strip():
+        raise DomainError("TMDB_API_KEY не задан")
+    seasons = list(season_numbers or [])
+    if not seasons:
+        season_count = series.meta.get("seasons_count") if series.meta else None
+        if not isinstance(season_count, int) or season_count <= 0:
+            raise DomainError("Укажите номера сезонов явно (season_numbers)")
+        seasons = list(range(1, min(season_count, 30) + 1))
+    report: dict[str, Any] = {
+        "entity_id": entity_id,
+        "seasons": seasons,
+        "created": 0,
+        "existing": 0,
+        "episodes": [],
+        "warnings": [],
+    }
+    async with make_http_client(settings) as client:
+        provider = TmdbProvider(settings, client)
+        if not provider.is_configured():
+            raise DomainError("TMDB_API_KEY не задан")
+        episode_category = await resolve_category(session, None, "episode")
+        for season_number in seasons:
+            try:
+                _, _, payloads = await provider.fetch_tv_season(tmdb_ext.external_id, season_number)
+            except ProviderError as exc:
+                report["warnings"].append(str(exc))
+                continue
+            for payload in payloads:
+                existing = await find_existing_by_external_id(session, "tmdb", payload.external_id)
+                if existing is not None:
+                    report["existing"] += 1
+                    ep_entity = existing
+                else:
+                    ext_ids = _payload_external_inputs(payload)
+                    episode = await create_entity(
+                        session,
+                        EntityCreate(
+                            category_id=episode_category.id,
+                            title=payload.title,
+                            description=payload.description,
+                            year=payload.year,
+                            poster_url=payload.poster_url,
+                            meta=dict(payload.meta or {}),
+                            external_ids=ext_ids,
+                        ),
+                        commit=False,
+                        check_duplicates=False,
+                    )
+                    ep_entity = await get_entity(session, episode.id)
+                    report["created"] += 1
+                    report["episodes"].append(
+                        {
+                            "id": ep_entity.id,
+                            "title": ep_entity.title,
+                            "season": season_number,
+                            "episode": payload.meta.get("episode_number"),
+                        }
+                    )
+                    if download_media and payload.image_url:
+                        _, warn = await fetch_and_store_image(
+                            session, ep_entity, client, payload.image_url, provider="tmdb"
+                        )
+                        if warn:
+                            report["warnings"].append(warn)
+                season_no = payload.meta.get("season_number", season_number)
+                episode_no = payload.meta.get("episode_number", 0)
+                edge_exists = await session.scalar(
+                    select(EntityRelation.id).where(
+                        EntityRelation.from_entity_id == series.id,
+                        EntityRelation.to_entity_id == ep_entity.id,
+                        EntityRelation.relation_type == "contains",
+                    )
+                )
+                if edge_exists is None:
+                    session.add(
+                        EntityRelation(
+                            from_entity_id=series.id,
+                            to_entity_id=ep_entity.id,
+                            relation_type="contains",
+                            position=int(season_no) * 1000 + int(episode_no),
+                            attributes={"season_number": int(season_no), "episode_number": int(episode_no)},
+                        )
+                    )
+                    await session.flush()
+            await session.commit()
+        await refresh_search_document(session, series.id)
+        await session.commit()
+    return report
+
+
+async def rebuild_search_index(session: AsyncSession) -> dict[str, int]:
+    ids = list((await session.scalars(select(Entity.id).order_by(Entity.id))).all())
+    for entity_id in ids:
+        await refresh_search_document(session, int(entity_id))
+    await session.commit()
+    return {"rebuilt": len(ids)}
+
+
+async def refresh_all_search_documents(session: AsyncSession) -> int:
+    result = await rebuild_search_index(session)
+    return result["rebuilt"]

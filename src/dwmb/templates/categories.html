@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Категории — DWMB{% endblock %}
+
+{% block content %}
+<h1 class="page-title mb-1">Категории</h1>
+<p class="muted mb-4">
+  Категория задаёт шаблон карточки (набор характеристик и представление связей) и раздел медиатеки.
+  Системные категории менять и удалять нельзя; пользовательские можно создавать и удалять, пока в них нет сущностей.
+</p>
+
+<div class="row g-4">
+  <div class="col-lg-8">
+    {% for sec in SECTIONS %}
+      {% set sec_categories = categories | selectattr("section", "equalto", sec.code) | list %}
+      {% if sec_categories %}
+      <section class="mb-4">
+        <h2 class="section-heading">{{ sec.label }}</h2>
+        <div class="table-responsive card-panel p-0">
+          <table class="table table-dark table-hover align-middle mb-0 categories-table">
+            <thead>
+              <tr>
+                <th>Категория</th>
+                <th>Шаблон</th>
+                <th class="text-end">Сущностей</th>
+                <th>Тип</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for c in sec_categories %}
+              <tr>
+                <td>
+                  <a href="/search?category={{ c.slug }}" class="fw-semibold">{{ c.name }}</a>
+                  {% if c.description %}<div class="muted small">{{ c.description }}</div>{% endif %}
+                  <div class="muted small font-monospace">{{ c.slug }}</div>
+                </td>
+                <td>{{ TEMPLATE_LABELS.get(c.template, c.template) }} <span class="muted small">({{ c.template }})</span></td>
+                <td class="text-end">{{ c.entity_count }}</td>
+                <td>
+                  {% if c.is_system %}<span class="chip">системная</span>
+                  {% else %}<span class="chip chip-accent">пользовательская</span>{% endif %}
+                </td>
+                <td class="text-end">
+                  {% if not c.is_system %}
+                  <form method="post" action="/categories/{{ c.id }}/delete"
+                        onsubmit="return confirm('Удалить категорию «{{ c.name|e }}»?')">
+                    <button type="submit" class="btn btn-sm btn-link text-danger p-0">Удалить</button>
+                  </form>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {% endif %}
+    {% endfor %}
+  </div>
+
+  <div class="col-lg-4">
+    <div class="card-panel">
+      <h2 class="section-heading mt-0">Новая категория</h2>
+      <form method="post" action="/categories" class="vstack gap-2">
+        <div>
+          <label class="form-label small" for="cat-name">Название *</label>
+          <input id="cat-name" name="name" class="form-control" maxlength="200" required placeholder="Например: Компьютерные игры">
+        </div>
+        <div>
+          <label class="form-label small" for="cat-section">Раздел *</label>
+          <select id="cat-section" name="section" class="form-select" required>
+            {% for sec in SECTIONS %}
+              <option value="{{ sec.code }}">{{ sec.label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div>
+          <label class="form-label small" for="cat-template">Шаблон карточки *</label>
+          <select id="cat-template" name="template" class="form-select" required>
+            {% for tpl in TEMPLATES %}
+              <option value="{{ tpl.code }}">{{ tpl.label }} ({{ tpl.code }})</option>
+            {% endfor %}
+          </select>
+          <div class="form-text">Шаблон определяет характеристики и допустимые связи. После создания категории с сущностями шаблон менять нельзя.</div>
+        </div>
+        <div>
+          <label class="form-label small" for="cat-desc">Описание</label>
+          <textarea id="cat-desc" name="description" rows="2" class="form-control"></textarea>
+        </div>
+        <button type="submit" class="btn btn-accent">Создать категорию</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

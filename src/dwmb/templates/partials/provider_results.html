@@ -1,0 +1,46 @@
+{% if search_error %}
+  <div class="alert alert-danger mb-0" role="alert">{{ search_error }}</div>
+{% else %}
+  {% if errors %}
+  <div class="alert alert-warning small" role="alert">
+    <strong>Замечания провайдеров:</strong>
+    <ul class="mb-0 mt-1">
+      {% for err in errors %}<li>{{ err }}</li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  {% if candidates %}
+  <div class="candidates-list">
+    {% for c in candidates %}
+    <div class="candidate-card">
+      {% if c.image_url %}
+        <img src="{{ c.image_url }}" class="candidate-poster" alt="" loading="lazy" referrerpolicy="no-referrer">
+      {% else %}
+        <span class="candidate-poster poster-placeholder">{{ c.title[:1] }}</span>
+      {% endif %}
+      <div class="candidate-body">
+        <div class="candidate-title">{{ c.title }}</div>
+        <div class="muted small">
+          {% if c.year %}{{ c.year }} · {% endif %}{% if c.subtitle %}{{ c.subtitle }} · {% endif %}
+          <span class="chip">{{ c.provider }}</span>
+          {% if c.template %}<span class="chip">{{ TEMPLATE_LABELS.get(c.template, c.template) }}</span>{% endif %}
+          <span class="font-monospace">{{ c.external_id }}</span>
+        </div>
+      </div>
+      <form method="post" action="/import/apply" class="candidate-actions">
+        <input type="hidden" name="provider" value="{{ c.provider }}">
+        <input type="hidden" name="external_id" value="{{ c.external_id }}">
+        {% if category_id %}<input type="hidden" name="category_id" value="{{ category_id }}">{% endif %}
+        <input type="hidden" name="mode" value="fill_empty">
+        <label class="form-check form-check-inline small mb-0">
+          <input type="checkbox" name="download_media" value="1" class="form-check-input" checked> обложка
+        </label>
+        <button type="submit" class="btn btn-sm btn-accent">Импортировать</button>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+  {% elif not errors %}
+    <p class="muted mb-0">По запросу «{{ query }}» ничего не найдено. Попробуйте изменить формулировку или провайдера.</p>
+  {% endif %}
+{% endif %}

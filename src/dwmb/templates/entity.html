@@ -1,0 +1,447 @@
+{% extends "base.html" %}
+{% from "_macros.html" import poster, stars_bar, entity_datalist %}
+{% block title %}{{ entity.title }} — DWMB{% endblock %}
+
+{% block content %}
+<div class="entity-page">
+  <div class="entity-hero">
+    <div class="entity-poster-col">
+      <div class="entity-poster">{{ poster(entity, 'poster-lg') }}</div>
+
+      <div class="rating-box card-panel mt-3">
+        <div class="rating-stars">{{ stars_bar(entity.rating) }}</div>
+        <div class="rating-value">
+          {% if entity.rating %}{{ entity.rating }} / 10{% else %}Без оценки{% endif %}
+        </div>
+        <form method="post" action="/entity/{{ entity.id }}/rating" class="rating-buttons">
+          {% for score in range(1, 11) %}
+            <button type="submit" name="score" value="{{ score }}"
+                    class="score-btn{% if entity.rating == score %} active{% endif %}"
+                    title="Поставить оценку {{ score }}">{{ score }}</button>
+          {% endfor %}
+        </form>
+        {% if entity.rating %}
+        <form method="post" action="/entity/{{ entity.id }}/rating/delete" class="mt-2 text-center">
+          <button type="submit" class="btn btn-sm btn-link p-0 muted-link">Сбросить оценку</button>
+        </form>
+        {% endif %}
+      </div>
+
+      <details class="card-panel mt-3 side-details">
+        <summary>Загрузить обложку</summary>
+        <form method="post" action="/entity/{{ entity.id }}/poster" enctype="multipart/form-data" class="mt-2">
+          <input type="file" name="file" accept="image/jpeg,image/png,image/webp,image/gif" class="form-control form-control-sm mb-2" required>
+          <button type="submit" class="btn btn-sm btn-accent w-100">Загрузить</button>
+          <div class="form-text">JPEG, PNG, WebP или GIF до 15 МБ. Обложка хранится локально.</div>
+        </form>
+      </details>
+    </div>
+
+    <div class="entity-info-col">
+      <div class="entity-topline">
+        <a href="/search?category={{ entity.category.slug }}" class="badge category-badge">{{ entity.category.name }}</a>
+        <span class="muted small">{{ SECTION_LABELS.get(entity.section, entity.section) }} · {{ TEMPLATE_LABELS.get(entity.template, entity.template) }}</span>
+      </div>
+      <h1 class="entity-title">{{ entity.title }}</h1>
+      {% if entity.year %}
+        <div class="entity-years">
+          {{ entity.year }}{% if entity.end_year and entity.end_year != entity.year %}–{{ entity.end_year }}{% endif %}
+        </div>
+      {% elif entity.end_year %}
+        <div class="entity-years">до {{ entity.end_year }}</div>
+      {% endif %}
+      {% if entity.titles|length > 1 %}
+        <div class="alt-titles">
+          {% for t in entity.titles if not t.is_primary %}
+            <span class="alt-title">{{ t.title }}{% if t.language_code %} <span class="muted small">({{ t.language_code }})</span>{% endif %}</span>
+          {% endfor %}
+        </div>
+      {% endif %}
+
+      <div class="entity-actions">
+        <a href="/entity/{{ entity.id }}/edit" class="btn btn-sm btn-outline-light">Редактировать</a>
+        {% if can_enrich %}
+        <form method="post" action="/entity/{{ entity.id }}/enrich">
+          <button type="submit" class="btn btn-sm btn-outline-light"
+                  title="Заполнить пустые поля из провайдера (фоновая задача)">Дополнить из провайдера</button>
+        </form>
+        {% endif %}
+        <form method="post" action="/entity/{{ entity.id }}/delete"
+              onsubmit="return confirm('Удалить сущность и все её связи?')">
+          <button type="submit" class="btn btn-sm btn-outline-danger">Удалить</button>
+        </form>
+      </div>
+
+      {% if fields or extra_fields or external_ratings or entity.external_ids %}
+      <table class="chars-table">
+        <tbody>
+          {% for f in fields %}
+          <tr><th>{{ f.label }}</th><td>{{ f.value }}</td></tr>
+          {% endfor %}
+          {% for f in extra_fields %}
+          <tr><th>{{ f.label }}</th><td>{{ f.value }}</td></tr>
+          {% endfor %}
+          {% if external_ratings %}
+          <tr>
+            <th>Внешние рейтинги</th>
+            <td>{% for r in external_ratings %}<span class="chip me-1">{{ r }}</span>{% endfor %}</td>
+          </tr>
+          {% endif %}
+          {% if entity.external_ids %}
+          <tr>
+            <th>Внешние ID</th>
+            <td>
+              {% for e in entity.external_ids %}
+                <span class="chip me-1">
+                  {{ e.provider }}: {% if e.url %}<a href="{{ e.url }}" target="_blank" rel="noopener noreferrer">{{ e.external_id }}</a>{% else %}{{ e.external_id }}{% endif %}
+                </span>
+              {% endfor %}
+            </td>
+          </tr>
+          {% endif %}
+        </tbody>
+      </table>
+      {% endif %}
+
+      <div class="memberships mt-3">
+        <h2 class="block-title">Списки</h2>
+        {% for m in entity.memberships %}
+        <div class="membership-row">
+          <a href="/lists/{{ m.slug }}" class="membership-name">{{ m.label }}</a>
+          <form method="post" action="/lists/{{ m.list_id }}/items/{{ entity.id }}/date" class="membership-date">
+            <input type="hidden" name="next" value="/entity/{{ entity.id }}">
+            <input type="date" name="dated_at" value="{{ m.dated_at.isoformat() }}" class="form-control form-control-sm" aria-label="Дата">
+            <button type="submit" class="btn btn-sm btn-outline-secondary" title="Сохранить дату">OK</button>
+          </form>
+          <form method="post" action="/lists/{{ m.list_id }}/items/{{ entity.id }}/remove">
+            <input type="hidden" name="next" value="/entity/{{ entity.id }}">
+            <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Убрать из списка">×</button>
+          </form>
+        </div>
+        {% else %}
+          <p class="muted small mb-2">Сущность пока не входит ни в один список.</p>
+        {% endfor %}
+        {% if available_lists %}
+        <form method="post" action="/entity/{{ entity.id }}/lists" class="add-list-form mt-2">
+          <input type="hidden" name="next" value="/entity/{{ entity.id }}">
+          <select name="list_id" class="form-select form-select-sm" aria-label="Список">
+            {% for lst in available_lists %}
+              <option value="{{ lst.id }}">{{ lst.name }}</option>
+            {% endfor %}
+          </select>
+          <input type="date" name="dated_at" value="{{ today_iso() }}" class="form-control form-control-sm" aria-label="Дата">
+          <button type="submit" class="btn btn-sm btn-accent">Добавить</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  {% set description_text = entity.description or shared_description %}
+  {% if description_text %}
+  <section class="card-panel entity-description">
+    <h2 class="block-title">Описание{% if not entity.description and shared_description %} <span class="muted small fw-normal">(из книги-первоисточника)</span>{% endif %}</h2>
+    <p class="description-body">{{ description_text }}</p>
+  </section>
+  {% endif %}
+
+  {% if variant_parent %}
+  <section class="card-panel variant-parent">
+    <span class="muted">Вариант книги:</span>
+    <a href="/entity/{{ variant_parent.entity.id }}">{{ variant_parent.entity.title }}</a>
+    {% if variant_parent.entity.year %}<span class="muted small">({{ variant_parent.entity.year }})</span>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if entity.template == "series" %}
+  <section class="related-section">
+    <h2 class="section-heading">Эпизоды</h2>
+    {% if episode_groups %}
+      {% for group in episode_groups %}
+      <div class="season-block">
+        <h3 class="season-title">{% if group.season %}Сезон {{ group.season }}{% else %}Без сезона{% endif %}</h3>
+        <ul class="episode-list">
+          {% for row in group.rows %}
+          <li>
+            <span class="ep-num">
+              {%- if group.season %}{{ group.season }}x{% endif -%}
+              {%- if row.episode_number %}{{ "%02d"|format(row.episode_number) }}{% else %}—{% endif -%}
+            </span>
+            <a href="/entity/{{ row.entity.id }}">{{ row.entity.title }}</a>
+            {% if row.entity.year %}<span class="muted small ms-auto">{{ row.entity.year }}</span>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endfor %}
+    {% else %}
+      <p class="muted">Эпизоды ещё не загружены. Они создаются только по запросу.</p>
+    {% endif %}
+    <details class="card-panel inline-details mt-2">
+      <summary>Загрузить эпизоды из TMDB</summary>
+      <form method="post" action="/entity/{{ entity.id }}/episodes" class="row g-2 align-items-end mt-1">
+        <div class="col-sm-6">
+          <label class="form-label small">Сезоны через запятую (пусто — все сезоны)</label>
+          <input name="season_numbers" class="form-control form-control-sm" placeholder="1, 2">
+        </div>
+        <div class="col-sm-4">
+          <label class="form-check small mb-1">
+            <input type="checkbox" name="download_media" value="1" class="form-check-input"> Скачать кадры эпизодов
+          </label>
+        </div>
+        <div class="col-sm-2">
+          <button type="submit" class="btn btn-sm btn-accent w-100">Загрузить</button>
+        </div>
+      </form>
+      <p class="form-text mb-0">Задание выполняется фоновым обработчиком; результат — в разделе «Задания».</p>
+    </details>
+  </section>
+  {% endif %}
+
+  {% if entity.template == "franchise" %}
+  <section class="related-section">
+    <h2 class="section-heading">Состав <span class="muted small fw-normal">{{ contained|length }}</span></h2>
+    {% if contained %}
+    <div class="related-list">
+      {% for row in contained %}
+      <div class="related-item">
+        <a href="/entity/{{ row.entity.id }}" class="related-main">
+          <span class="related-poster">{{ poster(row.entity, 'poster-xs') }}</span>
+          <span class="related-text">
+            <span class="related-title">{{ row.entity.title }}</span>
+            <span class="muted small">{{ row.entity.category_name }}{% if row.entity.year %} · {{ row.entity.year }}{% endif %}</span>
+          </span>
+        </a>
+        <form method="post" action="/relations/{{ row.relation_id }}/delete"
+              onsubmit="return confirm('Убрать произведение из франшизы?')">
+          <input type="hidden" name="next" value="/entity/{{ entity.id }}">
+          <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Удалить связь">×</button>
+        </form>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+      <p class="muted">В состав франшизы пока ничего не добавлено.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if entity.template == "album" %}
+  <section class="related-section">
+    <h2 class="section-heading">Треклист <span class="muted small fw-normal">{{ tracks|length }}</span></h2>
+    {% if tracks %}
+    <div class="card-panel p-0 track-panel">
+      <table class="track-table">
+        <tbody>
+          {% for tr in tracks %}
+          <tr>
+            <td class="track-num">
+              {%- if tr.disc_number and tr.disc_number > 1 %}{{ tr.disc_number }}-{% endif -%}
+              {{ tr.track_number or loop.index }}
+            </td>
+            <td><a href="/entity/{{ tr.entity.id }}">{{ tr.entity.title }}</a></td>
+            <td class="muted small text-end">{{ tr.duration }}</td>
+            <td class="text-end track-remove">
+              <form method="post" action="/relations/{{ tr.relation_id }}/delete"
+                    onsubmit="return confirm('Убрать трек из альбома?')">
+                <input type="hidden" name="next" value="/entity/{{ entity.id }}">
+                <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Убрать из альбома">×</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p class="muted">Треки ещё не добавлены.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if entity.template == "artist" %}
+  <section class="related-section">
+    <h2 class="section-heading">Альбомы <span class="muted small fw-normal">{{ artist_albums|length }} · спойлеры с треками</span></h2>
+    {% for entry in artist_albums %}
+    <details class="spoiler-card">
+      <summary>
+        <span class="summary-poster">{{ poster(entry.album, 'poster-xs') }}</span>
+        <span class="summary-title">{{ entry.album.title }}</span>
+        {% if entry.album.year %}<span class="muted small">{{ entry.album.year }}</span>{% endif %}
+        <span class="badge-count ms-auto">
+          {% if entry.tracks %}{{ entry.tracks|length }} трек.{% else %}треки не загружены{% endif %}
+        </span>
+      </summary>
+      <div class="spoiler-body">
+        <div class="d-flex align-items-center gap-2 mb-2">
+          <a href="/entity/{{ entry.album.id }}" class="btn btn-sm btn-outline-light">Карточка альбома</a>
+          {% if entry.album.rating %}<span class="rating-badge">★ {{ entry.album.rating }}</span>{% endif %}
+        </div>
+        {% if entry.tracks %}
+        <ol class="track-list">
+          {% for tr in entry.tracks %}
+          <li>
+            <a href="/entity/{{ tr.song_id }}">{{ tr.title }}</a>
+            <span class="muted small">{{ tr.duration }}</span>
+          </li>
+          {% endfor %}
+        </ol>
+        {% else %}
+          <p class="muted small mb-0">Треки этого альбома ещё не загружены в базу.</p>
+        {% endif %}
+      </div>
+    </details>
+    {% else %}
+      <p class="muted">Альбомы ещё не добавлены.</p>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  {% for group in relation_groups %}
+  <section class="related-section">
+    <h2 class="section-heading">{{ group.label|cap }} <span class="muted small fw-normal">{{ group.entries|length }}</span></h2>
+    <div class="related-list">
+      {% for rel in group.entries %}
+      <div class="related-item">
+        <a href="/entity/{{ rel.entity.id }}" class="related-main">
+          <span class="related-poster">{{ poster(rel.entity, 'poster-xs') }}</span>
+          <span class="related-text">
+            <span class="related-title">{{ rel.entity.title }}</span>
+            <span class="muted small">
+              {{ rel.entity.category_name }}{% if rel.entity.year %} · {{ rel.entity.year }}{% endif %}{% if rel.extra %} · {{ rel.extra }}{% endif %}
+            </span>
+          </span>
+        </a>
+        <form method="post" action="/relations/{{ rel.id }}/delete"
+              onsubmit="return confirm('Удалить связь?')">
+          <input type="hidden" name="next" value="/entity/{{ entity.id }}">
+          <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Удалить связь">×</button>
+        </form>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+
+  <details class="card-panel relation-add">
+    <summary>Добавить связь</summary>
+    <form method="post" action="/entity/{{ entity.id }}/relations" class="row g-2 mt-2">
+      <div class="col-md-4">
+        <label class="form-label small">Тип связи</label>
+        <select name="relation_type" class="form-select form-select-sm" required>
+          {% for choice in relation_choices %}
+            <option value="{{ choice.code }}">{{ choice.label }} ({{ choice.code }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label small">Связанная сущность</label>
+        <input name="to_entity_ref" list="entity-options" class="form-control form-control-sm"
+               placeholder="Начните вводить название или #ID" required autocomplete="off">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">Позиция</label>
+        <input name="position" type="number" class="form-control form-control-sm" placeholder="—">
+      </div>
+      <div class="col-md-2 d-flex align-items-end">
+        <button type="submit" class="btn btn-sm btn-accent w-100">Добавить</button>
+      </div>
+      <div class="col-12">
+        <label class="form-label small">Метаданные связи (JSON, необязательно)</label>
+        <textarea name="attributes" rows="1" class="form-control form-control-sm font-monospace"
+                  placeholder='{"season_number": 1, "episode_number": 1}'></textarea>
+      </div>
+    </form>
+    <p class="form-text mb-0 mt-1">Для эпизодов сериала и треков альбома можно указать сезон/номер; для актёров — роль в поле character.</p>
+  </details>
+
+  <section id="reviews" class="reviews-section">
+    <h2 class="section-heading">Рецензии <span class="muted small fw-normal">{{ entity.reviews|length }}</span></h2>
+    {% for review in entity.reviews %}
+    <article class="review-card card-panel">
+      <header class="review-head">
+        <div class="review-title">
+          <strong>{{ review.title or review.author or "Без названия" }}</strong>
+          {% if review.author and review.title %}<span class="muted small">— {{ review.author }}</span>{% endif %}
+        </div>
+        <div class="review-meta">
+          <span class="chip">{{ review.source }}</span>
+          {% if review.normalized_score is not none %}
+            <span class="rating-badge">★ {{ "%g"|format(review.normalized_score) }}</span>
+          {% endif %}
+          {% if review.original_score %}<span class="muted small">ориг.: {{ review.original_score }}</span>{% endif %}
+          {% if review.published_at %}<span class="muted small">{{ review.published_at|fmt_date }}</span>{% endif %}
+          {% if review.url %}<a href="{{ review.url }}" target="_blank" rel="noopener noreferrer" class="small">источник</a>{% endif %}
+          <form method="post" action="/reviews/{{ review.id }}/delete" onsubmit="return confirm('Удалить рецензию?')">
+            <input type="hidden" name="next" value="/entity/{{ entity.id }}">
+            <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Удалить рецензию">×</button>
+          </form>
+        </div>
+      </header>
+      {% if review.is_spoiler %}
+      <details class="spoiler-review">
+        <summary>Показать рецензию (содержит спойлеры)</summary>
+        <p class="review-body">{{ review.body }}</p>
+      </details>
+      {% else %}
+      <p class="review-body">{{ review.body }}</p>
+      {% endif %}
+    </article>
+    {% else %}
+      <p class="muted">Рецензий пока нет.</p>
+    {% endfor %}
+
+    <details class="card-panel add-review" {% if not entity.reviews %}open{% endif %}>
+      <summary>Добавить рецензию</summary>
+      <form method="post" action="/entity/{{ entity.id }}/reviews" class="row g-2 mt-2">
+        <input type="hidden" name="next" value="/entity/{{ entity.id }}">
+        <div class="col-md-3">
+          <label class="form-label small">Источник</label>
+          <input name="source" value="local" list="review-sources" class="form-control form-control-sm">
+          <datalist id="review-sources">
+            <option value="local"></option>
+            <option value="kinopoisk"></option>
+            <option value="imdb"></option>
+            <option value="letterboxd"></option>
+            <option value="goodreads"></option>
+            <option value="livelib"></option>
+          </datalist>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label small">Автор</label>
+          <input name="author" class="form-control form-control-sm" placeholder="Ваше имя">
+        </div>
+        <div class="col-md-5">
+          <label class="form-label small">Заголовок</label>
+          <input name="title" class="form-control form-control-sm">
+        </div>
+        <div class="col-12">
+          <label class="form-label small">Текст рецензии</label>
+          <textarea name="body" rows="4" class="form-control" required></textarea>
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small">Оценка 1–10</label>
+          <input name="normalized_score" type="number" min="1" max="10" step="0.5" class="form-control form-control-sm">
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small">Дата</label>
+          <input name="published_at" type="date" class="form-control form-control-sm">
+        </div>
+        <div class="col-md-4">
+          <label class="form-label small">Ссылка</label>
+          <input name="url" type="url" class="form-control form-control-sm" placeholder="https://…">
+        </div>
+        <div class="col-md-4 d-flex align-items-end">
+          <label class="form-check small mb-1">
+            <input type="checkbox" name="is_spoiler" value="1" class="form-check-input"> Содержит спойлеры
+          </label>
+        </div>
+        <div class="col-12">
+          <button type="submit" class="btn btn-accent">Сохранить рецензию</button>
+        </div>
+      </form>
+    </details>
+  </section>
+</div>
+{{ entity_datalist(entity_options) }}
+{% endblock %}

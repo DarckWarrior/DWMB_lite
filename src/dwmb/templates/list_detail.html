@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% from "_macros.html" import poster, rating_badge, entity_datalist %}
+{% block title %}{{ list_data.name }} — DWMB{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-3">
+  <div>
+    <h1 class="page-title mb-1">{{ list_data.name }}</h1>
+    {% if list_data.description %}<p class="muted mb-1">{{ list_data.description }}</p>{% endif %}
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+      <span class="chip">{{ "системный" if list_data.is_system else "пользовательский" }}</span>
+      <span class="muted small">Записей: {{ list_data.entity_count }}</span>
+    </div>
+  </div>
+  <a href="/lists" class="btn btn-sm btn-outline-secondary">← Все списки</a>
+</div>
+
+<div class="card-panel mb-3">
+  <h2 class="section-heading mt-0">Добавить сущность</h2>
+  <form method="post" action="/lists/{{ list_data.id }}/items" class="row g-2 align-items-end">
+    <input type="hidden" name="next" value="{{ next_path }}">
+    <div class="col-md-7">
+      <label class="form-label small" for="entity_ref">Сущность</label>
+      <input id="entity_ref" name="entity_ref" list="entity-options" class="form-control"
+             placeholder="Начните вводить название или #ID" required autocomplete="off">
+    </div>
+    <div class="col-md-3">
+      <label class="form-label small" for="dated_at">Дата</label>
+      <input id="dated_at" name="dated_at" type="date" value="{{ today_iso() }}" class="form-control">
+    </div>
+    <div class="col-md-2">
+      <button type="submit" class="btn btn-accent w-100">Добавить</button>
+    </div>
+  </form>
+</div>
+
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+  <div class="muted small">Сортировка:</div>
+  <div class="btn-group btn-group-sm" role="group" aria-label="Сортировка">
+    {% for code, label in [("dated_desc", "Дата ↓"), ("dated_asc", "Дата ↑"), ("title", "Название"), ("year_desc", "Год ↓"), ("year_asc", "Год ↑")] %}
+      <a href="/lists/{{ list_data.slug }}?sort={{ code }}"
+         class="btn btn-outline-light{% if sort == code %} active{% endif %}">{{ label }}</a>
+    {% endfor %}
+  </div>
+</div>
+
+{% if list_data.items %}
+<div class="list-items">
+  {% for item in list_data.items %}
+  <div class="list-item card-panel">
+    <div class="list-item-poster">{{ poster(item.entity, 'poster-sm') }}</div>
+    <div class="list-item-main">
+      <a href="/entity/{{ item.entity.id }}" class="list-item-title">{{ item.entity.title }}</a>
+      <div class="muted small">
+        {{ item.entity.category_name }}{% if item.entity.year %} · {{ item.entity.year }}{% endif %}
+        {% if item.entity.rating %} · оценка {{ item.entity.rating }}/10{% endif %}
+      </div>
+    </div>
+    <div class="list-item-rating">{{ rating_badge(item.entity.rating) }}</div>
+    <form method="post" action="/lists/{{ list_data.id }}/items/{{ item.entity_id }}/date" class="list-item-date">
+      <input type="hidden" name="next" value="{{ next_path }}">
+      <input type="date" name="dated_at" value="{{ item.dated_at.isoformat() }}" class="form-control form-control-sm" aria-label="Дата">
+      <button type="submit" class="btn btn-sm btn-outline-secondary">OK</button>
+    </form>
+    <form method="post" action="/lists/{{ list_data.id }}/items/{{ item.entity_id }}/remove"
+          onsubmit="return confirm('Убрать «{{ item.entity.title|e }}» из списка?')">
+      <input type="hidden" name="next" value="{{ next_path }}">
+      <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Убрать из списка">Убрать</button>
+    </form>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty-state card-panel">
+  <p class="mb-1">Список пуст.</p>
+  <p class="muted small mb-0">Добавьте сущность формой выше или через карточку сущности.</p>
+</div>
+{% endif %}
+
+<div class="row g-3 mt-4">
+  <div class="col-md-6">
+    <details class="card-panel">
+      <summary>Переименовать / изменить описание</summary>
+      <form method="post" action="/lists/{{ list_data.id }}/update" class="vstack gap-2 mt-2">
+        <div>
+          <label class="form-label small" for="list-edit-name">Название</label>
+          <input id="list-edit-name" name="name" value="{{ list_data.name }}" class="form-control form-control-sm" required>
+        </div>
+        <div>
+          <label class="form-label small" for="list-edit-desc">Описание</label>
+          <textarea id="list-edit-desc" name="description" rows="2" class="form-control form-control-sm">{{ list_data.description or "" }}</textarea>
+        </div>
+        <div><button type="submit" class="btn btn-sm btn-accent">Сохранить</button></div>
+      </form>
+    </details>
+  </div>
+  {% if not list_data.is_system %}
+  <div class="col-md-6">
+    <div class="card-panel h-100">
+      <h2 class="section-heading mt-0">Удалить список</h2>
+      <p class="muted small">Удаляется только список; сами сущности остаются в базе.</p>
+      <form method="post" action="/lists/{{ list_data.id }}/delete"
+            onsubmit="return confirm('Удалить список «{{ list_data.name|e }}»?')">
+        <button type="submit" class="btn btn-sm btn-outline-danger">Удалить список</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{{ entity_datalist(entity_options) }}
+{% endblock %}

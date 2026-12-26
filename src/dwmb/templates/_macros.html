@@ -1,0 +1,71 @@
+{% macro poster(item, size='') -%}
+  {%- set local = item.poster_path -%}
+  {%- set remote = none -%}
+  {%- if item.poster_url is defined and item.poster_url -%}{%- set remote = item.poster_url -%}
+  {%- elif item.poster_remote_url is defined and item.poster_remote_url -%}{%- set remote = item.poster_remote_url -%}{%- endif -%}
+  {%- if local -%}
+    <img src="/media/{{ local }}" class="poster-img {{ size }}" alt="{{ item.title }}" loading="lazy">
+  {%- elif remote -%}
+    <img src="{{ remote }}" class="poster-img {{ size }}" alt="{{ item.title }}" loading="lazy" referrerpolicy="no-referrer">
+  {%- else -%}
+    <span class="poster-placeholder {{ size }}">{{ item.title[:1] }}</span>
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro rating_badge(rating) -%}
+  {%- if rating -%}<span class="rating-badge" title="Моя оценка">★ {{ rating }}</span>{%- endif -%}
+{%- endmacro %}
+
+{% macro stars_bar(rating) -%}
+  <span class="stars-bar" aria-label="Оценка {{ rating or 0 }} из 10">
+    {%- for i in range(1, 11) -%}
+      <span class="star{% if rating and i <= rating %} on{% endif %}">★</span>
+    {%- endfor -%}
+  </span>
+{%- endmacro %}
+
+{% macro entity_card(item) -%}
+<article class="media-card">
+  <a href="/entity/{{ item.id }}" class="media-card-link">
+    <div class="poster-wrap">{{ poster(item) }}</div>
+    <div class="media-card-body">
+      <div class="media-card-title">{{ item.title }}</div>
+      <div class="media-card-meta">
+        <span class="media-card-sub">
+          {%- if item.year %}{{ item.year }} · {% endif %}{{ item.category_name -}}
+        </span>
+        {{ rating_badge(item.rating) }}
+      </div>
+      {% if item.description is defined and item.description %}
+        <p class="media-card-desc">{{ item.description }}</p>
+      {% endif %}
+    </div>
+  </a>
+</article>
+{%- endmacro %}
+
+{% macro entity_datalist(options) -%}
+<datalist id="entity-options">
+  {%- for option in options %}
+  <option value="{{ option.label }}"></option>
+  {%- endfor %}
+</datalist>
+{%- endmacro %}
+
+{% macro pagination(links) -%}
+{% if links %}
+<nav class="mt-4" aria-label="Страницы">
+  <ul class="pagination pagination-sm justify-content-center flex-wrap">
+    {% for link in links %}
+      {% if link.number is none %}
+        <li class="page-item disabled"><span class="page-link">…</span></li>
+      {% elif link.current %}
+        <li class="page-item active" aria-current="page"><span class="page-link">{{ link.number }}</span></li>
+      {% else %}
+        <li class="page-item"><a class="page-link" href="{{ link.url }}">{{ link.number }}</a></li>
+      {% endif %}
+    {% endfor %}
+  </ul>
+</nav>
+{% endif %}
+{%- endmacro %}

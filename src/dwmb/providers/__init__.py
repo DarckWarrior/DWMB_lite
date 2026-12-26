@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import httpx
+
+from dwmb.config import Settings
+from dwmb.providers.base import (
+    Provider,
+    ProviderCandidate,
+    ProviderError,
+    ProviderPayload,
+    ProviderUnavailableError,
+)
+from dwmb.providers.books import GoogleBooksProvider, OpenLibraryProvider
+from dwmb.providers.musicbrainz import MusicBrainzProvider
+from dwmb.providers.omdb import OmdbProvider
+from dwmb.providers.tmdb import TmdbProvider
+
+PROVIDER_CLASSES: dict[str, type[Provider]] = {
+    "tmdb": TmdbProvider,
+    "openlibrary": OpenLibraryProvider,
+    "googlebooks": GoogleBooksProvider,
+    "musicbrainz": MusicBrainzProvider,
+    "omdb": OmdbProvider,
+}
+
+
+@dataclass(frozen=True)
+class ProviderInfo:
+    code: str
+    label: str
+    description: str
+    env_var: str
+    optional_key: bool = False
+    searchable: bool = True
+    templates: tuple[str, ...] = ()
+
+
+PROVIDER_INFO: dict[str, ProviderInfo] = {
+    "tmdb": ProviderInfo(
+        code="tmdb",
+        label="TMDB",
+        description="Фильмы, сериалы, мультфильмы, аниме (основной источник для видео)",
+        env_var="TMDB_API_KEY",
+        templates=("movie", "series", "episode"),
+    ),
+    "openlibrary": ProviderInfo(
+        code="openlibrary",
+        label="Open Library",
+        description="Книги: авторы, описание, обложки (без ключа)",
+        env_var="",
+        templates=("book",),
+    ),
+    "googlebooks": ProviderInfo(
+        code="googlebooks",
+        label="Google Books",
+        description="Книги: уточнение описаний, страниц, ISBN (ключ желателен из-за квот)",
+        env_var="GOOGLE_BOOKS_API_KEY",
+        optional_key=True,
+        templates=("book",),
+    ),
+    "musicbrainz": ProviderInfo(
+        code="musicbrainz",
+        label="MusicBrainz + Cover Art Archive",
+        description="Исполнители, альбомы, треки (без ключа, ~1 запрос/сек)",
+        env_var="MUSICBRAINZ_USER_AGENT",
+        templates=("artist", "album", "song"),
+    ),
+    "omdb": ProviderInfo(
+        code="omdb",
+        label="OMDb",
+        description="Внешние рейтинги IMDb/Rotten Tomatoes/Metacritic (необязательно)",
+        env_var="OMDB_API_KEY",
+        optional_key=True,
+        searchable=False,
+        templates=(),
+    ),
+}
+
+TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
+    "movie": ("tmdb",),
+    "series": ("tmdb",),
+    "episode": ("tmdb",),
+    "book": ("openlibrary", "googlebooks"),
+    "audiobook": ("openlibrary", "googlebooks"),
+    "artist": ("musicbrainz",),
+    "album": ("musicbrainz",),
+    "song": ("musicbrainz",),
+    "franchise": (),
+    "person": (),
+}
+
+
+def providers_for_template(template: str | None) -> list[str]:
+    if not template:
+        return ["tmdb", "openlibrary", "googlebooks", "musicbrainz"]
+    return list(TEMPLATE_PROVIDERS.get(template, ()))
+
+
+def build_provider(name: str, settings: Settings, client: httpx.AsyncClient) -> Provider:
+    cls = PROVIDER_CLASSES.get(name)
+    if cls is None:
+        raise ProviderError(f"Неизвестный провайдер: {name}")
+    return cls(settings, client)
+
+
+def provider_configured(name: str, settings: Settings) -> bool:
+    if name == "tmdb":
+        return bool(settings.tmdb_api_key.strip())
+    if name == "omdb":
+        return bool(settings.omdb_api_key.strip())
+    if name == "musicbrainz":
+        return bool(settings.musicbrainz_user_agent.strip())
+    return name in PROVIDER_CLASSES
+
+
+def make_http_client(settings: Settings) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(settings.provider_request_timeout),
+        follow_redirects=True,
+        headers={"User-Agent": settings.musicbrainz_user_agent.strip() or "DWMB/0.2 (local-media-library)"},
+    )
+
+
+__all__ = [
+    "PROVIDER_CLASSES",
+    "PROVIDER_INFO",
+    "TEMPLATE_PROVIDERS",
+    "Provider",
+    "ProviderCandidate",
+    "ProviderError",
+    "ProviderInfo",
+    "ProviderPayload",
+    "ProviderUnavailableError",
+    "build_provider",
+    "make_http_client",
+    "provider_configured",
+    "providers_for_template",
+]

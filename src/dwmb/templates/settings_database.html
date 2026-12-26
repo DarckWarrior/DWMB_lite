@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}База данных — настройки — DWMB lite{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div>
+    <h1 class="page-title mb-1">База данных</h1>
+    <p class="muted mb-0">Экспорт и импорт данных медиатеки в формате JSON.</p>
+  </div>
+  <a href="/settings" class="btn btn-sm btn-outline-light ms-auto">← Настройки</a>
+</div>
+
+<section class="card-panel mb-4">
+  <h2 class="section-heading mt-0">Экспорт</h2>
+  <p class="mb-2">
+    Скачивает снимок базы в формате <code>dwmb-lite-db</code> (JSON, версия формата {{ export_version }}):
+    категории, типы связей, сущности, названия, внешние ID, связи, метаданные обложек, оценки, рецензии,
+    списки, задания и кэш провайдеров. Поисковый индекс в файл не входит и пересобирается при импорте.
+  </p>
+  <p class="muted small mb-3">
+    Файлы обложек в экспорт не входят — они остаются в томе <code>media_data</code>.
+    Для полного резервного копирования БД и медиа используйте <code>scripts/backup.sh</code>.
+  </p>
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <a class="btn btn-accent" href="/settings/database/export" download>Скачать экспорт БД</a>
+    <span class="muted small">
+      В базе сейчас: {{ counts.entities }} сущностей, {{ counts.entity_relations }} связей,
+      {{ counts.lists }} списков, {{ counts.reviews }} рецензий.
+    </span>
+  </div>
+</section>
+
+<section class="card-panel" id="import">
+  <h2 class="section-heading mt-0">Импорт</h2>
+  <div class="alert alert-danger small mb-3">
+    <strong>Внимание:</strong> импорт полностью заменяет данные базы текущего экземпляра
+    (сущности, связи, списки, оценки, рецензии, задания, категории и типы связей).
+    Действие нельзя отменить — при необходимости сначала скачайте экспорт текущей базы.
+    Файлы медиа в томе <code>media_data</code> не изменяются.
+  </div>
+  <form method="post" action="/settings/database/import" enctype="multipart/form-data"
+        class="row g-2 align-items-end"
+        onsubmit="return confirm('Заменить все данные базы содержимым файла?')">
+    <div class="col-md-8">
+      <label class="form-label small" for="db-import-file">
+        Файл экспорта (.json, до {{ max_import_mb }} МБ)
+      </label>
+      <input id="db-import-file" class="form-control" type="file" name="file"
+             accept=".json,application/json" required>
+    </div>
+    <div class="col-md-4 d-grid">
+      <button type="submit" class="btn btn-outline-danger">Импортировать и заменить БД</button>
+    </div>
+  </form>
+  <p class="form-text mt-2 mb-0">
+    Данные проверяются и импортируются одной транзакцией; при ошибке текущая база остаётся без изменений.
+    Поисковый индекс после успешного импорта пересобирается автоматически.
+  </p>
+</section>
+{% endblock %}

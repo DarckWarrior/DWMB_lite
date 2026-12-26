@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from httpx import AsyncClient
 
 
@@ -84,3 +86,187 @@ async def test_anime_not_in_film_search(client: AsyncClient) -> None:
     assert [item["title"] for item in anime_results["items"]] == ["Аниме фильм"]
     video_results = (await client.get("/api/v1/search", params={"q": "фильм", "section": "video"})).json()
     assert video_results["total"] == 2
+
+
+async def test_database_export_import_and_validation(client: AsyncClient) -> None:
+    film = (
+        await client.post(
+            "/api/v1/entities",
+            json={
+                "category": "film",
+                "title": "Начало",
+                "year": 2010,
+                "description": "Фильм о снах.",
+                "meta": {"genres": ["Фантастика"], "runtime_minutes": 148},
+                "titles": [{"title": "Inception", "language_code": "en", "title_type": "original"}],
+            },
+        )
+    ).json()
+    person = (
+        await client.post("/api/v1/entities", json={"category": "person", "title": "Кристофер Нолан"})
+    ).json()
+    await client.post(
+        f"/api/v1/entities/{film['id']}/relations",
+        json={"relation_type": "directed_by", "to_entity_id": person["id"]},
+    )
+    await client.put(f"/api/v1/entities/{film['id']}/rating", json={"score": 9})
+    await client.post(
+        f"/api/v1/entities/{film['id']}/reviews",
+        json={"body": "Отличный фильм", "normalized_score": 9.5, "title": "Рецензия"},
+    )
+    custom_list = (await client.post("/api/v1/lists", json={"name": "Избранное"})).json()
+    await client.post(
+        f"/api/v1/lists/{custom_list['id']}/items",
+        json={"entity_id": film["id"], "dated_at": "2024-05-01"},
+    )
+    await client.patch(
+        f"/api/v1/lists/{custom_list['id']}/items/{film['id']}",
+        json={"to_download": True, "downloaded": True},
+    )
+
+    exported = await client.get("/api/v1/admin/database/export")
+    assert exported.status_code == 200, exported.text
+    assert exported.headers["content-type"].startswith("application/json")
+    assert 'attachment; filename="dwmb-lite-db-' in exported.headers["content-disposition"]
+    assert exported.headers["cache-control"] == "no-store"
+    export_payload = exported.json()
+    assert export_payload["format"] == "dwmb-lite-db"
+    assert export_payload["format_version"] == 1
+    assert export_payload["app"] == "DWMB lite"
+    assert export_payload["exported_at"].endswith("+00:00")
+    tables = export_payload["tables"]
+    assert "entity_search_documents" not in tables
+    assert {
+        "categories",
+        "relation_types",
+        "entities",
+        "entity_titles",
+        "external_ids",
+        "entity_relations",
+        "media_assets",
+        "user_ratings",
+        "reviews",
+        "lists",
+        "list_items",
+        "source_records",
+        "jobs",
+    } == set(tables)
+    assert len(tables["entities"]) == 2
+    assert tables["entities"][0]["created_at"].endswith("+00:00")
+    assert tables["reviews"][0]["normalized_score"] == 9.5
+    assert tables["list_items"][0]["dated_at"] == "2024-05-01"
+    assert tables["list_items"][0]["to_download"] is True
+    assert tables["list_items"][0]["downloaded"] is True
+
+    # Меняем базу после экспорта, затем импортируем снимок обратно.
+    extra = (await client.post("/api/v1/entities", json={"category": "film", "title": "Лишний фильм"})).json()
+    imported = await client.post(
+        "/api/v1/admin/database/import",
+        files={"file": ("export.json", exported.content, "application/json")},
+    )
+    assert imported.status_code == 200, imported.text
+    result = imported.json()
+    assert result["status"] == "ok"
+    assert result["counts"]["entities"] == 2
+    assert result["counts"]["entity_relations"] == 1
+    assert result["counts"]["list_items"] == 1
+
+    restored_film = await client.get(f"/api/v1/entities/{film['id']}")
+    assert restored_film.status_code == 200
+    restored_data = restored_film.json()
+    assert restored_data["title"] == "Начало"
+    assert restored_data["rating"] == 9
+    assert restored_data["meta"]["genres"] == ["Фантастика"]
+    assert len(restored_data["reviews"]) == 1
+    assert restored_data["reviews"][0]["normalized_score"] == 9.5
+    assert restored_data["relations"][0]["entity"]["id"] == person["id"]
+    assert restored_data["memberships"][0]["dated_at"] == "2024-05-01"
+    restored_list = (
+        await client.get(f"/api/v1/lists/{custom_list['slug']}", params={"sort": "dated_desc"})
+    ).json()
+    assert len(restored_list["items"]) == 1
+    assert restored_list["items"][0]["to_download"] is True
+    assert restored_list["items"][0]["downloaded"] is True
+    assert (await client.get(f"/api/v1/entities/{extra['id']}")).status_code == 404
+    search_restored = (await client.get("/api/v1/search", params={"q": "Начало"})).json()
+    assert film["id"] in [item["id"] for item in search_restored["items"]]
+    assert (await client.get("/api/v1/search", params={"q": "Лишний"})).json()["total"] == 0
+
+    # Последовательности сброшены на max(id)+1.
+    next_entity = (
+        await client.post("/api/v1/entities", json={"category": "film", "title": "Новый после импорта"})
+    ).json()
+    max_imported_id = max(row["id"] for row in tables["entities"])
+    assert next_entity["id"] > max_imported_id
+
+    # Ошибки формата возвращают 422 и не меняют данные.
+    empty = await client.post(
+        "/api/v1/admin/database/import", files={"file": ("empty.json", b"", "application/json")}
+    )
+    assert empty.status_code == 422
+    assert empty.json()["code"] == "validation_error"
+    assert "пуст" in empty.json()["detail"]
+    bad_json = await client.post(
+        "/api/v1/admin/database/import", files={"file": ("bad.json", b"{oops", "application/json")}
+    )
+    assert bad_json.status_code == 422
+    assert "JSON" in bad_json.json()["detail"]
+    bad_format = await client.post(
+        "/api/v1/admin/database/import",
+        files={"file": ("wrong.json", json.dumps({"format": "other"}).encode(), "application/json")},
+    )
+    assert bad_format.status_code == 422
+    assert "формат" in bad_format.json()["detail"]
+    missing_table = {
+        "format": "dwmb-lite-db",
+        "format_version": 1,
+        "tables": {name: rows for name, rows in tables.items() if name != "jobs"},
+    }
+    missing = await client.post(
+        "/api/v1/admin/database/import",
+        files={"file": ("missing.json", json.dumps(missing_table).encode(), "application/json")},
+    )
+    assert missing.status_code == 422
+    assert "jobs" in missing.json()["detail"]
+    bad_type_payload = {
+        "format": "dwmb-lite-db",
+        "format_version": 1,
+        "tables": {
+            **tables,
+            "entities": [{**tables["entities"][0], "year": "не год"}, *tables["entities"][1:]],
+        },
+    }
+    bad_type = await client.post(
+        "/api/v1/admin/database/import",
+        files={"file": ("bad-type.json", json.dumps(bad_type_payload).encode(), "application/json")},
+    )
+    assert bad_type.status_code == 422
+    assert "целым числом" in bad_type.json()["detail"]
+
+    # Нарушение CHECK в БД откатывает транзакцию целиком, данные и id не ломаются.
+    marker = (await client.post("/api/v1/entities", json={"category": "film", "title": "Маркер"})).json()
+    bad_constraint_payload = {
+        "format": "dwmb-lite-db",
+        "format_version": 1,
+        "tables": {
+            **tables,
+            "entities": [{**tables["entities"][0], "year": 4000}, *tables["entities"][1:]],
+        },
+    }
+    bad_constraint = await client.post(
+        "/api/v1/admin/database/import",
+        files={
+            "file": (
+                "bad-constraint.json",
+                json.dumps(bad_constraint_payload).encode(),
+                "application/json",
+            )
+        },
+    )
+    assert bad_constraint.status_code == 422
+    assert "целостности" in bad_constraint.json()["detail"]
+    assert (await client.get(f"/api/v1/entities/{marker['id']}")).status_code == 200
+    after_failure = (
+        await client.post("/api/v1/entities", json={"category": "film", "title": "После сбоя"})
+    ).json()
+    assert after_failure["id"] > marker["id"]

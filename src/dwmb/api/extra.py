@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dwmb.config import Settings, get_settings
@@ -20,6 +20,7 @@ from dwmb.schemas import (
     ProviderSearchResponse,
     ResolveImportRequest,
 )
+from dwmb.services import database as database_service
 from dwmb.services import enrichment as enrichment_service
 from dwmb.services import jobs as jobs_service
 from dwmb.services.entities import get_entity_detail
@@ -163,6 +164,35 @@ async def import_batch_async(
 )
 async def admin_reindex(session: AsyncSession = Depends(get_db)) -> Any:
     return await jobs_service.create_job(session, "reindex", {})
+
+
+@router.get("/admin/database/export", tags=["admin"])
+async def admin_database_export(session: AsyncSession = Depends(get_db)) -> Response:
+    payload = await database_service.export_database(session)
+    return Response(
+        content=database_service.encode_database_export(payload),
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": (f'attachment; filename="{database_service.export_filename()}"'),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/admin/database/import", tags=["admin"])
+async def admin_database_import(
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    data = await file.read(database_service.MAX_IMPORT_BYTES + 1)
+    payload = database_service.parse_database_import(data)
+    counts = await database_service.import_database(session, payload)
+    return {
+        "status": "ok",
+        "format": database_service.EXPORT_FORMAT,
+        "format_version": database_service.EXPORT_VERSION,
+        "counts": counts,
+    }
 
 
 @router.get("/jobs", response_model=list[JobRead], tags=["jobs"])

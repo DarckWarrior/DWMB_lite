@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,6 +50,7 @@ from dwmb.schemas import (
     ReviewCreate,
     TitleInput,
 )
+from dwmb.services import database as database_service
 from dwmb.services import enrichment
 from dwmb.services import entities as entity_service
 from dwmb.services import jobs as jobs_service
@@ -2052,6 +2053,7 @@ async def settings_page(request: Request, session: AsyncSession = Depends(get_db
     settings = get_settings()
     relations_total = int(await session.scalar(select(func.count(EntityRelation.id))) or 0)
     relation_types_total = await session.scalar(select(func.count(RelationType.id))) or 0
+    entities_total = int(await session.scalar(select(func.count(Entity.id))) or 0)
     providers_total = len(PROVIDER_INFO)
     providers_configured = sum(
         1 for info in PROVIDER_INFO.values() if provider_configured(info.code, settings)
@@ -2062,6 +2064,7 @@ async def settings_page(request: Request, session: AsyncSession = Depends(get_db
         {
             "relations_total": relations_total,
             "relation_types_total": int(relation_types_total),
+            "entities_total": entities_total,
             "providers_total": providers_total,
             "providers_configured": providers_configured,
             "active": "settings",
@@ -2296,6 +2299,57 @@ async def settings_interface_page(request: Request) -> HTMLResponse:
         request,
         "settings_interface.html",
         {"timezone": settings.tz, "active": "settings"},
+    )
+
+
+@router.get("/settings/database", response_class=HTMLResponse)
+async def settings_database_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    counts = await database_service.database_table_counts(session)
+    return _render(
+        request,
+        "settings_database.html",
+        {
+            "counts": counts,
+            "export_version": database_service.EXPORT_VERSION,
+            "max_import_mb": database_service.MAX_IMPORT_MB,
+            "active": "settings",
+        },
+    )
+
+
+@router.get("/settings/database/export")
+async def settings_database_export(session: AsyncSession = Depends(get_db)) -> Response:
+    payload = await database_service.export_database(session)
+    return Response(
+        content=database_service.encode_database_export(payload),
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{database_service.export_filename()}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/settings/database/import")
+async def settings_database_import(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    upload = form.get("file")
+    if not isinstance(upload, UploadFile):
+        return _redirect("/settings/database", error="Выберите файл экспорта")
+    data = await upload.read(database_service.MAX_IMPORT_BYTES + 1)
+    try:
+        payload = database_service.parse_database_import(data)
+        counts = await database_service.import_database(session, payload)
+    except DomainError as exc:
+        return _redirect("/settings/database", error=exc.detail)
+    return _redirect(
+        "/settings/database",
+        notice=(
+            f"База данных импортирована: сущностей — {counts.get('entities', 0)}, "
+            f"связей — {counts.get('entity_relations', 0)}, списков — {counts.get('lists', 0)}"
+        ),
     )
 
 

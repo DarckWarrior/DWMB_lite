@@ -139,6 +139,7 @@ async def test_web_pages_and_not_found(client: AsyncClient) -> None:
         ("/settings/relation-types", "Типы связей"),
         ("/settings/providers", "Провайдеры"),
         ("/settings/interface", "Интерфейс"),
+        ("/settings/database", "База данных"),
     ]
     for path, needle in pages:
         response = await client.get(path)
@@ -2005,6 +2006,8 @@ async def test_web_header_and_relation_order(client: AsyncClient) -> None:
     assert 'href="/settings"' in html and "⚙" in html
     assert 'href="/jobs">Задания</a>' in html
     assert 'href="/categories">Категории</a>' in html
+    assert 'href="/settings/database/export" download>Экспорт базы данных</a>' in html
+    assert 'href="/settings/database">Импорт базы данных</a>' in html
     assert "DWMB lite — локальная медиатека" in html
     assert "DWMB v0.2" not in html
 
@@ -2224,6 +2227,7 @@ async def test_web_settings_hub_relations_and_providers(
     assert 'href="/settings/relations"' in hub.text
     assert 'href="/settings/providers"' in hub.text
     assert 'href="/settings/interface"' in hub.text
+    assert 'href="/settings/database"' in hub.text
     assert "1 связей" in hub.text
 
     rel_page = await client.get("/settings/relations")
@@ -2368,6 +2372,76 @@ async def test_web_settings_hub_relations_and_providers(
     assert interface_page.status_code == 200
     assert "Раздел в разработке" in interface_page.text
     assert settings.tz in interface_page.text
+
+
+async def test_web_database_export_import_page(client: AsyncClient) -> None:
+    film = await _create(client, category="film", title="Начало", year=2010)
+    hub = await client.get("/settings")
+    assert hub.status_code == 200
+    assert 'href="/settings/database"' in hub.text
+    assert "База данных" in hub.text
+    assert "1 сущностей" in hub.text
+
+    page = await client.get("/settings/database")
+    assert page.status_code == 200
+    assert "Скачать экспорт БД" in page.text
+    assert "Импортировать и заменить БД" in page.text
+    assert 'action="/settings/database/import"' in page.text
+    assert 'enctype="multipart/form-data"' in page.text
+    assert "dwmb-lite-db" in page.text
+    assert "В базе сейчас: 1 сущностей" in page.text
+
+    exported = await client.get("/settings/database/export")
+    assert exported.status_code == 200, exported.text
+    assert exported.headers["content-type"].startswith("application/json")
+    assert 'attachment; filename="dwmb-lite-db-' in exported.headers["content-disposition"]
+    assert exported.headers["cache-control"] == "no-store"
+    payload = exported.json()
+    assert payload["format"] == "dwmb-lite-db"
+    assert len(payload["tables"]["entities"]) == 1
+    assert payload["tables"]["entities"][0]["title"] == "Начало"
+
+    extra = await _create(client, category="film", title="Лишний после экспорта")
+    restored = await client.post(
+        "/settings/database/import",
+        files={"file": ("dwmb-lite-db.json", exported.content, "application/json")},
+        follow_redirects=False,
+    )
+    assert restored.status_code == 303
+    location = str(restored.headers["location"])
+    assert location.startswith("/settings/database?")
+    assert "База данных импортирована" in _query(location).get("notice", "")
+    assert "1" in _query(location).get("notice", "")
+
+    after = await client.get(location)
+    assert after.status_code == 200
+    assert "В базе сейчас: 1 сущностей" in after.text
+    search_restored = await client.get("/search", params={"q": "Начало"})
+    assert "Начало" in search_restored.text
+    assert (await client.get(f"/entity/{film['id']}")).status_code == 200
+    assert (await client.get(f"/entity/{extra['id']}")).status_code == 404
+    search_extra = await client.get("/search", params={"q": "Лишний"})
+    assert "Ничего не найдено" in search_extra.text
+
+    # Ошибки загрузки показывают сообщение и не меняют базу.
+    no_file = await _post(client, "/settings/database/import", {})
+    assert "Выберите файл экспорта" in _query(_location(no_file)).get("error", "")
+    bad_json = await client.post(
+        "/settings/database/import",
+        files={"file": ("broken.json", b"{oops", "application/json")},
+        follow_redirects=False,
+    )
+    assert bad_json.status_code == 303
+    assert "корректным JSON" in _query(_location(bad_json)).get("error", "")
+    wrong_format = await client.post(
+        "/settings/database/import",
+        files={"file": ("wrong.json", b'{"format": "other"}', "application/json")},
+        follow_redirects=False,
+    )
+    assert wrong_format.status_code == 303
+    assert "формат" in _query(_location(wrong_format)).get("error", "")
+    assert (await client.get(f"/entity/{film['id']}")).status_code == 200
+    assert "В базе сейчас: 1 сущностей" in (await client.get("/settings/database")).text
 
 
 async def test_web_artist_members_clip_card_and_lazy_relations(client: AsyncClient) -> None:

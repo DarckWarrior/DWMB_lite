@@ -239,6 +239,41 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 
 Задание `load_episodes` ставится из веб-формы на карточке сериала (`POST /entity/{id}/episodes`); в REST API синхронный вариант — `POST /providers/load-episodes`. Задание `load_members` ставится из карточки исполнителя (`POST /entity/{id}/load-members`, payload `entity_id`, `selected_mbids`, `download_media`). Воркер обрабатывает задания `enrich_batch`, `import_batch`, `load_episodes`, `load_members`, `reindex`.
 
+## Экспорт и импорт базы данных
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/admin/database/export` | JSON-экспорт всех таблиц: `Content-Type: application/json`, `Content-Disposition: attachment; filename="dwmb-lite-db-YYYYMMDD_HHMMSS.json"`, `Cache-Control: no-store` |
+| POST | `/admin/database/import` | `multipart/form-data`, поле `file` — файл экспорта (до 100 МБ) → `{"status": "ok", "format": "dwmb-lite-db", "format_version": 1, "counts": {...}}` |
+
+Формат `dwmb-lite-db` версии 1:
+
+```json
+{
+  "app": "DWMB lite",
+  "format": "dwmb-lite-db",
+  "format_version": 1,
+  "exported_at": "2026-12-26T12:00:00+00:00",
+  "tables": {
+    "categories": [...],
+    "relation_types": [...],
+    "entities": [...],
+    "entity_titles": [...],
+    "external_ids": [...],
+    "entity_relations": [...],
+    "media_assets": [...],
+    "user_ratings": [...],
+    "reviews": [...],
+    "lists": [...],
+    "list_items": [...],
+    "source_records": [...],
+    "jobs": [...]
+  }
+}
+```
+
+В `tables` должны присутствовать все 13 таблиц с полным набором колонок; строки — JSON-объекты с теми же полями, что и в БД (`datetime`/`date` — ISO 8601, `Numeric` — число или строка). `entity_search_documents` в файл не входит и пересобирается при импорте. Импорт полностью заменяет содержимое таблиц в одной транзакции, сохраняет `id`, сбрасывает identity-последовательности на `max(id)+1` и пересобирает поисковый индекс; при любой ошибке (некорректный JSON, неверный формат/версия, состав таблиц, тип поля, ограничение БД) возвращается `422 validation_error`, а база остаётся без изменений. Медиафайлы в JSON не входят.
+
 ## Служебные HTTP-маршруты
 
 | Метод | Путь | Описание |
@@ -250,10 +285,12 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 
 ## Веб-интерфейс
 
-Страницы: `/` (главная), `/search` (разделы «Фильмы и клипы», «Книги», «Музыка», «Люди», «Коллекции», «Другое»; группы меню `group=films|series|cartoons|anime|clips`), `/entity/new`, `/entity/{id}`, `/entity/{id}/edit`, `/lists`, `/lists/{ref}`, `/stats`, `/categories`, `/jobs`, `/import`, `/settings` (хаб настроек), `/settings/relations` (рёбра связей), `/settings/relation-types` (определения типов связей: создание, редактирование, удаление пользовательских), `/settings/providers` (статус ключей и провайдеров без раскрытия значений, инструкции по `.env`), `/settings/interface` (задел). Верхнее меню: выпадающий список «Видео» (Фильмы, Сериалы, Мультфильмы, Мультсериалы, Аниме-фильмы, Аниме-сериалы, Видео-Клип, AMV, Мульт-Клип), выпадающий список «Музыка» (Исполнитель, Альбом, Песня — преднастроенные фильтры категории); «Задания» и «Категории» — в меню шестерёнки. На странице списка `/lists/{ref}`: нумерация пунктов, таблица полей «Название, Оценка, Категория, Год, Дата, Скачать, Скачано», сортировка одной кнопкой в заголовке каждого поля (повторное нажатие меняет направление, стрелка `↑`/`↓`, по умолчанию `dated_desc`), выборки по всем полям с мультивыбором оценок и категорий, диапазонами года/даты, флагами «Да/Нет», счётчиком «Найдено X из Y» и HTMX-обновлением партиала `partials/list_results.html` (`HX-Request: true`). Флаги в строках — чекбоксы (`POST /lists/{id}/items/{entity_id}/flags`, поля `next`, `field=to_download|downloaded`, `value=1`; без `value` снимает флаг); формы даты/удаления/добавления сохраняют в `next` сортировку и выборки. В плитках выдачи описания не выводятся, альтернативные названия в карточке скрыты под спойлером. Обычные формы отправляют POST и отвечают редиректом `303` с `?notice=` / `?error=` (если в `next` уже есть query-параметры, уведомление добавляется через `&`). HTMX-эндпоинты импорта (`HX-Request: true` → HTML-партиал, без перезагрузки страницы; без заголовка — прежний редирект): `POST /import/search`, `POST /import/apply` (статус и ссылка на карточку в новом окне), `POST /import/apply-bulk` (массовый импорт отмеченных чекбоксами кандидатов в фоновом задании `import_batch`, до 100 записей), `POST /import/batch`, `POST /import/resolve` (в `resolve` у каждого кандидата свой чекбокс и bulk-форма). Значения чекбоксов: `provider|external_id|template|category_id`.
+Страницы: `/` (главная), `/search` (разделы «Фильмы и клипы», «Книги», «Музыка», «Люди», «Коллекции», «Другое»; группы меню `group=films|series|cartoons|anime|clips`), `/entity/new`, `/entity/{id}`, `/entity/{id}/edit`, `/lists`, `/lists/{ref}`, `/stats`, `/categories`, `/jobs`, `/import`, `/settings` (хаб настроек), `/settings/relations` (рёбра связей), `/settings/relation-types` (определения типов связей: создание, редактирование, удаление пользовательских), `/settings/providers` (статус ключей и провайдеров без раскрытия значений, инструкции по `.env`), `/settings/database` (экспорт/импорт БД: скачивание JSON, загрузка файла до 100 МБ с подтверждением и предупреждением о полной замене данных), `/settings/interface` (задел). Верхнее меню: выпадающий список «Видео» (Фильмы, Сериалы, Мультфильмы, Мультсериалы, Аниме-фильмы, Аниме-сериалы, Видео-Клип, AMV, Мульт-Клип), выпадающий список «Музыка» (Исполнитель, Альбом, Песня — преднастроенные фильтры категории); «Задания», «Категории», «Экспорт базы данных» и «Импорт базы данных» — в меню шестерёнки. На странице списка `/lists/{ref}`: нумерация пунктов, таблица полей «Название, Оценка, Категория, Год, Дата, Скачать, Скачано», сортировка одной кнопкой в заголовке каждого поля (повторное нажатие меняет направление, стрелка `↑`/`↓`, по умолчанию `dated_desc`), выборки по всем полям с мультивыбором оценок и категорий, диапазонами года/даты, флагами «Да/Нет», счётчиком «Найдено X из Y» и HTMX-обновлением партиала `partials/list_results.html` (`HX-Request: true`). Флаги в строках — чекбоксы (`POST /lists/{id}/items/{entity_id}/flags`, поля `next`, `field=to_download|downloaded`, `value=1`; без `value` снимает флаг); формы даты/удаления/добавления сохраняют в `next` сортировку и выборки. В плитках выдачи описания не выводятся, альтернативные названия в карточке скрыты под спойлером. Обычные формы отправляют POST и отвечают редиректом `303` с `?notice=` / `?error=` (если в `next` уже есть query-параметры, уведомление добавляется через `&`). HTMX-эндпоинты импорта (`HX-Request: true` → HTML-партиал, без перезагрузки страницы; без заголовка — прежний редирект): `POST /import/search`, `POST /import/apply` (статус и ссылка на карточку в новом окне), `POST /import/apply-bulk` (массовый импорт отмеченных чекбоксами кандидатов в фоновом задании `import_batch`, до 100 записей), `POST /import/batch`, `POST /import/resolve` (в `resolve` у каждого кандидата свой чекбокс и bulk-форма). Значения чекбоксов: `provider|external_id|template|category_id`.
 
 Карточка сущности: связи скрыты под отдельными `<details>`-спойлерами по группам `(direction, relation_type)`, каждый с `hx-get="/entity/{id}/relations?direction=...&relation_type=..."` и `hx-trigger="toggle once"`; при открытии группа подгружается партиалом `partials/entity_relation_group.html` (только её рёбра, формы редактирования `POST /relations/{relation_id}/edit` с `next`, `position`, `attributes` и удаления). `GET /entity/{id}/relations` без параметров отдаёт полный партиал `partials/entity_relations.html` для совместимости. Форма добавления связи вынесена в ленивый спойлер `GET /entity/{id}/relation-form`. Удаление — `POST /relations/{relation_id}/delete`. Описание редактируется inline: `POST /entity/{id}/description` (`description`, `next`) — блок показывается всегда, даже при пустом описании; превью-ссылка клипа (`meta.preview_url`) в карточке не выводится. В «Составе» коллекции есть inline-форма добавления существующей сущности (`POST /entity/{id}/relations` с `relation_type=contains` и `to_entity_ref`). В настройках создание связи — `POST /settings/relations` (`from_entity_ref`, `relation_type`, `to_entity_ref`, `position`, `attributes`); типы связей создаются/редактируются/удаляются формами `POST /settings/relation-types`, `/settings/relation-types/{id}/edit`, `/settings/relation-types/{id}/delete`.
 
 Карточка исполнителя: `POST /entity/{id}/artist-members` (HTMX-партиал со списком участников из MusicBrainz с чекбоксами и пометкой «уже в базе»; кнопка «Найти и загрузить состав группы»), `POST /entity/{id}/load-members` (выбранные `selected` → фоновое задание `load_members`: персоны создаются или переиспользуются по MusicBrainz ID, добавляются связи `member_of` с ролями/годами; HTMX-партиал со статусом задания). Также `POST /entity/{id}/artist-releases` (HTMX-партиал со списком альбомов из MusicBrainz с чекбоксами; кнопка «Найти и загрузить альбомы и песни»), `POST /entity/{id}/load-releases` (выбранные `selected` → фоновое задание `import_batch`: альбомы со всеми треками; HTMX-партиал со статусом задания). Статус задания для HTMX-опроса: `GET /jobs/{id}/status` (партиал `job_status`: при `queued`/`running` содержит `hx-get` каждые 2 с, после завершения — ссылки на созданные сущности).
+
+Веб-формы экспорта/импорта БД: `GET /settings/database/export` (скачивание файла) и `POST /settings/database/import` (`multipart/form-data`, поле `file`; при успехе — `303 /settings/database?notice=...`, при ошибке — `303 /settings/database?error=...`).
 
 Административная переиндексация: `POST /admin/reindex`.

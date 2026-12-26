@@ -30,14 +30,15 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (43 теста)
+## Что покрыто (45 тестов)
 
-### `tests/test_core_api.py` (4)
+### `tests/test_core_api.py` (5)
 
 - `test_health` — `/healthz`.
 - `test_default_categories_and_lists` — 18 системных категорий (включая `clip` → «Видео-Клип», `amv`, `cartoon-clip` и переименованную `franchise` → «Коллекция»), 9 списков, справочник типов связей (включая `member_of`).
 - `test_create_entity_dedup_and_detail` — создание сущности, альтернативные названия, внешние ID, 409 `possible_duplicate`, `force=true`, `POST /dedup/check`.
 - `test_anime_not_in_film_search` — аниме-фильм не попадает в поиск по категории `film`, но находится по `anime-film` и разделу `video`.
+- `test_database_export_import_and_validation` — JSON-экспорт (`format`, версия, 13 таблиц, даты/`Numeric`, `Content-Disposition`, `Cache-Control: no-store`), импорт снимка после изменения БД: сохраняются `id`, сущности, рейтинг, рецензии, метаданные, связи и списки с флагами; пересобирается поиск; последовательности сбрасываются на `max(id)+1`; ошибки пустого/битого JSON, неверного формата, отсутствующей таблицы и типа поля дают `422`; нарушение CHECK-ограничения откатывает импорт целиком и не ломает базу и `id`.
 
 ### `tests/test_features.py` (8)
 
@@ -66,9 +67,9 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_import_batch_dry_run_commit_idempotent_and_resolve` — `dry_run` ничего не пишет, commit создаёт, повторный импорт обновляет, `/import/resolve`, пакетный endpoint и фоновое задание `import_batch`.
 - `test_music_cover_fallback_providers_and_import` — выбор обложки Deezer с проверкой исполнителя/названия, фолбэк iTunes (`C-4`/`C4`), импорт альбома с 404 Cover Art Archive и сохранением обложки Deezer + копированием песне, `ensure_music_cover` для отдельной песни.
 
-### `tests/test_web.py` (19)
+### `tests/test_web.py` (20)
 
-- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`), статика (`Cache-Control: no-cache`), 404.
+- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`, `/settings/database`), статика (`Cache-Control: no-cache`), 404; меню шестерёнки с экспортом/импортом БД.
 - `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование, ошибки валидации.
 - `test_web_entity_card_actions` — рейтинг, рецензии, списки, связи (ленивый блок и партиал, добавление/редактирование/удаление через UI), загрузка постера, удаление.
 - `test_web_music_cards` — карточка исполнителя (спойлеры альбомов с треками), альбома, песни (ленивые связи «Входит в»).
@@ -81,7 +82,8 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_web_header_and_relation_order` — выпадающие меню «Видео» (`group=films|series|cartoons|cartoon-series|anime-films|anime-series|video-clips|amv|cartoon-clips`), «Музыка» (`category=artist|album|song`), «Коллекции», шестерёнка с «Заданиями»/«Категориями», единый контейнер шапки/тела (`.container` вложен в `.navbar`, а `.main-nav` распределяет пункты по ширине), бренд-ссылка «DWMB lite» на `/`, версионированные URL статики, футер без `DWMB v0.2`, единый порядок групп связей (связанные, режиссёры, актёры) в полном партиале.
 - `test_web_import_htmx_bulk_and_franchise` — поиск коллекций TMDB для категории «Коллекция», HTMX-импорт без перехода на карточку (ссылка в новом окне), массовый импорт отмеченных чекбоксов заданием `import_batch`, опрос `/jobs/{id}/status`, локальные обложки персон.
 - `test_web_artist_album_search_and_bulk_load` — карточка исполнителя: поиск альбомов (`/artist-releases`), загрузка выбранных альбомов с треками (`/load-releases` → `import_batch`), статус задания со ссылками.
-- `test_web_settings_hub_relations_and_providers` — хаб настроек, `/settings/relations` (фильтры, создание/ошибки/редактирование/удаление связи), `/settings/providers` (статус ключей без раскрытия значения, «без ключа»/«задана»), `/settings/interface`.
+- `test_web_settings_hub_relations_and_providers` — хаб настроек, `/settings/relations` (фильтры, создание/ошибки/редактирование/удаление связи), `/settings/providers` (статус ключей без раскрытия значения, «без ключа»/«задана»), `/settings/interface`; карточка «База данных» в хабе.
+- `test_web_database_export_import_page` — `/settings/database`: форма импорта и скачивание экспорта, счётчики таблиц, импорт через веб-форму с редиректом и уведомлением, восстановление поиска и удаление лишних данных, ошибки пустого файла/битого JSON/неверного формата без изменения базы.
 - `test_web_artist_members_clip_card_and_lazy_relations` — блок «Состав» исполнителя (`member_of` с ролями/годами), обратная сторона у персоны, карточка клипа (`release_date`, длительность, жанры, отсутствие `preview_url` в HTML при сохранении в `meta`, inline-редактирование описания, `performed_by`), ленивые связи и 404 партиала.
 - `test_web_relation_types_page` — страница `/settings/relation-types`: создание/редактирование/удаление типа через формы, ошибки валидации.
 - `test_web_group_search_no_descriptions_and_alt_titles` — фильтры меню по всем видеокатегориям, включая раздельные `cartoon-series`, `anime-films`, `anime-series`, `video-clips`, `amv`, `cartoon-clips` (UI и API), совместимые объединённые группы `anime`/`clips`, отсутствие описаний в плитках выдачи, альтернативные названия под `<details>`; в `test_web_lists_categories_and_stats` — сортировка списка `rating_desc`/`rating_asc` (UI и API) и неоценённые в конце.

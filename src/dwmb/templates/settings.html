@@ -3,7 +3,7 @@
 
 {% block content %}
 <h1 class="page-title mb-1">Настройки</h1>
-<p class="muted mb-4">Связи, подключение провайдеров и оформление медиатеки.</p>
+<p class="muted mb-4">Связи, подключение провайдеров, база данных и оформление медиатеки.</p>
 
 <div class="settings-grid">
   <a href="/settings/relations" class="card-panel settings-card">
@@ -32,6 +32,14 @@
           настроено {{ providers_configured }} из {{ providers_total }}
         </span>
       </div>
+    </div>
+  </a>
+  <a href="/settings/database" class="card-panel settings-card">
+    <div class="settings-card-icon" aria-hidden="true">⇅</div>
+    <div>
+      <div class="settings-card-title">База данных</div>
+      <div class="muted small mt-1">Экспорт и импорт всех данных медиатеки в JSON.</div>
+      <div class="small mt-2"><span class="chip">{{ entities_total }} сущностей</span></div>
     </div>
   </a>
   <a href="/settings/interface" class="card-panel settings-card">

@@ -1993,7 +1993,10 @@ async def test_web_header_and_relation_order(client: AsyncClient) -> None:
     assert 'href="/search?category=song">Песня</a>' in html
     assert 'href="/search?section=music">Музыка</a>' not in html
     assert 'href="/search?section=groups">Коллекции</a>' in html
-    assert '<nav class="navbar navbar-expand-xl container py-2">' in html
+    assert '<nav class="navbar navbar-expand-xl py-2">' in html
+    assert '<div class="container">' in html
+    assert "navbar-expand-xl container" not in html
+    assert '<ul class="navbar-nav main-nav mb-2 mb-xl-0">' in html
     assert '<a class="navbar-brand brand' in html
     assert 'href="/" title="DWMB lite — на главную">DWMB <small>lite</small></a>' in html
     assert '<main class="container py-4 flex-grow-1">' in html

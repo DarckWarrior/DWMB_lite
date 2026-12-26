@@ -9,6 +9,7 @@ async def test_health(client: AsyncClient) -> None:
     response = await client.get("/healthz")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+    assert response.json()["version"] == "1.0"
 
 
 async def test_default_categories_and_lists(client: AsyncClient) -> None:

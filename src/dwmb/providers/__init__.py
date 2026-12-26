@@ -130,7 +130,7 @@ def make_http_client(settings: Settings) -> httpx.AsyncClient:
         timeout=httpx.Timeout(settings.provider_request_timeout),
         follow_redirects=True,
         headers={
-            "User-Agent": settings.musicbrainz_user_agent.strip() or "DWMB-lite/0.2 (local-media-library)"
+            "User-Agent": settings.musicbrainz_user_agent.strip() or "DWMB-lite/1.0 (local-media-library)"
         },
     )
 

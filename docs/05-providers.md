@@ -48,7 +48,7 @@
 
 ## MusicBrainz + Cover Art Archive — музыка
 
-- **Ключ:** не нужен, но обязателен осмысленный `User-Agent` (`MUSICBRAINZ_USER_AGENT`, например `DWMB-lite/0.2 (local-media-library)`). Провайдер считается настроенным, если User-Agent не пуст.
+- **Ключ:** не нужен, но обязателен осмысленный `User-Agent` (`MUSICBRAINZ_USER_AGENT`, например `DWMB-lite/1.0 (local-media-library)`). Провайдер считается настроенным, если User-Agent не пуст.
 - **Ограничение скорости:** `min_interval = 1.05` с (не чаще ~1 запроса/сек), как требует MusicBrainz.
 - **Шаблоны:** `artist`, `person`, `album`, `song`.
 - **Поиск:**

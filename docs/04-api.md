@@ -311,7 +311,7 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 
 | Метод | Путь | Описание |
 |---|---|---|
-| GET | `/healthz` | проверка БД и приложения |
+| GET | `/healthz` | проверка БД и приложения (`status`, `app`, `version`) |
 | GET | `/docs` | Swagger UI |
 | GET | `/static/...` | статика UI |
 | GET | `/media/{path}` | файлы обложек из `MEDIA_DIR` |

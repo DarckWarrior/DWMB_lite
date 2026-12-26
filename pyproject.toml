@@ -1,6 +1,6 @@
 [project]
 name = "dwmb"
-version = "0.2.0"
+version = "1.0.0"
 description = "DWMB lite — локальная медиатека с графом связей, поиском и REST API"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -15,6 +15,7 @@ from dwmb.api import api_router
 from dwmb.config import get_settings
 from dwmb.db.session import dispose_engine, get_sessionmaker
 from dwmb.media import MediaError, get_storage
+from dwmb.services.demo_seed import seed_demo_data
 from dwmb.services.errors import DomainError
 from dwmb.services.seed import seed_defaults
 
@@ -25,6 +26,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     async with get_sessionmaker()() as session:
         await seed_defaults(session)
+        if settings.seed_demo_data:
+            await seed_demo_data(session)
     yield
     await dispose_engine()
 
@@ -41,7 +44,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     application = FastAPI(
         title="DWMB lite API",
-        version="lite",
+        version=settings.app_version,
         description="Локальная медиатека: сущности, граф связей, списки, поиск, провайдеры.",
         lifespan=lifespan,
     )
@@ -68,7 +71,7 @@ def create_app() -> FastAPI:
     async def healthz() -> dict[str, str]:
         async with get_sessionmaker()() as session:
             await session.execute(text("SELECT 1"))
-        return {"status": "ok", "app": settings.app_name}
+        return {"status": "ok", "app": settings.app_name, "version": settings.app_version}
 
     application.include_router(api_router, prefix="/api/v1")
 

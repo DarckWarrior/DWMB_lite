@@ -7,6 +7,7 @@ import signal
 
 from dwmb.config import get_settings
 from dwmb.db.session import dispose_engine, get_sessionmaker
+from dwmb.services.demo_seed import seed_demo_data
 from dwmb.services.jobs import claim_next_job, execute_job
 from dwmb.services.seed import seed_defaults
 
@@ -48,6 +49,10 @@ async def main() -> None:
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     async with get_sessionmaker()() as session:
         await seed_defaults(session)
+        if settings.seed_demo_data:
+            seeded = await seed_demo_data(session)
+            if seeded is not None:
+                logger.info("Демонстрационные данные созданы: %s", seeded)
     # Догоняем задания, которые остались в running после аварийной остановки.
     from sqlalchemy import update
 

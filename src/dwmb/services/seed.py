@@ -1,14 +1,18 @@
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dwmb.db.models import Category, RelationType, UserList
 from dwmb.domain import DEFAULT_CATEGORIES, DEFAULT_LISTS, RELATION_TYPES
 
+DEFAULTS_SEED_LOCK_KEY = 73_010_001
+
 
 async def seed_defaults(session: AsyncSession) -> None:
     """Идемпотентно создаёт системные категории, списки и типы связей."""
+    # Блокировка на транзакцию защищает от гонки web/worker при первом запуске.
+    await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": DEFAULTS_SEED_LOCK_KEY})
     existing_categories = set((await session.scalars(select(Category.slug))).all())
     for item in DEFAULT_CATEGORIES:
         if item.slug not in existing_categories:

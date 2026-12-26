@@ -20,10 +20,11 @@ TEST_DATABASE_URL = os.environ.get(
 )
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["MEDIA_DIR"] = tempfile.mkdtemp(prefix="dwmb-test-media-")
+os.environ["SEED_DEMO_DATA"] = "false"
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 TRUNCATE_TABLES = (
-    "jobs, source_records, media_assets, list_items, reviews, user_ratings, "
+    "app_state, jobs, source_records, media_assets, list_items, reviews, user_ratings, "
     "entity_search_documents, entity_titles, external_ids, entity_relations, entities, lists, "
     "categories, relation_types"
 )

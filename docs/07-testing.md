@@ -23,18 +23,18 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 `tests/conftest.py`:
 
 - пересоздаёт тестовую БД (`DROP DATABASE ... WITH (FORCE)` / `CREATE DATABASE`) и накатывает `alembic upgrade head` один раз за сессию;
-- задаёт `DATABASE_URL` и временный `MEDIA_DIR` (через `tempfile.mkdtemp`) до импорта настроек;
+- задаёт `DATABASE_URL`, временный `MEDIA_DIR` и `SEED_DEMO_DATA=false` до импорта настроек (демо-наполнение тестируется отдельно);
 - сбрасывает кэш движка (`dispose_engine`) после каждого теста;
-- очищает таблицы `TRUNCATE ...` (включая `relation_types`) и засеивает системные категории/списки/типы связей (`seed_defaults`);
+- очищает таблицы `TRUNCATE ...` (включая `app_state` и `relation_types`) и засеивает системные категории/списки/типы связей (`seed_defaults`);
 - предоставляет фикстуры `db_session` и `client` (HTTP-клиент к FastAPI через `httpx.ASGITransport`, без реального сокета).
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (47 тестов)
+## Что покрыто (49 тестов)
 
 ### `tests/test_core_api.py` (5)
 
-- `test_health` — `/healthz`.
+- `test_health` — `/healthz` (`status=ok`, `version=1.0`).
 - `test_default_categories_and_lists` — 18 системных категорий (включая `clip` → «Видео-Клип», `amv`, `cartoon-clip` и переименованную `franchise` → «Коллекция»), 9 списков, справочник типов связей (включая `member_of`).
 - `test_create_entity_dedup_and_detail` — создание сущности, альтернативные названия, внешние ID, 409 `possible_duplicate`, `force=true`, `POST /dedup/check`.
 - `test_anime_not_in_film_search` — аниме-фильм не попадает в поиск по категории `film`, но находится по `anime-film` и разделу `video`.
@@ -96,6 +96,11 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_posters_export_import_roundtrip_and_validation` — ZIP-экспорт постеров (`format`, `format_version`, манифест, оригинал и превью, `Content-Disposition`, `Cache-Control: no-store`, `X-Poster-Assets`), восстановление файлов после удаления при сохранённых `media_assets` (счётчики `updated`/`skipped_existing`), замена постера (`replace=true/false`, удаление старого файла), фильтр по диапазону ID и ошибка неверного диапазона, пропуск отсутствующей сущности, ошибки пустого/не-ZIP файла, неверного формата, path traversal и SHA-256 без порчи текущих файлов.
 - `test_web_posters_page_export_import_and_reload` — страница `/settings/posters`, карточка хаба и меню шестерёнки, скачивание и импорт архива через веб-форму, предупреждение об отсутствующих файлах, ошибки формы, фоновая докачка отсутствующих постеров (`POST /settings/posters/reload`, `POST /api/v1/admin/posters/reload`) с мок-HTTP: скачивание по `poster_url`/`source_url`, восстановление после удаления файла, отсутствие дублей `media_assets`.
 
+### `tests/test_demo_seed.py` (2)
+
+- `test_demo_seed_populates_all_categories_and_is_idempotent` — демо-набор создаёт 54 сущности во всех 18 категориях (минимум по 2), 50 связей восьми типов, оценки, рецензии, записи списков и поисковые документы для всех сущностей; проверяет открытые произведения и связи (`Прибытие поезда`, «Дракула» → «Носферату»), маркер `app_state`, идемпотентность повторного запуска.
+- `test_demo_seed_skips_non_empty_database_and_does_not_reseed_after_clear` — непустая БД не дополняется демо-данными (ставится маркер `seeded=false`), а после ручной очистки повторное заполнение не происходит.
+
 ## CI
 
 `.github/workflows/ci.yml` поднимает `postgres:17-alpine` на порту 5433 (БД `dwmb_test`) и выполняет:
@@ -122,7 +127,7 @@ docker compose -p dwmb-smoke logs migrate
 docker compose -p dwmb-smoke down -v
 ```
 
-Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `b3c5d7e9f1a2`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB lite"}`.
+Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `c4e8a1f2b6d9`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB lite","version":"1.0"}`; на чистом томе создаются демо-данные (54 сущности во всех 18 категориях, 50 связей).
 
 ## Нагрузочный тест
 

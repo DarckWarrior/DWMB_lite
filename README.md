@@ -16,7 +16,7 @@ docker compose up -d --build
 
 - Сайт: <http://127.0.0.1:8000>
 - REST API и Swagger: <http://127.0.0.1:8000/docs>, база API — `/api/v1`
-- Настройки (связи, типы связей, провайдеры, база данных, интерфейс): <http://127.0.0.1:8000/settings>
+- Настройки (связи, типы связей, провайдеры, база данных, постеры, интерфейс): <http://127.0.0.1:8000/settings>
 - Проверка живости: <http://127.0.0.1:8000/healthz>
 
 При старте `migrate` применяет миграции, `web` и `worker` засеивают 18 системных категорий, 9 списков и 13 системных типов связей (пользовательские типы и правки системных хранятся в БД и редактируются на `/settings/relation-types`). Обложки хранятся в томе `media_data`, БД — в `pgdata`.
@@ -55,7 +55,7 @@ cp skills/media-catalog/SKILL.md ~/.config/opencode/skills/media-catalog/SKILL.m
 ./scripts/restore.sh backups/db_*.dump backups/media_*.tar.gz
 ```
 
-Экспорт/импорт только базы данных в JSON (`dwmb-lite-db`) доступен в меню шестерёнки и на странице `/settings/database` (медиафайлы в JSON не входят). Подробности — в [docs/06-operations.md](docs/06-operations.md).
+Экспорт/импорт только базы данных в JSON (`dwmb-lite-db`) доступен в меню шестерёнки и на странице `/settings/database`, постеров — ZIP-архивом (`dwmb-lite-posters`) в меню шестерёнки и на `/settings/posters` (включая докачку отсутствующих файлов фоновым заданием). Подробности — в [docs/06-operations.md](docs/06-operations.md).
 
 ## Разработка
 
@@ -80,7 +80,7 @@ uv run pytest -q
 ```text
 src/dwmb/          приложение: api/, web/, services/, providers/, db/, templates/, static/
 alembic/           миграции
-tests/             pytest (45 тестов: API, сервисы, провайдеры без сети, веб)
+tests/             pytest (47 тестов: API, сервисы, провайдеры без сети, веб)
 docs/              база знаний: требования, архитектура, модель данных, API, провайдеры, эксплуатация, тесты, журнал
 skills/            скилл OpenCode для наполнения
 scripts/           backup.sh, restore.sh, load_test.py

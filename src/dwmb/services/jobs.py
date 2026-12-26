@@ -17,10 +17,18 @@ from dwmb.services.enrichment import (
     rebuild_search_index,
 )
 from dwmb.services.errors import DomainError, NotFoundError
+from dwmb.services.posters import reload_missing_posters
 
 logger = logging.getLogger(__name__)
 
-JOB_TYPES = ("enrich_batch", "import_batch", "load_episodes", "load_members", "reindex")
+JOB_TYPES = (
+    "enrich_batch",
+    "import_batch",
+    "load_episodes",
+    "load_members",
+    "reindex",
+    "reload_posters",
+)
 
 
 async def create_job(
@@ -122,6 +130,12 @@ async def execute_job(session: AsyncSession, settings: Settings, job_id: int) ->
             )
         elif job.type == "reindex":
             result = await rebuild_search_index(session)
+        elif job.type == "reload_posters":
+            result = await reload_missing_posters(
+                session,
+                settings,
+                limit=int(payload.get("limit") or 100),
+            )
         else:
             raise DomainError(f"Неизвестный тип задания: {job.type}")
     except Exception as exc:

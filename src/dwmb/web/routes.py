@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,7 +17,7 @@ from sqlalchemy.orm import aliased
 from starlette.datastructures import UploadFile
 
 from dwmb.config import PACKAGE_DIR, Settings, get_settings
-from dwmb.db.models import Category, Entity, EntityRelation, Job, RelationType
+from dwmb.db.models import Category, Entity, EntityRelation, Job, MediaAsset, RelationType
 from dwmb.db.session import get_db
 from dwmb.domain import (
     FIELD_LABELS,
@@ -56,6 +56,7 @@ from dwmb.services import entities as entity_service
 from dwmb.services import jobs as jobs_service
 from dwmb.services import lists as lists_service
 from dwmb.services import media as media_service
+from dwmb.services import posters as posters_service
 from dwmb.services import relation_types as relation_types_service
 from dwmb.services import search as search_service
 from dwmb.services.errors import DomainError, DuplicateEntityError, NotFoundError, ValidationError
@@ -218,6 +219,7 @@ JOB_TYPE_LABELS: dict[str, str] = {
     "load_episodes": "Загрузка эпизодов",
     "load_members": "Загрузка состава группы",
     "reindex": "Переиндексация поиска",
+    "reload_posters": "Докачка постеров",
 }
 
 
@@ -2054,6 +2056,12 @@ async def settings_page(request: Request, session: AsyncSession = Depends(get_db
     relations_total = int(await session.scalar(select(func.count(EntityRelation.id))) or 0)
     relation_types_total = await session.scalar(select(func.count(RelationType.id))) or 0
     entities_total = int(await session.scalar(select(func.count(Entity.id))) or 0)
+    posters_total = int(
+        await session.scalar(
+            select(func.count(MediaAsset.id)).where(MediaAsset.role == posters_service.POSTER_ROLE)
+        )
+        or 0
+    )
     providers_total = len(PROVIDER_INFO)
     providers_configured = sum(
         1 for info in PROVIDER_INFO.values() if provider_configured(info.code, settings)
@@ -2065,6 +2073,7 @@ async def settings_page(request: Request, session: AsyncSession = Depends(get_db
             "relations_total": relations_total,
             "relation_types_total": int(relation_types_total),
             "entities_total": entities_total,
+            "posters_total": posters_total,
             "providers_total": providers_total,
             "providers_configured": providers_configured,
             "active": "settings",
@@ -2350,6 +2359,95 @@ async def settings_database_import(
             f"База данных импортирована: сущностей — {counts.get('entities', 0)}, "
             f"связей — {counts.get('entity_relations', 0)}, списков — {counts.get('lists', 0)}"
         ),
+    )
+
+
+def _optional_positive_int(value: str | None, *, label: str) -> int | None:
+    if value is None or not value.strip():
+        return None
+    try:
+        parsed = int(value.strip())
+    except ValueError as exc:
+        raise ValidationError(f"{label} должен быть целым числом") from exc
+    if parsed < 1:
+        raise ValidationError(f"{label} должен быть положительным")
+    return parsed
+
+
+@router.get("/settings/posters", response_class=HTMLResponse)
+async def settings_posters_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    stats = await posters_service.poster_stats(session)
+    return _render(
+        request,
+        "settings_posters.html",
+        {
+            "stats": stats,
+            "export_version": posters_service.POSTERS_VERSION,
+            "max_archive_mb": posters_service.MAX_POSTER_ARCHIVE_MB,
+            "active": "settings",
+        },
+    )
+
+
+@router.get("/settings/posters/export")
+async def settings_posters_export(request: Request, session: AsyncSession = Depends(get_db)) -> Response:
+    try:
+        from_id = _optional_positive_int(request.query_params.get("from_id"), label="Начальный ID")
+        to_id = _optional_positive_int(request.query_params.get("to_id"), label="Конечный ID")
+        manifest = await posters_service.collect_poster_manifest(session, from_id=from_id, to_id=to_id)
+    except DomainError as exc:
+        return _redirect("/settings/posters", error=exc.detail)
+    filename = posters_service.export_filename(from_id=from_id, to_id=to_id)
+    return StreamingResponse(
+        posters_service.iter_poster_archive(manifest),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Poster-Assets": str(len(manifest["assets"])),
+        },
+    )
+
+
+@router.post("/settings/posters/import")
+async def settings_posters_import(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    upload = form.get("file")
+    if not isinstance(upload, UploadFile):
+        return _redirect("/settings/posters", error="Выберите ZIP-архив постеров")
+    replace = str(form.get("replace") or "").lower() in {"1", "true", "on", "yes"}
+    try:
+        report = await posters_service.import_posters_archive(session, upload.file, replace=replace)
+    except DomainError as exc:
+        return _redirect("/settings/posters", error=exc.detail)
+    finally:
+        await upload.close()
+    notice = (
+        f"Постеры импортированы: добавлено — {report['created']}, "
+        f"обновлено — {report['updated']}, пропущено (уже есть) — {report['skipped_existing']}, "
+        f"без сущностей — {report['skipped_missing_entity']}"
+    )
+    return _redirect("/settings/posters", notice=notice)
+
+
+@router.post("/settings/posters/reload")
+async def settings_posters_reload(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    raw_limit = str(form.get("limit") or "100").strip()
+    try:
+        limit = int(raw_limit)
+    except ValueError:
+        return _redirect("/settings/posters", error="Лимит должен быть целым числом")
+    if limit < 1 or limit > 1000:
+        return _redirect("/settings/posters", error="Лимит должен быть от 1 до 1000")
+    job = await jobs_service.create_job(session, "reload_posters", {"limit": limit})
+    return _redirect(
+        "/settings/posters",
+        notice=f"Задание #{job.id} на докачку отсутствующих постеров поставлено в очередь",
     )
 
 

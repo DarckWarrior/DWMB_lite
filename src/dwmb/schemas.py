@@ -529,5 +529,9 @@ class LoadEpisodesRequest(BaseModel):
     download_media: bool = False
 
 
+class PosterReloadRequest(BaseModel):
+    limit: int = Field(default=100, ge=1, le=1000)
+
+
 class JobEnqueueResponse(JobRead):
     created: bool = True

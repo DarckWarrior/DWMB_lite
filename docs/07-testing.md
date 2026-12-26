@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (45 тестов)
+## Что покрыто (47 тестов)
 
 ### `tests/test_core_api.py` (5)
 
@@ -69,7 +69,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 ### `tests/test_web.py` (20)
 
-- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`, `/settings/database`), статика (`Cache-Control: no-cache`), 404; меню шестерёнки с экспортом/импортом БД.
+- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`, `/settings/database`, `/settings/posters`), статика (`Cache-Control: no-cache`), 404; меню шестерёнки с экспортом/импортом БД и постеров.
 - `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование, ошибки валидации.
 - `test_web_entity_card_actions` — рейтинг, рецензии, списки, связи (ленивый блок и партиал, добавление/редактирование/удаление через UI), загрузка постера, удаление.
 - `test_web_music_cards` — карточка исполнителя (спойлеры альбомов с треками), альбома, песни (ленивые связи «Входит в»).
@@ -90,6 +90,11 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_web_lazy_relation_groups_load_separately` — отдельные спойлеры по типам связей, отсутствие имён соседей и datalist в основном HTML, независимая загрузка только выбранной группы, 400 при неверном направлении.
 - `test_web_artist_members_search_and_bulk_load` — поиск состава (`/artist-members`), чекбоксы и пометка «уже в базе», загрузка выбранных (`/load-members` → задание `load_members`), переиспользование персоны, связи `member_of` с ролями, повторная загрузка без дублей.
 - В `test_web_entity_card_actions` проверяются: блок «Загрузить обложку» сразу под постером (выше рейтинга), списки одной строкой с tooltip даты и без формы даты в карточке (даты редактируются только на странице списка), отсутствие групп связей и datalist в первичном HTML карточки, ленивая форма добавления связи, блок «Описание» с inline-формой.
+
+### `tests/test_posters.py` (2)
+
+- `test_posters_export_import_roundtrip_and_validation` — ZIP-экспорт постеров (`format`, `format_version`, манифест, оригинал и превью, `Content-Disposition`, `Cache-Control: no-store`, `X-Poster-Assets`), восстановление файлов после удаления при сохранённых `media_assets` (счётчики `updated`/`skipped_existing`), замена постера (`replace=true/false`, удаление старого файла), фильтр по диапазону ID и ошибка неверного диапазона, пропуск отсутствующей сущности, ошибки пустого/не-ZIP файла, неверного формата, path traversal и SHA-256 без порчи текущих файлов.
+- `test_web_posters_page_export_import_and_reload` — страница `/settings/posters`, карточка хаба и меню шестерёнки, скачивание и импорт архива через веб-форму, предупреждение об отсутствующих файлах, ошибки формы, фоновая докачка отсутствующих постеров (`POST /settings/posters/reload`, `POST /api/v1/admin/posters/reload`) с мок-HTTP: скачивание по `poster_url`/`source_url`, восстановление после удаления файла, отсутствие дублей `media_assets`.
 
 ## CI
 

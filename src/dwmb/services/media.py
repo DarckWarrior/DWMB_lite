@@ -45,10 +45,12 @@ async def store_image_bytes(
         return None
     if existing is not None:
         old_paths = (existing.path, existing.thumbnail_path)
+        new_paths = {stored.path, stored.thumbnail_path}
         await session.delete(existing)
         await session.flush()
         for path in old_paths:
-            storage.delete(path)
+            if path not in new_paths:
+                storage.delete(path)
     asset = MediaAsset(
         entity_id=entity.id,
         role=role,

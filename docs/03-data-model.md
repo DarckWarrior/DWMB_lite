@@ -103,7 +103,7 @@
 | `source_url`, `provider` | происхождение (URL провайдера или `upload`) |
 | `created_at` | |
 
-Уникальность: `(entity_id, sha256, role)`. BLOB в БД не хранятся.
+Уникальность: `(entity_id, sha256, role)`. BLOB в БД не хранятся. Файлы постеров можно переносить ZIP-архивом `dwmb-lite-posters` (манифест с метаданными `media_assets` + оригиналы и превью), см. `docs/06-operations.md`.
 
 ### `user_ratings`
 

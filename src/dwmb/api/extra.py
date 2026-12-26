@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dwmb.config import Settings, get_settings
@@ -15,6 +16,7 @@ from dwmb.schemas import (
     ImportBatchRequest,
     JobRead,
     LoadEpisodesRequest,
+    PosterReloadRequest,
     ProviderApplyRequest,
     ProviderSearchRequest,
     ProviderSearchResponse,
@@ -23,7 +25,9 @@ from dwmb.schemas import (
 from dwmb.services import database as database_service
 from dwmb.services import enrichment as enrichment_service
 from dwmb.services import jobs as jobs_service
+from dwmb.services import posters as posters_service
 from dwmb.services.entities import get_entity_detail
+from dwmb.services.errors import ValidationError
 
 router = APIRouter()
 
@@ -193,6 +197,54 @@ async def admin_database_import(
         "format_version": database_service.EXPORT_VERSION,
         "counts": counts,
     }
+
+
+@router.get("/admin/posters/export", tags=["admin"])
+async def admin_posters_export(
+    from_id: int | None = Query(default=None, ge=1),
+    to_id: int | None = Query(default=None, ge=1),
+    session: AsyncSession = Depends(get_db),
+) -> Response:
+    if from_id is not None and to_id is not None and from_id > to_id:
+        raise ValidationError("Начальный ID не может быть больше конечного")
+    manifest = await posters_service.collect_poster_manifest(session, from_id=from_id, to_id=to_id)
+    filename = posters_service.export_filename(from_id=from_id, to_id=to_id)
+    return StreamingResponse(
+        posters_service.iter_poster_archive(manifest),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Poster-Assets": str(len(manifest["assets"])),
+        },
+    )
+
+
+@router.post("/admin/posters/import", tags=["admin"])
+async def admin_posters_import(
+    file: UploadFile = File(...),
+    replace: bool = Form(default=False),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        report = await posters_service.import_posters_archive(session, file.file, replace=replace)
+    finally:
+        await file.close()
+    return report
+
+
+@router.post(
+    "/admin/posters/reload",
+    response_model=JobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["admin"],
+)
+async def admin_posters_reload(
+    data: PosterReloadRequest | None = None,
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    request = data or PosterReloadRequest()
+    return await jobs_service.create_job(session, "reload_posters", {"limit": request.limit})
 
 
 @router.get("/jobs", response_model=list[JobRead], tags=["jobs"])

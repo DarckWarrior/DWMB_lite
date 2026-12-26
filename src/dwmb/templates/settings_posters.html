@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Постеры — настройки — DWMB lite{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div>
+    <h1 class="page-title mb-1">Постеры</h1>
+    <p class="muted mb-0">Экспорт, импорт и докачка файлов постеров сущностей.</p>
+  </div>
+  <a href="/settings" class="btn btn-sm btn-outline-light ms-auto">← Настройки</a>
+</div>
+
+{% if stats.missing_files %}
+<div class="alert alert-warning small mb-4">
+  <strong>Внимание:</strong> у {{ stats.missing_files }} записей медиатеки отсутствуют файлы постеров на диске
+  (возможно, база переносилась без тома <code>media_data</code>). Импортируйте архив постеров или запустите докачку.
+</div>
+{% endif %}
+
+<section class="card-panel mb-4">
+  <h2 class="section-heading mt-0">Состояние</h2>
+  <div class="d-flex flex-wrap gap-2 mb-2">
+    <span class="chip">{{ stats.assets }} постеров в БД</span>
+    <span class="chip">{{ stats.entities_with_posters }} из {{ stats.entities_total }} сущностей с постером</span>
+    <span class="chip">файлов на диске: {{ stats.present_files }}</span>
+    <span class="chip">{{ stats.total_mb }} МБ</span>
+    {% if stats.missing_files %}<span class="chip chip-warn">нет файлов: {{ stats.missing_files }}</span>{% endif %}
+    {% if stats.missing_thumbnails %}<span class="chip chip-warn">нет превью: {{ stats.missing_thumbnails }}</span>{% endif %}
+  </div>
+  <p class="muted small mb-0">
+    В архив входят оригиналы постеров и превью (если они есть на диске), а также <code>manifest.json</code>
+    с метаданными <code>media_assets</code> и контрольными суммами SHA-256. Файлы, отсутствующие на диске,
+    в архив не попадают и учитываются в счётчике пропущенных.
+  </p>
+</section>
+
+<section class="card-panel mb-4">
+  <h2 class="section-heading mt-0">Экспорт</h2>
+  <p class="mb-2">
+    Скачивает ZIP-архив формата <code>dwmb-lite-posters</code> (версия {{ export_version }}).
+    Изображения сохраняются без пересжатия; архив формируется потоково и не занимает всю память.
+  </p>
+  <p class="muted small mb-3">
+    Один архив — до {{ max_archive_mb }} МБ. Для очень больших баз выгружайте постеры частями по диапазону
+    ID сущностей: части можно импортировать по очереди, импорт добавляет/обновляет постеры, не заменяя базу.
+  </p>
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <a class="btn btn-accent" href="/settings/posters/export" download>Скачать все постеры (.zip)</a>
+    <span class="muted small">
+      В архиве сейчас: {{ stats.present_files }} файлов, примерно {{ stats.total_mb }} МБ.
+    </span>
+  </div>
+  <form method="get" action="/settings/posters/export" class="row g-2 align-items-end">
+    <div class="col-sm-4 col-md-3">
+      <label class="form-label small" for="poster-from-id">ID сущностей от</label>
+      <input id="poster-from-id" class="form-control" type="number" name="from_id" min="1" placeholder="например, 1">
+    </div>
+    <div class="col-sm-4 col-md-3">
+      <label class="form-label small" for="poster-to-id">до</label>
+      <input id="poster-to-id" class="form-control" type="number" name="to_id" min="1" placeholder="например, 5000">
+    </div>
+    <div class="col-sm-4 col-md-3 d-grid">
+      <button type="submit" class="btn btn-outline-light">Скачать диапазон</button>
+    </div>
+  </form>
+</section>
+
+<section class="card-panel mb-4" id="import">
+  <h2 class="section-heading mt-0">Импорт</h2>
+  <div class="alert alert-warning small mb-3">
+    Импорт не заменяет базу данных: постеры подбираются к сущностям по <code>entity_id</code>
+    (поэтому сначала импортируйте экспорт БД, если переносите медиатеку целиком).
+    Существующие постеры по умолчанию не перезаписываются; постеры для отсутствующих в БД сущностей пропускаются.
+  </div>
+  <form method="post" action="/settings/posters/import" enctype="multipart/form-data"
+        class="row g-2 align-items-end"
+        onsubmit="return confirm('Импортировать постеры из архива?')">
+    <div class="col-md-7">
+      <label class="form-label small" for="poster-import-file">
+        Архив постеров (.zip, до {{ max_archive_mb }} МБ)
+      </label>
+      <input id="poster-import-file" class="form-control" type="file" name="file"
+             accept=".zip,application/zip" required>
+    </div>
+    <div class="col-md-5">
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" name="replace" value="1" id="poster-import-replace">
+        <label class="form-check-label small" for="poster-import-replace">
+          Заменять существующие постеры
+        </label>
+      </div>
+      <div class="d-grid">
+        <button type="submit" class="btn btn-accent">Импортировать постеры</button>
+      </div>
+    </div>
+  </form>
+  <p class="form-text mt-2 mb-0">
+    Перед записью проверяются манифест, пути, размеры и SHA-256 файлов. При ошибке изменения БД
+    откатываются, созданные в этом импорте файлы удаляются, а существующие постеры без флага замены
+    не затрагиваются.
+  </p>
+</section>
+
+<section class="card-panel">
+  <h2 class="section-heading mt-0">Докачка отсутствующих постеров</h2>
+  <p class="mb-2">
+    Фоновая задача worker-а скачивает только отсутствующие на диске файлы по уже сохранённым URL
+    (<code>media_assets.source_url</code> или <code>entities.poster_url</code>), не обращаясь к поисковым API провайдеров.
+    Это способ на случай, когда архива постеров нет; для тысяч сущностей он всё равно расходует интернет-канал.
+  </p>
+  <p class="muted small mb-3">
+    Обрабатывается не более указанного числа сущностей за запуск (1–1000). Запускайте повторно,
+    пока в результате задания остаются ошибки/необработанные постеры. Прогресс — на странице «Задания».
+  </p>
+  {% if stats.missing_files == 0 %}
+  <p class="muted small mb-0">Сейчас отсутствующих файлов постеров нет — докачка не требуется.</p>
+  {% endif %}
+  <form method="post" action="/settings/posters/reload" class="row g-2 align-items-end"
+        onsubmit="return confirm('Поставить в очередь докачку отсутствующих постеров?')">
+    <div class="col-sm-4 col-md-3">
+      <label class="form-label small" for="poster-reload-limit">Не более сущностей за запуск</label>
+      <input id="poster-reload-limit" class="form-control" type="number" name="limit"
+             min="1" max="1000" value="100" required>
+    </div>
+    <div class="col-sm-5 col-md-4 d-grid">
+      <button type="submit" class="btn btn-outline-light">Докачать отсутствующие (фон)</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

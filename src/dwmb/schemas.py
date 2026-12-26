@@ -208,6 +208,47 @@ class RelationUpdate(BaseModel):
     attributes: dict[str, Any] | None = None
 
 
+class RelationTypeCreate(BaseModel):
+    code: str | None = Field(default=None, max_length=64)
+    forward_label: str = Field(min_length=1, max_length=200)
+    reverse_label: str = Field(min_length=1, max_length=200)
+    hierarchical: bool = False
+    allowed_from: list[str] | None = None
+    allowed_to: list[str] | None = None
+    allowed_pairs: list[list[str]] | None = None
+    description: str | None = None
+    sort_order: int = 100
+
+
+class RelationTypeUpdate(BaseModel):
+    code: str | None = Field(default=None, max_length=64)
+    forward_label: str | None = Field(default=None, min_length=1, max_length=200)
+    reverse_label: str | None = Field(default=None, min_length=1, max_length=200)
+    hierarchical: bool | None = None
+    allowed_from: list[str] | None = None
+    allowed_to: list[str] | None = None
+    allowed_pairs: list[list[str]] | None = None
+    description: str | None = None
+    sort_order: int | None = None
+
+
+class RelationTypeRead(ORMModel):
+    id: int
+    code: str
+    forward_label: str
+    reverse_label: str
+    hierarchical: bool
+    allowed_from: list[str] | None = None
+    allowed_to: list[str] | None = None
+    allowed_pairs: list[list[str]] | None = None
+    description: str | None = None
+    is_system: bool
+    sort_order: int
+    relations_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
 class RelationRead(BaseModel):
     id: int
     relation_type: str

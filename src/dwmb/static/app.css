@@ -1683,3 +1683,156 @@ main {
 .relation-admin-delete {
   margin-left: auto;
 }
+
+/* ---------- Итерация 2: меню, типы связей, описание, спойлеры ---------- */
+
+.main-nav .nav-link.btn {
+  background: transparent;
+  border: 0;
+  font-weight: 400;
+}
+
+.main-dropdown {
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.main-dropdown .dropdown-item {
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+.main-dropdown .dropdown-item:hover,
+.main-dropdown .dropdown-item:focus {
+  background: var(--bg-elev-2);
+  color: var(--accent-strong);
+}
+
+.main-dropdown .dropdown-divider {
+  border-color: var(--line);
+}
+
+.settings-gear.dropdown-toggle::after {
+  margin-left: 0.25rem;
+  vertical-align: 0.15em;
+}
+
+.alt-titles-spoiler {
+  margin-top: 0.35rem;
+  font-size: 0.9rem;
+}
+
+.alt-titles-spoiler > summary {
+  cursor: pointer;
+  color: var(--muted);
+  width: fit-content;
+}
+
+.alt-titles-spoiler .alt-titles {
+  margin-top: 0.3rem;
+}
+
+.description-edit-details > summary {
+  cursor: pointer;
+  color: var(--accent-strong);
+  font-size: 0.86rem;
+}
+
+.entity-relations-section .relation-group-spoiler,
+.entity-relations-section .relation-add-spoiler {
+  padding: 0.55rem 0.8rem;
+  margin-bottom: 0.45rem;
+}
+
+.relation-group-spoiler > summary,
+.relation-add-spoiler > summary {
+  cursor: pointer;
+  color: var(--accent-strong);
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.relation-group-spoiler .entity-relations-body {
+  margin-top: 0.55rem;
+}
+
+.relation-group-spoiler .relation-group {
+  margin-bottom: 0;
+}
+
+.relation-add-inline {
+  padding: 0;
+}
+
+.relation-add-inline > summary {
+  cursor: pointer;
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.relation-types-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.relation-type-card {
+  padding: 0.8rem 0.95rem;
+}
+
+.relation-type-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.relation-type-create {
+  position: sticky;
+  top: 84px;
+}
+
+.relation-type-form .template-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.55rem;
+}
+
+.pairs-matrix-wrap {
+  overflow-x: auto;
+  max-height: 340px;
+}
+
+.pairs-matrix {
+  border-collapse: collapse;
+  font-size: 0.72rem;
+}
+
+.pairs-matrix th,
+.pairs-matrix td {
+  border: 1px solid var(--line);
+  padding: 0.22rem 0.3rem;
+  text-align: center;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.pairs-matrix thead th {
+  color: var(--muted);
+  font-weight: 500;
+  position: sticky;
+  top: 0;
+  background: var(--bg-elev-2);
+}
+
+.pairs-matrix tbody th {
+  text-align: right;
+  color: var(--muted);
+  font-weight: 500;
+  background: var(--bg-elev-2);
+}
+
+.pairs-matrix input {
+  margin: 0;
+}

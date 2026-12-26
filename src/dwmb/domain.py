@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,14 @@ SECTIONS: tuple[SectionDef, ...] = (
     SectionDef("other", "Другое"),
 )
 SECTION_LABELS: dict[str, str] = {s.code: s.label for s in SECTIONS}
+
+SEARCH_GROUPS: dict[str, dict[str, Any]] = {
+    "films": {"label": "Фильмы", "categories": ("film",), "section": "video"},
+    "series": {"label": "Сериалы", "categories": ("series",), "section": "video"},
+    "cartoons": {"label": "Мультфильмы", "categories": ("cartoon", "cartoon-series"), "section": "video"},
+    "anime": {"label": "Аниме", "categories": ("anime-film", "anime-series"), "section": "video"},
+    "clips": {"label": "Клипы", "categories": ("clip",), "section": "video"},
+}
 
 
 @dataclass(frozen=True)
@@ -90,16 +99,53 @@ class RelationTypeDef:
     allowed_from: frozenset[str] | None = None
     allowed_to: frozenset[str] | None = None
     description: str = ""
+    allowed_pairs: frozenset[tuple[str, str]] | None = None
+    sort_order: int = 100
 
+
+CONTAINS_ALLOWED_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("franchise", "franchise"),
+        ("franchise", "movie"),
+        ("franchise", "series"),
+        ("franchise", "clip"),
+        ("franchise", "book"),
+        ("franchise", "audiobook"),
+        ("franchise", "episode"),
+        ("series", "episode"),
+        ("album", "song"),
+    }
+)
 
 RELATION_TYPES: dict[str, RelationTypeDef] = {
+    "related_to": RelationTypeDef(
+        "related_to",
+        "связано с",
+        "связано с",
+        description="Произвольная связь",
+        sort_order=0,
+    ),
     "contains": RelationTypeDef(
         "contains",
         "содержит",
         "входит в",
         hierarchical=True,
         allowed_from=frozenset({"franchise", "series", "album"}),
+        allowed_to=frozenset(
+            {"franchise", "movie", "series", "clip", "book", "audiobook", "episode", "song"}
+        ),
         description="Иерархия: коллекция → произведения, сериал → эпизоды, альбом → песни",
+        allowed_pairs=CONTAINS_ALLOWED_PAIRS,
+        sort_order=1,
+    ),
+    "adaptation_of": RelationTypeDef(
+        "adaptation_of",
+        "является экранизацией",
+        "имеет экранизацию",
+        allowed_from=frozenset({"movie", "series", "episode"}),
+        allowed_to=frozenset({"book", "audiobook"}),
+        description="Экранизация книги",
+        sort_order=2,
     ),
     "variant_of": RelationTypeDef(
         "variant_of",
@@ -109,14 +155,7 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         allowed_from=frozenset({"audiobook"}),
         allowed_to=frozenset({"book"}),
         description="Аудиокнига является вариантом книги",
-    ),
-    "adaptation_of": RelationTypeDef(
-        "adaptation_of",
-        "является экранизацией",
-        "имеет экранизацию",
-        allowed_from=frozenset({"movie", "series", "episode"}),
-        allowed_to=frozenset({"book", "audiobook"}),
-        description="Экранизация книги",
+        sort_order=3,
     ),
     "follows": RelationTypeDef(
         "follows",
@@ -125,6 +164,7 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         allowed_from=WORK_TEMPLATES,
         allowed_to=WORK_TEMPLATES,
         description="Хронологическое продолжение",
+        sort_order=4,
     ),
     "spin_off_of": RelationTypeDef(
         "spin_off_of",
@@ -133,14 +173,7 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         allowed_from=WORK_TEMPLATES,
         allowed_to=WORK_TEMPLATES,
         description="Спин-офф произведения",
-    ),
-    "performed_by": RelationTypeDef(
-        "performed_by",
-        "исполняется",
-        "исполняет",
-        allowed_from=frozenset({"album", "song", "clip"}),
-        allowed_to=frozenset({"artist"}),
-        description="Исполнитель альбома, песни или клипа",
+        sort_order=5,
     ),
     "member_of": RelationTypeDef(
         "member_of",
@@ -149,14 +182,16 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         allowed_from=frozenset({"artist"}),
         allowed_to=frozenset({"person"}),
         description="Участник группы или исполнительского коллектива",
+        sort_order=6,
     ),
-    "authored_by": RelationTypeDef(
-        "authored_by",
-        "написан",
-        "автор",
-        allowed_from=BOOK_TEMPLATES,
-        allowed_to=frozenset({"person", "artist"}),
-        description="Автор книги",
+    "performed_by": RelationTypeDef(
+        "performed_by",
+        "исполняется",
+        "исполняет",
+        allowed_from=frozenset({"album", "song", "clip"}),
+        allowed_to=frozenset({"artist"}),
+        description="Исполнитель альбома, песни или клипа",
+        sort_order=7,
     ),
     "directed_by": RelationTypeDef(
         "directed_by",
@@ -165,6 +200,7 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         allowed_from=VIDEO_TEMPLATES,
         allowed_to=frozenset({"person", "artist"}),
         description="Режиссёр фильма, сериала или эпизода",
+        sort_order=8,
     ),
     "written_by": RelationTypeDef(
         "written_by",
@@ -173,6 +209,16 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         allowed_from=VIDEO_TEMPLATES,
         allowed_to=frozenset({"person", "artist"}),
         description="Сценарист",
+        sort_order=9,
+    ),
+    "authored_by": RelationTypeDef(
+        "authored_by",
+        "написан",
+        "автор",
+        allowed_from=BOOK_TEMPLATES,
+        allowed_to=frozenset({"person", "artist"}),
+        description="Автор книги",
+        sort_order=10,
     ),
     "starring": RelationTypeDef(
         "starring",
@@ -181,6 +227,7 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         allowed_from=VIDEO_TEMPLATES,
         allowed_to=frozenset({"person", "artist"}),
         description="Актёрский состав",
+        sort_order=11,
     ),
     "narrated_by": RelationTypeDef(
         "narrated_by",
@@ -189,38 +236,25 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         allowed_from=frozenset({"audiobook"}),
         allowed_to=frozenset({"person", "artist"}),
         description="Диктор аудиокниги",
-    ),
-    "related_to": RelationTypeDef(
-        "related_to",
-        "связано с",
-        "связано с",
-        description="Произвольная связь",
+        sort_order=12,
     ),
 }
 RELATION_TYPE_CHOICES: tuple[str, ...] = tuple(RELATION_TYPES.keys())
 
 
-def validate_relation_templates(relation_type: str, from_template: str, to_template: str) -> bool:
+def validate_relation_templates(
+    relation_type: str,
+    from_template: str,
+    to_template: str,
+    definitions: dict[str, RelationTypeDef] | None = None,
+) -> bool:
     """Проверяет допустимость пары шаблонов для типа связи."""
-    definition = RELATION_TYPES.get(relation_type)
+    source = RELATION_TYPES if definitions is None else definitions
+    definition = source.get(relation_type)
     if definition is None:
         return False
-    if definition.code == "contains":
-        if from_template == "franchise":
-            return to_template in {
-                "franchise",
-                "movie",
-                "series",
-                "clip",
-                "book",
-                "audiobook",
-                "episode",
-            }
-        if from_template == "series":
-            return to_template == "episode"
-        if from_template == "album":
-            return to_template == "song"
-        return False
+    if definition.allowed_pairs:
+        return (from_template, to_template) in definition.allowed_pairs
     if definition.allowed_from is not None and from_template not in definition.allowed_from:
         return False
     return not (definition.allowed_to is not None and to_template not in definition.allowed_to)

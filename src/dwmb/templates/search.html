@@ -7,6 +7,7 @@
   <aside class="filter-panel card-panel">
     <h2 class="block-title mb-3">Фильтры</h2>
     <form action="/search" method="get" class="filters-form">
+      {% if filters.group %}<input type="hidden" name="group" value="{{ filters.group }}">{% endif %}
       <div class="mb-2">
         <label class="form-label small" for="f-q">Текст</label>
         <input id="f-q" class="form-control form-control-sm" name="q" value="{{ filters.q }}"
@@ -109,7 +110,7 @@
     <div class="results-head">
       <div>
         <h1 class="page-title">
-          {% if filters.q %}Поиск: «{{ filters.q }}»{% else %}Медиатека{% endif %}
+          {% if filters.q %}Поиск: «{{ filters.q }}»{% elif search_group_label %}{{ search_group_label }}{% else %}Медиатека{% endif %}
         </h1>
         <div class="muted small">Найдено: {{ result.total }}</div>
       </div>

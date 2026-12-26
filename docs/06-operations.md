@@ -77,6 +77,7 @@ uv run alembic downgrade -1
 # в контейнере
 docker compose run --rm migrate
 docker compose exec web alembic current
+docker compose exec web alembic check   # сверка ORM и миграций (ожидается «No new upgrade operations detected»)
 ```
 
 Переиндексация поиска (после ручных правок в БД, массовых операций):
@@ -92,7 +93,7 @@ curl -sS -X POST http://127.0.0.1:8000/api/v1/admin/reindex
 
 - Забирает самое старое задание `queued`, переводит в `running`, выполняет, пишет `result`/`error` и `finished_at`.
 - При старте возвращает зависшие `running` в `queued`.
-- Задания: `enrich_batch`, `import_batch`, `load_episodes`, `reindex`. Статус — `GET /api/v1/jobs/{id}` или страница `/jobs`.
+- Задания: `enrich_batch`, `import_batch`, `load_episodes`, `load_members`, `reindex`. Статус — `GET /api/v1/jobs/{id}` или страница `/jobs` (доступна из меню шестерёнки).
 - Незавершённое задание `running` можно вернуть в очередь перезапуском worker-а.
 
 ## Резервное копирование и восстановление
@@ -143,6 +144,8 @@ docker compose ps
 | Задание висит в `queued` | не запущен `worker`: `docker compose ps worker`, `docker compose logs worker` |
 | Поиск не находит новую сущность | документ пересобирается сервисом; если данные менялись вручную — `POST /api/v1/admin/reindex` |
 | MusicBrainz отвечает 503/429 | сработали ретраи; проверьте `MUSICBRAINZ_USER_AGENT` (осмысленный контакт) и не запускайте несколько импортов параллельно |
+| У музыкальной записи нет обложки / битый URL | при импорте срабатывают фолбэки Cover Art Archive → Deezer → iTunes; для старых записей вызовите `services.enrichment.ensure_music_cover(session, settings, entity_id=...)` (альбом копирует обложку песням треклиста). В интерфейсе битый внешний URL скрывается обработчиком `onerror` и заменяется заглушкой |
+| Нельзя изменить/удалить тип связи | системные типы (`is_system=true`) не удаляются; используемый тип нельзя удалить, а сужение допустимых шаблонов при существующих несовместимых рёбрах возвращает 409 — сначала поправьте/удалите рёбра на `/settings/relations` |
 
 ## Разработка без Docker для приложения
 

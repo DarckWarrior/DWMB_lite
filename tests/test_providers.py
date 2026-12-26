@@ -18,10 +18,13 @@ from dwmb.db.session import get_sessionmaker
 from dwmb.providers import base as provider_base
 from dwmb.providers.base import Provider, ProviderError, parse_retry_after
 from dwmb.providers.books import GoogleBooksProvider, OpenLibraryProvider
+from dwmb.providers.deezer import DeezerCoverProvider
 from dwmb.providers.itunes import ItunesProvider
 from dwmb.providers.musicbrainz import MusicBrainzProvider
 from dwmb.providers.tmdb import TmdbProvider
+from dwmb.schemas import EntityCreate, ExternalIdInput
 from dwmb.services import enrichment
+from dwmb.services import entities as entity_service
 from dwmb.services.entities import get_entity_detail
 from dwmb.services.jobs import claim_next_job, execute_job
 
@@ -264,12 +267,57 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                     }
                 )
             return _json({"data": []})
+        if path == "/search/track":
+            query = request.url.params.get("q", "")
+            if "Тихий альбом" in query:
+                return _json(
+                    {
+                        "data": [
+                            {
+                                "title": "Тихий альбом",
+                                "artist": {"name": "Другой исполнитель"},
+                                "album": {
+                                    "title": "Чужой альбом",
+                                    "cover_big": "https://cdn-images.deezer.com/cover/wrong.jpg",
+                                },
+                            },
+                            {
+                                "title": "Тихий альбом",
+                                "artist": {"name": "Lumen"},
+                                "album": {
+                                    "title": "Тихий альбом",
+                                    "cover_big": "https://cdn-images.deezer.com/cover/tihiy.jpg",
+                                },
+                            },
+                        ]
+                    }
+                )
+            return _json({"data": []})
+        if path == "/search/album":
+            return _json({"data": []})
         return _json({"error": "unexpected"}, status=404)
     if host == "cdn-images.deezer.com":
         return _image()
     if host == "itunes.apple.com":
         if path == "/search":
             term = request.url.params.get("term", "")
+            if request.url.params.get("media") == "music":
+                if "C4" in term:
+                    return _json(
+                        {
+                            "resultCount": 1,
+                            "results": [
+                                {
+                                    "trackName": "C-4",
+                                    "artistName": "Lumen",
+                                    "collectionName": "Три пути",
+                                    "releaseDate": "2004-08-17T07:00:00Z",
+                                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/100x100bb.jpg",
+                                }
+                            ],
+                        }
+                    )
+                return _json({"resultCount": 0, "results": []})
             if "Не сейчас" not in term:
                 return _json({"resultCount": 0, "results": []})
             return _json(
@@ -477,6 +525,40 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                                         "length": 322000,
                                     },
                                 },
+                            ],
+                        }
+                    ],
+                }
+            )
+        if path == "/ws/2/release/missing-caa":
+            return _json(
+                {
+                    "id": "missing-caa",
+                    "title": "Тихий альбом",
+                    "date": "2020-01-01",
+                    "status": "Official",
+                    "artist-credit": [
+                        {
+                            "name": "Lumen",
+                            "artist": {"id": "artist-lumen", "name": "Lumen", "sort-name": "Lumen"},
+                        }
+                    ],
+                    "release-group": {"id": "group-missing", "primary-type": "Album"},
+                    "genres": [{"name": "rock", "count": 1}],
+                    "media": [
+                        {
+                            "position": 1,
+                            "tracks": [
+                                {
+                                    "title": "Тихая песня",
+                                    "number": "1",
+                                    "length": 180000,
+                                    "recording": {
+                                        "id": "rec-quiet",
+                                        "title": "Тихая песня",
+                                        "length": 180000,
+                                    },
+                                }
                             ],
                         }
                     ],
@@ -1328,3 +1410,71 @@ async def test_import_batch_dry_run_commit_idempotent_and_resolve(
         json={"provider": "tmdb", "items": [{"title": "Ничего", "category": "film"}]},
     )
     assert nothing.json()["items"][0]["suggested"] is None
+
+
+async def test_music_cover_fallback_providers_and_import(db_session: AsyncSession) -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        deezer = DeezerCoverProvider(settings, client)
+        assert (
+            await deezer.find_music_cover("Lumen", "Тихий альбом", 2020)
+            == "https://cdn-images.deezer.com/cover/tihiy.jpg"
+        )
+        # Исполнитель не совпадает — чужая обложка не берётся.
+        assert await deezer.find_music_cover("Чужой", "Тихий альбом") is None
+        itunes = ItunesProvider(settings, client)
+        itunes_url = await itunes.find_music_cover("Lumen", "C4", 2004)
+        assert itunes_url == "https://is1-ssl.mzstatic.com/image/600x600bb.jpg"
+
+    await entity_service.create_entity(
+        db_session,
+        EntityCreate(
+            category="artist",
+            title="Lumen",
+            external_ids=[ExternalIdInput(provider="musicbrainz", external_id="artist-lumen")],
+        ),
+    )
+    async with mock_client() as client:
+        album, report = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="musicbrainz",
+            external_id="missing-caa",
+            category="album",
+            client=client,
+        )
+    assert report["action"] == "created"
+    # Основная обложка CAA вернула 404, сработал фолбэк Deezer.
+    assert report["media_action"] == "stored"
+    assert report["media_provider"] == "deezer"
+    album_detail = await get_entity_detail(db_session, album.id)
+    assert album_detail.poster_url == "https://cdn-images.deezer.com/cover/tihiy.jpg"
+    assert len(album_detail.media) == 1
+    assert album_detail.media[0].provider == "deezer"
+    assert album_detail.media[0].source_url == "https://cdn-images.deezer.com/cover/tihiy.jpg"
+    songs = [rel for rel in album_detail.relations if rel.relation_type == "contains"]
+    assert len(songs) == 1
+    song_detail = await get_entity_detail(db_session, songs[0].entity.id)
+    assert song_detail.poster_url == "https://cdn-images.deezer.com/cover/tihiy.jpg"
+    assert len(song_detail.media) == 1
+    assert song_detail.media[0].provider == "deezer"
+    assert (settings.media_dir / song_detail.media[0].path).read_bytes() == PNG_DATA
+
+    # Песня без альбомной обложки: фолбэк по исполнителю из метаданных.
+    standalone_song = await entity_service.create_entity(
+        db_session,
+        EntityCreate(
+            category="song",
+            title="Тихий альбом",
+            meta={"artists": ["Lumen"]},
+        ),
+    )
+    async with mock_client() as client:
+        cover_result = await enrichment.ensure_music_cover(
+            db_session, settings, entity_id=standalone_song.id, client=client
+        )
+    assert cover_result["media_action"] == "stored"
+    assert cover_result["media_provider"] == "deezer"
+    standalone_detail = await get_entity_detail(db_session, standalone_song.id)
+    assert len(standalone_detail.media) == 1
+    assert standalone_detail.media[0].provider == "deezer"

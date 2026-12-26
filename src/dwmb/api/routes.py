@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, statu
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dwmb.db.session import get_db
-from dwmb.domain import RELATION_TYPES
+from dwmb.domain import SEARCH_GROUPS
 from dwmb.schemas import (
     CategoryCreate,
     CategoryRead,
@@ -29,6 +29,9 @@ from dwmb.schemas import (
     RatingRead,
     RatingSet,
     RelationCreate,
+    RelationTypeCreate,
+    RelationTypeRead,
+    RelationTypeUpdate,
     RelationUpdate,
     ReviewCreate,
     ReviewRead,
@@ -39,6 +42,7 @@ from dwmb.services import dedup as dedup_service
 from dwmb.services import entities as entity_service
 from dwmb.services import lists as list_service
 from dwmb.services import media as media_service
+from dwmb.services import relation_types as relation_types_service
 from dwmb.services import search as search_service
 from dwmb.services import stats as stats_service
 from dwmb.services.errors import ValidationError
@@ -49,20 +53,38 @@ router = APIRouter()
 # ---------- Служебное ----------
 
 
-@router.get("/relation-types", tags=["dictionaries"])
-async def relation_types() -> list[dict[str, Any]]:
-    return [
-        {
-            "code": item.code,
-            "forward_label": item.forward_label,
-            "reverse_label": item.reverse_label,
-            "hierarchical": item.hierarchical,
-            "allowed_from": sorted(item.allowed_from) if item.allowed_from else None,
-            "allowed_to": sorted(item.allowed_to) if item.allowed_to else None,
-            "description": item.description,
-        }
-        for item in RELATION_TYPES.values()
-    ]
+@router.get("/relation-types", response_model=list[RelationTypeRead], tags=["dictionaries"])
+async def relation_types(session: AsyncSession = Depends(get_db)) -> list[RelationTypeRead]:
+    return await relation_types_service.list_relation_types(session)
+
+
+@router.post(
+    "/relation-types",
+    response_model=RelationTypeRead,
+    status_code=status.HTTP_201_CREATED,
+    tags=["dictionaries"],
+)
+async def relation_types_create(
+    data: RelationTypeCreate, session: AsyncSession = Depends(get_db)
+) -> RelationTypeRead:
+    return await relation_types_service.create_relation_type(session, data)
+
+
+@router.patch("/relation-types/{relation_type_id}", response_model=RelationTypeRead, tags=["dictionaries"])
+async def relation_types_update(
+    relation_type_id: int,
+    data: RelationTypeUpdate,
+    session: AsyncSession = Depends(get_db),
+) -> RelationTypeRead:
+    return await relation_types_service.update_relation_type(session, relation_type_id, data)
+
+
+@router.delete(
+    "/relation-types/{relation_type_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["dictionaries"]
+)
+async def relation_types_delete(relation_type_id: int, session: AsyncSession = Depends(get_db)) -> Response:
+    await relation_types_service.delete_relation_type(session, relation_type_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # ---------- Категории ----------
@@ -273,6 +295,7 @@ async def search_endpoint(
     q: str | None = None,
     category_id: int | None = None,
     category: str | None = None,
+    group: str | None = None,
     section: str | None = None,
     template: str | None = None,
     year_from: int | None = None,
@@ -290,12 +313,16 @@ async def search_endpoint(
     per_page: int = Query(24, ge=1, le=100),
     session: AsyncSession = Depends(get_db),
 ) -> SearchResponse:
+    group_def = SEARCH_GROUPS.get(group) if group else None
+    group_categories = group_def.get("categories") if group_def else None
+    group_section = group_def.get("section") if group_def else None
     return await search_service.search_entities(
         session,
         q=q,
         category_id=category_id,
         category=category,
-        section=section,
+        category_slugs=list(group_categories) if group_categories else None,
+        section=section or (str(group_section) if group_section else None),
         template=template,
         year_from=year_from,
         year_to=year_to,

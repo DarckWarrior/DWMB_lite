@@ -12,6 +12,7 @@ from dwmb.schemas import ImportBatchRequest
 from dwmb.services.enrichment import (
     enrich_batch,
     import_batch,
+    load_artist_members,
     load_series_episodes,
     rebuild_search_index,
 )
@@ -19,7 +20,7 @@ from dwmb.services.errors import DomainError, NotFoundError
 
 logger = logging.getLogger(__name__)
 
-JOB_TYPES = ("enrich_batch", "import_batch", "load_episodes", "reindex")
+JOB_TYPES = ("enrich_batch", "import_batch", "load_episodes", "load_members", "reindex")
 
 
 async def create_job(
@@ -105,6 +106,18 @@ async def execute_job(session: AsyncSession, settings: Settings, job_id: int) ->
                 settings,
                 entity_id=int(entity_id),
                 season_numbers=[int(s) for s in seasons] if seasons else None,
+                download_media=bool(payload.get("download_media", False)),
+            )
+        elif job.type == "load_members":
+            entity_id = payload.get("entity_id")
+            if entity_id is None:
+                raise DomainError("В задании load_members нет entity_id")
+            selected = payload.get("selected_mbids") or []
+            result = await load_artist_members(
+                session,
+                settings,
+                entity_id=int(entity_id),
+                selected_mbids=[str(item) for item in selected],
                 download_media=bool(payload.get("download_media", False)),
             )
         elif job.type == "reindex":

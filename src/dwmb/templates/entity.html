@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import poster, stars_bar, entity_datalist %}
+{% from "_macros.html" import poster, stars_bar %}
 {% block title %}{{ entity.title }} — DWMB{% endblock %}
 
 {% block content %}
@@ -51,11 +51,14 @@
         <div class="entity-years">до {{ entity.end_year }}</div>
       {% endif %}
       {% if entity.titles|length > 1 %}
-        <div class="alt-titles">
-          {% for t in entity.titles if not t.is_primary %}
-            <span class="alt-title">{{ t.title }}{% if t.language_code %} <span class="muted small">({{ t.language_code }})</span>{% endif %}</span>
-          {% endfor %}
-        </div>
+        <details class="alt-titles-spoiler">
+          <summary>Другие названия <span class="muted small fw-normal">{{ entity.titles|length - 1 }}</span></summary>
+          <div class="alt-titles">
+            {% for t in entity.titles if not t.is_primary %}
+              <span class="alt-title">{{ t.title }}{% if t.language_code %} <span class="muted small">({{ t.language_code }})</span>{% endif %}</span>
+            {% endfor %}
+          </div>
+        </details>
       {% endif %}
 
       <div class="entity-actions">
@@ -136,12 +139,24 @@
   </div>
 
   {% set description_text = entity.description or shared_description %}
-  {% if description_text %}
-  <section class="card-panel entity-description">
+  <section class="card-panel entity-description" id="description">
     <h2 class="block-title">Описание{% if not entity.description and shared_description %} <span class="muted small fw-normal">(из книги-первоисточника)</span>{% endif %}</h2>
-    <p class="description-body">{{ description_text }}</p>
+    {% if description_text %}
+      <p class="description-body">{{ description_text }}</p>
+    {% else %}
+      <p class="muted mb-0">Описание пока не заполнено. Добавьте сюжет или историю создания.</p>
+    {% endif %}
+    <details class="description-edit-details mt-2">
+      <summary>Редактировать описание</summary>
+      <form method="post" action="/entity/{{ entity.id }}/description" class="mt-2">
+        <input type="hidden" name="next" value="/entity/{{ entity.id }}">
+        <label class="form-label small visually-hidden" for="description-inline">Описание</label>
+        <textarea id="description-inline" name="description" rows="4" class="form-control"
+                  placeholder="Сюжет, история создания…">{{ entity.description or '' }}</textarea>
+        <button type="submit" class="btn btn-sm btn-accent mt-2">Сохранить описание</button>
+      </form>
+    </details>
   </section>
-  {% endif %}
 
   {% if variant_parent %}
   <section class="card-panel variant-parent">
@@ -279,6 +294,17 @@
       Состав <span class="muted small fw-normal">{{ artist_members|length }}</span>
       <a href="/settings/relations?relation_type=member_of" class="small ms-auto">Изменить в настройках</a>
     </h2>
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <button type="button" class="btn btn-sm btn-accent"
+              hx-post="/entity/{{ entity.id }}/artist-members"
+              hx-target="#artist-members-panel" hx-swap="innerHTML"
+              hx-indicator="#artist-members-spinner">
+        Найти и загрузить состав группы
+        <span id="artist-members-spinner" class="htmx-indicator spinner-border spinner-border-sm ms-1" role="status" aria-hidden="true"></span>
+      </button>
+      <span class="muted small">Поиск участников в MusicBrainz; отметьте нужных — они будут созданы или переиспользованы и связаны с группой.</span>
+    </div>
+    <div id="artist-members-panel" class="mb-3"></div>
     {% if artist_members %}
     <div class="member-list card-panel p-2">
       {% for member in artist_members %}
@@ -298,7 +324,7 @@
       {% endfor %}
     </div>
     {% else %}
-      <p class="muted">Состав группы не указан. Нажмите «Дополнить из провайдера», чтобы загрузить участников из MusicBrainz.</p>
+      <p class="muted">Состав группы не указан. Нажмите «Найти и загрузить состав группы» или «Дополнить из провайдера».</p>
     {% endif %}
   </section>
   <section class="related-section">
@@ -349,14 +375,31 @@
   </section>
   {% endif %}
 
-  <details class="card-panel entity-relations lazy-relations"
-           hx-get="/entity/{{ entity.id }}/relations"
-           hx-trigger="toggle once"
-           hx-target="this"
-           hx-swap="outerHTML">
-    <summary>Связи{% if relations_count %} <span class="muted small fw-normal">{{ relations_count }}</span>{% endif %}</summary>
-    <div class="muted small p-2">Откройте спойлер, чтобы загрузить связи…</div>
-  </details>
+  <section class="related-section entity-relations-section">
+    <h2 class="section-heading">Связи{% if relations_count %} <span class="muted small fw-normal">{{ relations_count }}</span>{% endif %}</h2>
+    {% if relation_groups %}
+      {% for group in relation_groups %}
+      <details class="card-panel entity-relations relation-group-spoiler"
+               hx-get="/entity/{{ entity.id }}/relations?direction={{ group.direction }}&amp;relation_type={{ group.relation_type }}"
+               hx-trigger="toggle once"
+               hx-target="this"
+               hx-swap="outerHTML">
+        <summary>{{ group.label|cap }} <span class="muted small fw-normal">{{ group.count }}</span></summary>
+        <div class="muted small p-2">Откройте спойлер, чтобы загрузить связи…</div>
+      </details>
+      {% endfor %}
+    {% else %}
+      <p class="muted">Связей пока нет.</p>
+    {% endif %}
+    <details class="card-panel entity-relations relation-add-spoiler"
+             hx-get="/entity/{{ entity.id }}/relation-form"
+             hx-trigger="toggle once"
+             hx-target="this"
+             hx-swap="outerHTML">
+      <summary>Добавить связь</summary>
+      <div class="muted small p-2">Откройте спойлер, чтобы добавить связь…</div>
+    </details>
+  </section>
 
   <section id="reviews" class="reviews-section">
     <h2 class="section-heading">Рецензии <span class="muted small fw-normal">{{ entity.reviews|length }}</span></h2>
@@ -446,5 +489,4 @@
     </details>
   </section>
 </div>
-{{ entity_datalist(entity_options) }}
 {% endblock %}

@@ -1,0 +1,192 @@
+{% extends "base.html" %}
+{% block title %}Типы связей — настройки — DWMB{% endblock %}
+
+{% macro relation_type_form(action, rt=None) %}
+<form method="post" action="{{ action }}" class="relation-type-form">
+  <div class="row g-2">
+    <div class="col-md-3">
+      <label class="form-label small">Код {% if not rt %}(необязательно){% endif %}</label>
+      <input name="code" class="form-control form-control-sm font-monospace"
+             value="{{ rt.code if rt else '' }}"
+             placeholder="например: remade_by"
+             {% if rt %}readonly{% endif %}>
+      {% if rt %}<div class="form-text">Код типа связи менять нельзя.</div>{% endif %}
+    </div>
+    <div class="col-md-3">
+      <label class="form-label small">Прямая подпись *</label>
+      <input name="forward_label" class="form-control form-control-sm" required
+             value="{{ rt.forward_label if rt else '' }}" placeholder="снят режиссёром">
+    </div>
+    <div class="col-md-3">
+      <label class="form-label small">Обратная подпись *</label>
+      <input name="reverse_label" class="form-control form-control-sm" required
+             value="{{ rt.reverse_label if rt else '' }}" placeholder="режиссёр">
+    </div>
+    <div class="col-md-3">
+      <label class="form-label small">Порядок вывода</label>
+      <input name="sort_order" type="number" class="form-control form-control-sm"
+             value="{{ rt.sort_order if rt else 100 }}">
+    </div>
+    <div class="col-12">
+      <label class="form-label small">Описание</label>
+      <input name="description" class="form-control form-control-sm"
+             value="{{ (rt.description or '') if rt else '' }}"
+             placeholder="Для каких сущностей и зачем используется">
+    </div>
+    <div class="col-12">
+      <label class="form-check small">
+        <input type="checkbox" name="hierarchical" value="1" class="form-check-input"
+               {% if rt and rt.hierarchical %}checked{% endif %}>
+        Иерархическая связь (запрещать циклы)
+      </label>
+    </div>
+    <div class="col-md-6">
+      <div class="relation-type-templates">
+        <div class="form-label small mb-1">Исходные шаблоны</div>
+        <div class="template-checks">
+          {% for tpl in templates %}
+          <label class="form-check form-check-inline small mb-1">
+            <input type="checkbox" name="allowed_from" value="{{ tpl.code }}" class="form-check-input"
+                   {% if rt and rt.allowed_from and tpl.code in rt.allowed_from %}checked{% endif %}>
+            {{ tpl.label }}
+          </label>
+          {% endfor %}
+        </div>
+        <div class="form-text">Снимите все отметки, чтобы разрешить любые исходные шаблоны.</div>
+      </div>
+    </div>
+    <div class="col-md-6">
+      <div class="relation-type-templates">
+        <div class="form-label small mb-1">Целевые шаблоны</div>
+        <div class="template-checks">
+          {% for tpl in templates %}
+          <label class="form-check form-check-inline small mb-1">
+            <input type="checkbox" name="allowed_to" value="{{ tpl.code }}" class="form-check-input"
+                   {% if rt and rt.allowed_to and tpl.code in rt.allowed_to %}checked{% endif %}>
+            {{ tpl.label }}
+          </label>
+          {% endfor %}
+        </div>
+        <div class="form-text">Снимите все отметки, чтобы разрешить любые целевые шаблоны.</div>
+      </div>
+    </div>
+    <div class="col-12">
+      <details class="inline-details" {% if rt and rt.allowed_pairs %}open{% endif %}>
+        <summary>Особые допустимые пары шаблонов{% if rt and rt.allowed_pairs %} ({{ rt.allowed_pairs|length }}){% endif %}</summary>
+        <p class="muted small mb-2 mt-1">
+          Если отметить хотя бы одну пару, тип связи будет разрешён только для этих сочетаний
+          «откуда → куда» (списки выше при этом не учитываются).
+        </p>
+        <input type="hidden" name="pairs_present" value="1">
+        <div class="pairs-matrix-wrap">
+          <table class="pairs-matrix">
+            <thead>
+              <tr>
+                <th>откуда ↓ / куда →</th>
+                {% for to_tpl in templates %}<th title="{{ to_tpl.label }}">{{ to_tpl.label }}</th>{% endfor %}
+              </tr>
+            </thead>
+            <tbody>
+              {% for from_tpl in templates %}
+              <tr>
+                <th>{{ from_tpl.label }}</th>
+                {% for to_tpl in templates %}
+                <td>
+                  <input type="checkbox" name="pairs" value="{{ from_tpl.code }}:{{ to_tpl.code }}"
+                         class="form-check-input" aria-label="{{ from_tpl.label }} → {{ to_tpl.label }}"
+                         {% if rt and rt.allowed_pairs and ([from_tpl.code, to_tpl.code] in rt.allowed_pairs) %}checked{% endif %}>
+                </td>
+                {% endfor %}
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+    <div class="col-12">
+      <button type="submit" class="btn btn-sm btn-accent">{{ "Сохранить тип связи" if rt else "Создать тип связи" }}</button>
+    </div>
+  </div>
+</form>
+{% endmacro %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div>
+    <h1 class="page-title mb-1">Типы связей</h1>
+    <p class="muted mb-0">
+      Определения типов связей: подписи, иерархия и допустимые сочетания шаблонов сущностей.
+      Рёбра между конкретными сущностями редактируются на странице
+      <a href="/settings/relations">«Связи»</a>.
+    </p>
+  </div>
+  <a href="/settings" class="btn btn-sm btn-outline-light ms-auto">← Настройки</a>
+</div>
+
+<div class="row g-4">
+  <div class="col-lg-8">
+    <h2 class="section-heading mt-0">Определения <span class="muted small fw-normal">{{ relation_types|length }}</span></h2>
+    <div class="relation-types-list">
+      {% for rt in relation_types %}
+      <article class="card-panel relation-type-card">
+        <div class="d-flex flex-wrap align-items-start gap-2">
+          <div class="flex-grow-1">
+            <div class="relation-type-labels">
+              <span class="chip chip-accent">{{ rt.forward_label }}</span>
+              <span class="muted">⇄</span>
+              <span class="chip">{{ rt.reverse_label }}</span>
+              {% if rt.hierarchical %}<span class="chip">иерархический</span>{% endif %}
+              {% if rt.is_system %}<span class="chip">системный</span>{% else %}<span class="chip chip-accent">пользовательский</span>{% endif %}
+            </div>
+            <div class="muted small mt-1">
+              <span class="font-monospace">{{ rt.code }}</span>
+              · связей: {{ rt.relations_count }}
+              · порядок: {{ rt.sort_order }}
+            </div>
+            {% if rt.description %}<div class="small mt-1">{{ rt.description }}</div>{% endif %}
+            <div class="muted small mt-1">
+              <strong>Откуда:</strong>
+              {% if rt.allowed_from %}{% for code_tpl in rt.allowed_from %}<span class="chip me-1">{{ TEMPLATE_LABELS.get(code_tpl, code_tpl) }}</span>{% endfor %}{% else %}любые шаблоны{% endif %}
+              <span class="mx-1">→</span>
+              <strong>Куда:</strong>
+              {% if rt.allowed_to %}{% for code_tpl in rt.allowed_to %}<span class="chip me-1">{{ TEMPLATE_LABELS.get(code_tpl, code_tpl) }}</span>{% endfor %}{% else %}любые шаблоны{% endif %}
+            </div>
+            {% if rt.allowed_pairs %}
+            <div class="muted small mt-1">
+              <strong>Особые пары:</strong>
+              {% for pair in rt.allowed_pairs %}
+                <span class="chip me-1">{{ TEMPLATE_LABELS.get(pair[0], pair[0]) }} → {{ TEMPLATE_LABELS.get(pair[1], pair[1]) }}</span>
+              {% endfor %}
+            </div>
+            {% endif %}
+          </div>
+          {% if not rt.is_system %}
+          <form method="post" action="/settings/relation-types/{{ rt.id }}/delete"
+                onsubmit="return confirm('Удалить тип связи «{{ rt.forward_label|e }}»?')">
+            <button type="submit" class="btn btn-sm btn-outline-danger">Удалить</button>
+          </form>
+          {% endif %}
+        </div>
+        <details class="inline-details mt-2">
+          <summary>Редактировать тип связи</summary>
+          <div class="mt-2">
+            {{ relation_type_form("/settings/relation-types/" ~ rt.id ~ "/edit", rt) }}
+          </div>
+        </details>
+      </article>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="col-lg-4">
+    <div class="card-panel relation-type-create">
+      <h2 class="section-heading mt-0">Новый тип связи</h2>
+      <p class="muted small">
+        Пользовательский тип можно использовать в карточках и в API сразу после создания.
+      </p>
+      {{ relation_type_form("/settings/relation-types") }}
+    </div>
+  </div>
+</div>
+{% endblock %}

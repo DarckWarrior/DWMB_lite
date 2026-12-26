@@ -1,0 +1,46 @@
+{% if error %}
+<div class="alert alert-danger py-2 px-3 small mb-0" role="alert">{{ error }}</div>
+{% elif candidates %}
+<form id="artist-members-bulk" class="artist-releases-form artist-members-form"
+      hx-post="/entity/{{ entity_id }}/load-members"
+      hx-target="#artist-members-status" hx-swap="innerHTML">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <span class="muted small">
+      Найдено участников: <strong>{{ candidates|length }}</strong>{% if artist_name %} · {{ artist_name }}{% endif %}
+      · отметьте нужных, существующие персоны будут переиспользованы
+    </span>
+    <label class="form-check small mb-0 ms-auto">
+      <input type="checkbox" name="download_media" value="1" class="form-check-input"> скачать обложки
+    </label>
+    <button type="submit" class="btn btn-sm btn-accent">Загрузить выбранных</button>
+  </div>
+  <div class="candidates-list">
+    {% for c in candidates %}
+    <div class="candidate-card">
+      <label class="candidate-pick" title="Выбрать участника">
+        <input type="checkbox" name="selected"
+               value="{{ c.provider }}|{{ c.external_id }}|person|"
+               class="form-check-input"
+               {% if c.existing_entity_id %}checked{% endif %}>
+      </label>
+      <span class="candidate-poster poster-placeholder">{{ c.title[:1] }}</span>
+      <div class="candidate-body">
+        <div class="candidate-title">
+          {{ c.title }}
+          {% if c.existing_entity_id %}
+            <a href="/entity/{{ c.existing_entity_id }}" class="chip chip-accent text-decoration-none ms-1">уже в базе</a>
+          {% endif %}
+        </div>
+        <div class="muted small">
+          {% if c.subtitle %}{{ c.subtitle }} · {% endif %}
+          <span class="font-monospace">{{ c.external_id }}</span>
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</form>
+<div id="artist-members-status" class="mt-2"></div>
+{% else %}
+<p class="muted small mb-0">В MusicBrainz не найдено участников этого исполнителя.</p>
+{% endif %}

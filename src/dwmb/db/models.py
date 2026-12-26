@@ -42,6 +42,32 @@ class Category(Base):
     )
 
 
+class RelationType(Base):
+    __tablename__ = "relation_types"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    code: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    forward_label: Mapped[str] = mapped_column(Text, nullable=False)
+    reverse_label: Mapped[str] = mapped_column(Text, nullable=False)
+    hierarchical: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    allowed_from: Mapped[list[str] | None] = mapped_column(JSONB)
+    allowed_to: Mapped[list[str] | None] = mapped_column(JSONB)
+    allowed_pairs: Mapped[list[list[str]] | None] = mapped_column(JSONB)
+    description: Mapped[str | None] = mapped_column(Text)
+    is_system: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=100, server_default="100")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
 class Entity(Base):
     __tablename__ = "entities"
     __table_args__ = (

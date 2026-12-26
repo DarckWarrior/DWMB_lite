@@ -1,6 +1,6 @@
 # Модель данных
 
-Миграции: `alembic/versions/b9dcb7fd878b_initial_schema.py` — начальная схема (PostgreSQL 17, расширения `pg_trgm`, `unaccent`); `alembic/versions/c7a1e4f2b9d0_collections_and_clips.py` — переименование системной категории `franchise` в «Коллекция» и добавление системной категории `clip`. ORM-модели — `src/dwmb/db/models.py`. Актуальную схему всегда можно проверить через `uv run alembic check`.
+Миграции: `alembic/versions/b9dcb7fd878b_initial_schema.py` — начальная схема (PostgreSQL 17, расширения `pg_trgm`, `unaccent`); `alembic/versions/c7a1e4f2b9d0_collections_and_clips.py` — переименование системной категории `franchise` в «Коллекция» и добавление системной категории `clip`; `alembic/versions/e4b7c2a9d1f3_editable_relation_types.py` — таблица `relation_types` с 13 системными типами связей. ORM-модели — `src/dwmb/db/models.py`. Актуальную схему всегда можно проверить через `uv run alembic check`.
 
 ## Принципы
 
@@ -25,6 +25,23 @@
 | `description` | text | |
 | `is_system` | bool not null default false | системные нельзя удалить |
 | `created_at` | timestamptz not null | |
+
+### `relation_types`
+
+Редактируемые определения типов связей. 13 системных типов засеиваются миграцией и идемпотентно проверяются `seed_defaults` (пользовательские правки системных строк не перезаписываются).
+
+| Поле | Тип | Примечание |
+|---|---|---|
+| `id` | bigint identity PK | |
+| `code` | text unique not null | латиница/цифры/`_`, неизменяем после создания |
+| `forward_label`, `reverse_label` | text not null | подписи прямой и обратной связи |
+| `hierarchical` | bool not null default false | запрет циклов при добавлении рёбер |
+| `allowed_from`, `allowed_to` | jsonb (список шаблонов) или null | null = любые шаблоны |
+| `allowed_pairs` | jsonb (список `[from, to]`) или null | если задан, имеет приоритет над `allowed_from`/`allowed_to` (используется у `contains`) |
+| `description` | text | описание для интерфейса |
+| `is_system` | bool not null default false | системный тип нельзя удалить |
+| `sort_order` | int not null default 100 | порядок групп связей в карточке |
+| `created_at`, `updated_at` | timestamptz not null | |
 
 ### `entities`
 
@@ -68,7 +85,7 @@
 | Поле | Примечание |
 |---|---|
 | `from_entity_id`, `to_entity_id` | FK → entities `ON DELETE CASCADE` |
-| `relation_type` | text not null, index |
+| `relation_type` | text not null, index | код из `relation_types.code` (проверяется приложением) |
 | `position` | integer — порядок в иерархии (состав коллекции, трек) |
 | `attributes` | jsonb not null default `{}`: `season_number`, `episode_number`, `disc_number`, `track_number`, `duration_seconds`, `character` и др. |
 | `created_at` | timestamptz |
@@ -130,7 +147,7 @@
 | Поле | Примечание |
 |---|---|
 | `id` | PK |
-| `type` | `enrich_batch`, `import_batch`, `load_episodes`, `reindex` |
+| `type` | `enrich_batch`, `import_batch`, `load_episodes`, `load_members`, `reindex` |
 | `status` | CHECK `queued`, `running`, `succeeded`, `failed` |
 | `payload`, `result` | jsonb |
 | `error` | text |
@@ -146,7 +163,7 @@
 | `movie` | video | `genres`, `countries`, `languages`, `runtime_minutes`, `studio`, `age_rating`, `release_date` |
 | `series` | video | `genres`, `countries`, `languages`, `seasons_count`, `episodes_count`, `status`, `network`, `runtime_minutes` |
 | `episode` | video | `season_number`, `episode_number`, `air_date`, `runtime_minutes` |
-| `clip` | video | `genres`, `release_date`, `duration_seconds` (+ `preview_url` из iTunes, отображается в «Прочем») |
+| `clip` | video | `genres`, `release_date`, `duration_seconds` (+ `preview_url` из iTunes хранится в `meta`, но в карточке не выводится) |
 | `book` | books | `genres`, `pages`, `isbn`, `publisher`, `language` |
 | `audiobook` | books | `duration_minutes`, `publisher`, `language`, `isbn` |
 | `artist` | music | `genres`, `countries`, `years_active`, `disambiguation` |
@@ -182,6 +199,8 @@
 
 ## Типы связей
 
+Строки по умолчанию в `relation_types` (доступны для редактирования на `/settings/relation-types`; `related_to` и `contains` имеют `sort_order` 0/1 и т. д.):
+
 | Код | Прямая подпись | Обратная подпись | Откуда → куда |
 |---|---|---|---|
 | `contains` | содержит | входит в | franchise → franchise/movie/series/clip/book/audiobook/episode; series → episode; album → song |
@@ -198,7 +217,7 @@
 | `narrated_by` | читает | диктор | audiobook → person/artist |
 | `related_to` | связано с | связано с | любые → любые |
 
-Разрешённые пары шаблонов проверяются при добавлении ребра; недопустимые возвращают 422, а при импорте из провайдера — пропускаются с предупреждением (`relations_invalid`).
+Разрешённые пары шаблонов проверяются по актуальным строкам `relation_types` при добавлении ребра; недопустимые возвращают 422, а при импорте из провайдера — пропускаются с предупреждением (`relations_invalid`). Сужение допустимых шаблонов типа, для которого уже есть несовместимые рёбра, отклоняется с 409. `preview_url` клипа остаётся в `meta`, но не выводится в карточке.
 
 ### Соглашения по атрибутам рёбер
 

@@ -33,6 +33,7 @@
           {% if job.type == "enrich_batch" %}Обогащение из провайдеров
           {% elif job.type == "import_batch" %}Пакетный импорт
           {% elif job.type == "load_episodes" %}Загрузка эпизодов
+          {% elif job.type == "load_members" %}Загрузка состава группы
           {% elif job.type == "reindex" %}Переиндексация поиска
           {% else %}{{ job.type }}{% endif %}
         </span>

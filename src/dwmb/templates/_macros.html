@@ -6,7 +6,9 @@
   {%- if local -%}
     <img src="/media/{{ local }}" class="poster-img {{ size }}" alt="{{ item.title }}" loading="lazy">
   {%- elif remote -%}
-    <img src="{{ remote }}" class="poster-img {{ size }}" alt="{{ item.title }}" loading="lazy" referrerpolicy="no-referrer">
+    <img src="{{ remote }}" class="poster-img {{ size }}" alt="{{ item.title }}" loading="lazy" referrerpolicy="no-referrer"
+         onerror="this.onerror=null;this.classList.add('d-none');if(this.nextElementSibling){this.nextElementSibling.classList.remove('d-none');}">
+    <span class="poster-placeholder {{ size }} d-none" aria-hidden="true">{{ item.title[:1] }}</span>
   {%- else -%}
     <span class="poster-placeholder {{ size }}">{{ item.title[:1] }}</span>
   {%- endif -%}
@@ -36,9 +38,6 @@
         </span>
         {{ rating_badge(item.rating) }}
       </div>
-      {% if item.description is defined and item.description %}
-        <p class="media-card-desc">{{ item.description }}</p>
-      {% endif %}
     </div>
   </a>
 </article>

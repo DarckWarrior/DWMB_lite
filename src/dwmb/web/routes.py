@@ -17,11 +17,11 @@ from sqlalchemy.orm import aliased
 from starlette.datastructures import UploadFile
 
 from dwmb.config import PACKAGE_DIR, Settings, get_settings
-from dwmb.db.models import Category, Entity, EntityRelation, Job
+from dwmb.db.models import Category, Entity, EntityRelation, Job, RelationType
 from dwmb.db.session import get_db
 from dwmb.domain import (
     FIELD_LABELS,
-    RELATION_TYPES,
+    SEARCH_GROUPS,
     SECTION_LABELS,
     SECTIONS,
     TEMPLATE_CODES,
@@ -43,6 +43,8 @@ from dwmb.schemas import (
     ProviderApplyRequest,
     ProviderSearchRequest,
     RelationCreate,
+    RelationTypeCreate,
+    RelationTypeUpdate,
     RelationUpdate,
     ResolveImportRequest,
     ReviewCreate,
@@ -53,6 +55,7 @@ from dwmb.services import entities as entity_service
 from dwmb.services import jobs as jobs_service
 from dwmb.services import lists as lists_service
 from dwmb.services import media as media_service
+from dwmb.services import relation_types as relation_types_service
 from dwmb.services import search as search_service
 from dwmb.services.errors import DomainError, DuplicateEntityError, NotFoundError, ValidationError
 from dwmb.services.stats import get_stats
@@ -129,7 +132,6 @@ templates.env.globals.update(
     TEMPLATE_LABELS=TEMPLATE_LABELS,
     TEMPLATE_FIELDS=TEMPLATE_FIELDS,
     FIELD_LABELS=FIELD_LABELS,
-    RELATION_TYPES=RELATION_TYPES,
     today_iso=lambda: date.today().isoformat(),
 )
 
@@ -189,6 +191,7 @@ JOB_TYPE_LABELS: dict[str, str] = {
     "enrich_batch": "Обогащение из провайдеров",
     "import_batch": "Пакетный импорт",
     "load_episodes": "Загрузка эпизодов",
+    "load_members": "Загрузка состава группы",
     "reindex": "Переиндексация поиска",
 }
 
@@ -451,29 +454,17 @@ async def _entity_options(session: AsyncSession, limit: int = 400) -> list[dict[
     return options
 
 
-async def _valid_relation_choices(from_template: str) -> list[dict[str, str]]:
+async def _valid_relation_choices(session: AsyncSession, from_template: str) -> list[dict[str, str]]:
+    definitions = await relation_types_service.get_relation_type_map(session)
     result: list[dict[str, str]] = []
-    for code, definition in RELATION_TYPES.items():
-        if any(validate_relation_templates(code, from_template, to) for to in TEMPLATE_CODES):
-            result.append({"code": code, "label": definition.forward_label})
+    ordered = sorted(definitions.values(), key=lambda item: (item.sort_order, item.forward_label))
+    for definition in ordered:
+        if any(
+            validate_relation_templates(definition.code, from_template, to, definitions)
+            for to in TEMPLATE_CODES
+        ):
+            result.append({"code": definition.code, "label": definition.forward_label})
     return result
-
-
-RELATION_GROUP_ORDER: dict[str, int] = {
-    "related_to": 0,
-    "contains": 1,
-    "adaptation_of": 2,
-    "variant_of": 3,
-    "follows": 4,
-    "spin_off_of": 5,
-    "member_of": 6,
-    "performed_by": 7,
-    "directed_by": 8,
-    "written_by": 9,
-    "authored_by": 10,
-    "starring": 11,
-    "narrated_by": 12,
-}
 
 
 def _relation_extra(attrs: dict[str, Any]) -> str:
@@ -510,18 +501,113 @@ def _rel_dict(rel: Any) -> dict[str, Any]:
     }
 
 
-def _is_consumed_relation(template: str, rel: Any) -> bool:
+def _is_consumed_edge(template: str, direction: str, relation_type: str, neighbor_template: str) -> bool:
     """Связи, которые показываются в специализированных блоках карточки, а не в общем списке."""
     if template in {"series", "franchise", "album"}:
-        return rel.relation_type == "contains" and rel.direction == "out"
+        return relation_type == "contains" and direction == "out"
     if template == "artist":
-        if rel.relation_type == "performed_by" and rel.direction == "in" and rel.entity.template == "album":
+        if relation_type == "performed_by" and direction == "in" and neighbor_template == "album":
             return True
-        if rel.relation_type == "member_of" and rel.direction == "out" and rel.entity.template == "person":
+        if relation_type == "member_of" and direction == "out" and neighbor_template == "person":
             return True
     if template == "audiobook":
-        return rel.relation_type == "variant_of" and rel.direction == "out"
+        return relation_type == "variant_of" and direction == "out"
     return False
+
+
+def _is_consumed_relation(template: str, rel: Any) -> bool:
+    return _is_consumed_edge(template, rel.direction, rel.relation_type, rel.entity.template)
+
+
+def _relation_groups_from_relations(
+    template: str, relations: list[Any], definitions: dict[str, Any]
+) -> list[dict[str, Any]]:
+    groups_map: dict[tuple[str, str], dict[str, Any]] = {}
+    for rel in relations:
+        if _is_consumed_relation(template, rel):
+            continue
+        group_key = (rel.direction, rel.relation_type)
+        if group_key not in groups_map:
+            definition = definitions.get(rel.relation_type)
+            if definition is None:
+                label = rel.label
+                sort_order = 100
+            else:
+                label = definition.forward_label if rel.direction == "out" else definition.reverse_label
+                sort_order = definition.sort_order
+            groups_map[group_key] = {
+                "key": f"{rel.direction}:{rel.relation_type}",
+                "label": label,
+                "direction": rel.direction,
+                "relation_type": rel.relation_type,
+                "sort_order": sort_order,
+                "entries": [],
+            }
+        groups_map[group_key]["entries"].append(rel)
+    groups = list(groups_map.values())
+    groups.sort(
+        key=lambda group: (
+            group["sort_order"],
+            0 if group["direction"] == "out" else 1,
+            group["label"],
+        )
+    )
+    return groups
+
+
+async def _relation_group_summaries(
+    session: AsyncSession, entity_id: int, template: str
+) -> list[dict[str, Any]]:
+    """Лёгкие счётчики групп связей для карточки (без загрузки соседних сущностей)."""
+    definitions = await relation_types_service.get_relation_type_map(session)
+    summaries: dict[tuple[str, str], dict[str, Any]] = {}
+    for direction in ("out", "in"):
+        if direction == "out":
+            stmt = (
+                select(EntityRelation.relation_type, Category.template, func.count(EntityRelation.id))
+                .join(Entity, Entity.id == EntityRelation.to_entity_id)
+                .join(Category, Category.id == Entity.category_id)
+                .where(EntityRelation.from_entity_id == entity_id)
+                .group_by(EntityRelation.relation_type, Category.template)
+            )
+        else:
+            stmt = (
+                select(EntityRelation.relation_type, Category.template, func.count(EntityRelation.id))
+                .join(Entity, Entity.id == EntityRelation.from_entity_id)
+                .join(Category, Category.id == Entity.category_id)
+                .where(EntityRelation.to_entity_id == entity_id)
+                .group_by(EntityRelation.relation_type, Category.template)
+            )
+        for relation_type, neighbor_template, count in (await session.execute(stmt)).all():
+            if _is_consumed_edge(template, direction, relation_type, neighbor_template):
+                continue
+            key = (direction, relation_type)
+            if key not in summaries:
+                definition = definitions.get(relation_type)
+                if definition is None:
+                    label = relation_type
+                    sort_order = 100
+                else:
+                    label = definition.forward_label if direction == "out" else definition.reverse_label
+                    sort_order = definition.sort_order
+                summaries[key] = {
+                    "key": f"{direction}:{relation_type}",
+                    "label": label,
+                    "direction": direction,
+                    "relation_type": relation_type,
+                    "sort_order": sort_order,
+                    "count": 0,
+                }
+            summaries[key]["count"] += int(count)
+    result = list(summaries.values())
+    result.sort(
+        key=lambda group: (
+            group["sort_order"],
+            0 if group["direction"] == "out" else 1,
+            group["label"],
+        )
+    )
+    return result
 
 
 async def _duration_map(session: AsyncSession, song_ids: list[int]) -> dict[int, int]:
@@ -536,10 +622,22 @@ async def _duration_map(session: AsyncSession, song_ids: list[int]) -> dict[int,
     return result
 
 
+SPECIAL_RELATION_TEMPLATES = frozenset({"series", "franchise", "album", "artist", "audiobook"})
+HIDDEN_META_KEYS = frozenset({"preview_url", "preview_video_url"})
+
+
 async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[str, Any]:
     settings = get_settings()
-    detail = await entity_service.get_entity_detail(session, entity_id)
-    template = detail.template
+    template = await session.scalar(
+        select(Category.template)
+        .join(Entity, Entity.category_id == Category.id)
+        .where(Entity.id == entity_id)
+    )
+    if template is None:
+        raise NotFoundError(f"Сущность id={entity_id} не найдена")
+    detail = await entity_service.get_entity_detail(
+        session, entity_id, include_relations=template in SPECIAL_RELATION_TEMPLATES
+    )
     meta = detail.meta or {}
 
     fields: list[dict[str, str]] = []
@@ -552,7 +650,7 @@ async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[st
     external_ratings: list[str] = []
     extra_fields: list[dict[str, str]] = []
     for key, value in meta.items():
-        if key in template_keys or value in (None, "", []):
+        if key in template_keys or key in HIDDEN_META_KEYS or value in (None, "", []):
             continue
         if key == "ratings" and isinstance(value, list):
             external_ratings = [str(item) for item in value]
@@ -721,7 +819,22 @@ async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[st
             parent = await entity_service.get_entity(session, int(variant_parent["entity"].id))
             shared_description = parent.description
 
-    relations_count = sum(1 for rel in relations if rel.id not in consumed)
+    if template in SPECIAL_RELATION_TEMPLATES:
+        relation_definitions = await relation_types_service.get_relation_type_map(session)
+        full_groups = _relation_groups_from_relations(template, relations, relation_definitions)
+        relation_groups = [
+            {
+                "key": group["key"],
+                "label": group["label"],
+                "direction": group["direction"],
+                "relation_type": group["relation_type"],
+                "count": len(group["entries"]),
+            }
+            for group in full_groups
+        ]
+    else:
+        relation_groups = await _relation_group_summaries(session, entity_id, template)
+    relations_count = sum(int(group["count"]) for group in relation_groups)
 
     all_lists = await lists_service.list_lists(session)
     member_ids = {membership.list_id for membership in detail.memberships}
@@ -742,47 +855,75 @@ async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[st
         "artist_members": artist_members,
         "variant_parent": variant_parent,
         "shared_description": shared_description,
+        "relation_groups": relation_groups,
         "relations_count": relations_count,
         "available_lists": available_lists,
-        "entity_options": await _entity_options(session),
         "can_enrich": can_enrich,
         "active": "search",
     }
 
 
 async def _entity_relations_context(session: AsyncSession, entity_id: int) -> dict[str, Any]:
-    """Контекст для отложенно загружаемого блока связей в карточке сущности."""
+    """Контекст полного блока связей (для совместимости и HTMX без фильтра)."""
     detail = await entity_service.get_entity_detail(session, entity_id)
-    template = detail.template
-    rel_dicts = [_rel_dict(rel) for rel in detail.relations]
-    groups_map: dict[tuple[str, str], dict[str, Any]] = {}
-    for rel, row in zip(detail.relations, rel_dicts, strict=True):
-        if _is_consumed_relation(template, rel):
-            continue
-        group_key = (rel.direction, rel.relation_type)
-        if group_key not in groups_map:
-            groups_map[group_key] = {
-                "label": rel.label,
-                "direction": rel.direction,
-                "relation_type": rel.relation_type,
-                "entries": [],
-            }
-        groups_map[group_key]["entries"].append(row)
-    relation_groups = list(groups_map.values())
-    relation_groups.sort(
-        key=lambda group: (
-            RELATION_GROUP_ORDER.get(group["relation_type"], 99),
-            0 if group["direction"] == "out" else 1,
-            group["label"],
-        )
-    )
+    definitions = await relation_types_service.get_relation_type_map(session)
+    groups = _relation_groups_from_relations(detail.template, detail.relations, definitions)
+    relation_groups = [
+        {
+            "label": group["label"],
+            "direction": group["direction"],
+            "relation_type": group["relation_type"],
+            "entries": [_rel_dict(rel) for rel in group["entries"]],
+        }
+        for group in groups
+    ]
     return {
         "entity_id": entity_id,
         "entity": detail,
         "relation_groups": relation_groups,
         "relations_count": sum(len(group["entries"]) for group in relation_groups),
-        "relation_choices": await _valid_relation_choices(template),
+        "relation_choices": await _valid_relation_choices(session, detail.template),
+        "entity_options": await _entity_options(session),
         "active": "search",
+    }
+
+
+async def _entity_relation_group_context(
+    session: AsyncSession,
+    entity_id: int,
+    *,
+    direction: Literal["out", "in"],
+    relation_type: str,
+) -> dict[str, Any]:
+    try:
+        await entity_service.get_entity(session, entity_id)
+    except NotFoundError:
+        raise
+    rows = await entity_service.list_relation_group(
+        session, entity_id, direction=direction, relation_type=relation_type
+    )
+    definition = await relation_types_service.get_relation_type_def(session, relation_type)
+    if definition is None:
+        label = relation_type
+    else:
+        label = definition.forward_label if direction == "out" else definition.reverse_label
+    return {
+        "entity_id": entity_id,
+        "group": {
+            "label": label,
+            "direction": direction,
+            "relation_type": relation_type,
+            "entries": [_rel_dict(rel) for rel in rows],
+        },
+    }
+
+
+async def _entity_relation_form_context(session: AsyncSession, entity_id: int) -> dict[str, Any]:
+    detail = await entity_service.get_entity_detail(session, entity_id, include_relations=False)
+    return {
+        "entity_id": entity_id,
+        "relation_choices": await _valid_relation_choices(session, detail.template),
+        "entity_options": await _entity_options(session),
     }
 
 
@@ -806,6 +947,10 @@ async def search_page(request: Request, session: AsyncSession = Depends(get_db))
     params = request.query_params
     q = (params.get("q") or "").strip()
     category = (params.get("category") or "").strip() or None
+    group = (params.get("group") or "").strip() or None
+    if group not in SEARCH_GROUPS:
+        group = None
+    group_def = SEARCH_GROUPS.get(group) if group else None
     section = (params.get("section") or "").strip() or None
     template = (params.get("template") or "").strip() or None
     genre = (params.get("genre") or "").strip() or None
@@ -827,7 +972,8 @@ async def search_page(request: Request, session: AsyncSession = Depends(get_db))
         session,
         q=q or None,
         category=category,
-        section=section,
+        category_slugs=list(group_def["categories"]) if group_def else None,
+        section=section or (group_def["section"] if group_def else None),
         template=template,
         year_from=year_from,
         year_to=year_to,
@@ -848,6 +994,7 @@ async def search_page(request: Request, session: AsyncSession = Depends(get_db))
     for key, value in (
         ("q", q),
         ("category", category or ""),
+        ("group", group or ""),
         ("section", section or ""),
         ("template", template or ""),
         ("genre", genre or ""),
@@ -867,6 +1014,7 @@ async def search_page(request: Request, session: AsyncSession = Depends(get_db))
     filters = {
         "q": q,
         "category": category or "",
+        "group": group or "",
         "section": section or "",
         "genre": genre or "",
         "country": country or "",
@@ -885,6 +1033,7 @@ async def search_page(request: Request, session: AsyncSession = Depends(get_db))
             "q": q,
             "result": result,
             "filters": filters,
+            "search_group_label": group_def["label"] if group_def else None,
             "categories": categories,
             "all_lists": all_lists,
             "sort_options": SORT_OPTIONS,
@@ -1161,12 +1310,52 @@ async def entity_card(
 async def entity_relations_partial(
     entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
 ) -> HTMLResponse:
-    """HTMX-фрагмент блока связей: загружается только при открытии спойлера."""
+    """HTMX-фрагмент связей: одна группа по типу/направлению или полный список без параметров."""
+    direction = (request.query_params.get("direction") or "").strip()
+    relation_type = (request.query_params.get("relation_type") or "").strip()
+    group_param = (request.query_params.get("group") or "").strip()
+    if not direction and not relation_type and ":" in group_param:
+        direction, relation_type = (part.strip() for part in group_param.split(":", 1))
     try:
+        if direction or relation_type:
+            if direction not in {"in", "out"} or not relation_type:
+                raise ValidationError("Укажите направление и тип связи")
+            typed_direction: Literal["out", "in"] = "out" if direction == "out" else "in"
+            context = await _entity_relation_group_context(
+                session, entity_id, direction=typed_direction, relation_type=relation_type
+            )
+            return _render(request, "partials/entity_relation_group.html", context)
         context = await _entity_relations_context(session, entity_id)
     except NotFoundError:
         return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    except DomainError as exc:
+        return _render(request, "error.html", {"message": exc.detail}, status_code=400)
     return _render(request, "partials/entity_relations.html", context)
+
+
+@router.get("/entity/{entity_id}/relation-form", response_class=HTMLResponse)
+async def entity_relation_form_partial(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> HTMLResponse:
+    try:
+        context = await _entity_relation_form_context(session, entity_id)
+    except NotFoundError:
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    return _render(request, "partials/entity_relation_form.html", context)
+
+
+@router.post("/entity/{entity_id}/description")
+async def entity_description_update(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _clean_next(_safe_next(form.get("next"), f"/entity/{entity_id}"))
+    description = _form_text(form, "description")
+    try:
+        await entity_service.update_entity(session, entity_id, EntityUpdate(description=description or None))
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Описание сохранено")
 
 
 @router.post("/entity/{entity_id}/delete")
@@ -1254,6 +1443,84 @@ async def entity_load_episodes(
         {"entity_id": entity_id, "season_numbers": seasons, "download_media": download_media},
     )
     return _redirect("/jobs", notice=f"Задание #{job.id} на загрузку эпизодов поставлено в очередь")
+
+
+@router.post("/entity/{entity_id}/artist-members", response_class=HTMLResponse)
+async def entity_artist_members(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Ищет состав группы в MusicBrainz (HTMX-панель в карточке исполнителя)."""
+    settings = get_settings()
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    try:
+        result = await enrichment.search_artist_members(session, settings, entity_id=entity_id, limit=100)
+    except DomainError as exc:
+        error = exc.detail
+    except ProviderError as exc:
+        error = str(exc)
+    if not _is_htmx(request):
+        if error:
+            return _redirect(f"/entity/{entity_id}", error=error)
+        return _redirect(
+            f"/entity/{entity_id}",
+            notice="Участники найдены — отметьте нужных в карточке",
+        )
+    return _render(
+        request,
+        "partials/artist_members.html",
+        {
+            "entity_id": entity_id,
+            "artist_mbid": (result or {}).get("artist_mbid"),
+            "artist_name": (result or {}).get("artist_name"),
+            "candidates": (result or {}).get("candidates") or [],
+            "error": error,
+        },
+    )
+
+
+@router.post("/entity/{entity_id}/load-members")
+async def entity_load_members(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Ставит в очередь загрузку выбранных участников состава группы."""
+    form = await request.form()
+    selected_raw = [str(value) for value in form.getlist("selected")]
+    selected_mbids: list[str] = []
+    seen: set[str] = set()
+    for value in selected_raw:
+        parsed = _parse_import_selection([value])
+        mbid = parsed[0]["external_id"].strip() if parsed else value.strip()
+        if mbid and mbid not in seen:
+            seen.add(mbid)
+            selected_mbids.append(mbid)
+    download_media = bool(form.get("download_media"))
+    error: str | None = None
+    if not selected_mbids:
+        error = "Отметьте хотя бы одного участника"
+    elif len(selected_mbids) > 100:
+        error = "За один раз можно загрузить не более 100 участников"
+    if error:
+        if _is_htmx(request):
+            return _render(request, "partials/import_status.html", {"import_error": error})
+        return _redirect(f"/entity/{entity_id}", error=error)
+    job = await jobs_service.create_job(
+        session,
+        "load_members",
+        {
+            "entity_id": entity_id,
+            "selected_mbids": selected_mbids,
+            "download_media": download_media,
+        },
+    )
+    if _is_htmx(request):
+        context = _job_status_context(job)
+        context["requested_total"] = len(selected_mbids)
+        return _render(request, "partials/job_status.html", context)
+    return _redirect(
+        "/jobs",
+        notice=f"Загрузка состава ({len(selected_mbids)} чел.) поставлена в очередь (задание #{job.id})",
+    )
 
 
 @router.post("/entity/{entity_id}/artist-releases", response_class=HTMLResponse)
@@ -1456,7 +1723,7 @@ async def entity_add_relation(
     form = await request.form()
     next_path = _safe_next(form.get("next"), f"/entity/{entity_id}")
     relation_type = _form_text(form, "relation_type")
-    if relation_type not in RELATION_TYPES:
+    if await relation_types_service.get_relation_type_def(session, relation_type) is None:
         return _redirect(next_path, error="Выберите тип связи")
     try:
         attributes = _parse_relation_attributes(_form_text(form, "attributes"))
@@ -1704,6 +1971,7 @@ async def category_delete(
 async def settings_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
     settings = get_settings()
     relations_total = int(await session.scalar(select(func.count(EntityRelation.id))) or 0)
+    relation_types_total = await session.scalar(select(func.count(RelationType.id))) or 0
     providers_total = len(PROVIDER_INFO)
     providers_configured = sum(
         1 for info in PROVIDER_INFO.values() if provider_configured(info.code, settings)
@@ -1713,6 +1981,7 @@ async def settings_page(request: Request, session: AsyncSession = Depends(get_db
         "settings.html",
         {
             "relations_total": relations_total,
+            "relation_types_total": int(relation_types_total),
             "providers_total": providers_total,
             "providers_configured": providers_configured,
             "active": "settings",
@@ -1758,10 +2027,11 @@ async def settings_relations_page(request: Request, session: AsyncSession = Depe
             ).limit(500)
         )
     ).all()
+    definitions = await relation_types_service.get_relation_type_map(session)
     relations_rows: list[dict[str, Any]] = []
     for relation, from_id, from_title, from_template, to_id, to_title, to_template in rows:
         attrs = dict(relation.attributes or {})
-        definition = RELATION_TYPES.get(relation.relation_type)
+        definition = definitions.get(relation.relation_type)
         relations_rows.append(
             {
                 "id": relation.id,
@@ -1774,9 +2044,10 @@ async def settings_relations_page(request: Request, session: AsyncSession = Depe
                 "attributes_json": json.dumps(attrs, ensure_ascii=False) if attrs else "",
             }
         )
+    ordered_definitions = sorted(definitions.values(), key=lambda item: (item.sort_order, item.forward_label))
     relation_type_options = [
-        {"code": code, "label": definition.forward_label, "reverse": definition.reverse_label}
-        for code, definition in RELATION_TYPES.items()
+        {"code": definition.code, "label": definition.forward_label, "reverse": definition.reverse_label}
+        for definition in ordered_definitions
     ]
     return _render(
         request,
@@ -1798,7 +2069,7 @@ async def settings_relation_create(
 ) -> RedirectResponse:
     form = await request.form()
     relation_type = _form_text(form, "relation_type")
-    if relation_type not in RELATION_TYPES:
+    if await relation_types_service.get_relation_type_def(session, relation_type) is None:
         return _redirect("/settings/relations", error="Выберите тип связи")
     try:
         attributes = _parse_relation_attributes(_form_text(form, "attributes"))
@@ -1818,6 +2089,110 @@ async def settings_relation_create(
     except DomainError as exc:
         return _redirect("/settings/relations", error=exc.detail)
     return _redirect("/settings/relations", notice="Связь создана")
+
+
+def _parse_relation_type_form(form: Any, existing: RelationType | None = None) -> dict[str, Any]:
+    forward_label = _form_text(form, "forward_label")
+    reverse_label = _form_text(form, "reverse_label")
+    if not forward_label or not reverse_label:
+        raise ValidationError("Укажите прямую и обратную подписи типа связи")
+    allowed_from = sorted(
+        {str(value) for value in form.getlist("allowed_from") if str(value) in TEMPLATE_CODES}
+    )
+    allowed_to = sorted({str(value) for value in form.getlist("allowed_to") if str(value) in TEMPLATE_CODES})
+    allowed_pairs: list[list[str]] | None
+    if "pairs_present" in form:
+        pairs: set[tuple[str, str]] = set()
+        for raw in form.getlist("pairs"):
+            text_value = str(raw)
+            if ":" not in text_value:
+                continue
+            from_template, to_template = text_value.split(":", 1)
+            if from_template in TEMPLATE_CODES and to_template in TEMPLATE_CODES:
+                pairs.add((from_template, to_template))
+        allowed_pairs = [[left, right] for left, right in sorted(pairs)] or None
+    else:
+        allowed_pairs = list(existing.allowed_pairs) if existing and existing.allowed_pairs else None
+    raw_sort = _form_text(form, "sort_order")
+    sort_order = _to_int(raw_sort)
+    if sort_order is None:
+        sort_order = existing.sort_order if existing is not None else 100
+    code = _form_text(form, "code") or None
+    if existing is not None and (code is None or code == existing.code):
+        code = existing.code
+    payload: dict[str, Any] = {
+        "forward_label": forward_label,
+        "reverse_label": reverse_label,
+        "hierarchical": form.get("hierarchical") is not None,
+        "allowed_from": allowed_from or None,
+        "allowed_to": allowed_to or None,
+        "allowed_pairs": allowed_pairs,
+        "description": _form_text(form, "description") or None,
+        "sort_order": sort_order,
+    }
+    if code:
+        payload["code"] = code
+    return payload
+
+
+@router.get("/settings/relation-types", response_class=HTMLResponse)
+async def settings_relation_types_page(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> HTMLResponse:
+    relation_types = await relation_types_service.list_relation_types(session)
+    return _render(
+        request,
+        "settings_relation_types.html",
+        {
+            "relation_types": relation_types,
+            "templates": TEMPLATES,
+            "active": "settings",
+        },
+    )
+
+
+@router.post("/settings/relation-types")
+async def settings_relation_type_create(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    try:
+        payload = _parse_relation_type_form(form)
+        await relation_types_service.create_relation_type(session, RelationTypeCreate(**payload))
+    except (DomainError, ValueError) as exc:
+        detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+        return _redirect("/settings/relation-types", error=detail)
+    return _redirect("/settings/relation-types", notice="Тип связи создан")
+
+
+@router.post("/settings/relation-types/{relation_type_id}/edit")
+@router.post("/settings/relation-types/{relation_type_id}/update")
+@router.post("/settings/relation-types/{relation_type_id}")
+async def settings_relation_type_update(
+    relation_type_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    try:
+        existing = await relation_types_service.get_relation_type_model(session, relation_type_id)
+        payload = _parse_relation_type_form(form, existing)
+        await relation_types_service.update_relation_type(
+            session, relation_type_id, RelationTypeUpdate(**payload)
+        )
+    except (DomainError, ValueError) as exc:
+        detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+        return _redirect("/settings/relation-types", error=detail)
+    return _redirect("/settings/relation-types", notice="Тип связи обновлён")
+
+
+@router.post("/settings/relation-types/{relation_type_id}/delete")
+async def settings_relation_type_delete(
+    relation_type_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    try:
+        await relation_types_service.delete_relation_type(session, relation_type_id)
+    except DomainError as exc:
+        return _redirect("/settings/relation-types", error=exc.detail)
+    return _redirect("/settings/relation-types", notice="Тип связи удалён")
 
 
 @router.get("/settings/providers", response_class=HTMLResponse)

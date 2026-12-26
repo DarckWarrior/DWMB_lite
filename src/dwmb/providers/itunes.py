@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import re
+from difflib import SequenceMatcher
 from typing import Any
 
+from dwmb.normalize import normalize_title, slugify
 from dwmb.providers.base import (
     Provider,
     ProviderCandidate,
@@ -24,6 +27,24 @@ def _artwork(url: str | None) -> str | None:
 def _release_date(value: Any) -> str | None:
     text = str(value or "").strip()
     return text[:10] if text else None
+
+
+def _compact(value: str) -> str:
+    return re.sub(r"[^0-9a-zа-я]+", "", normalize_title(value))
+
+
+def _title_similarity(candidate: str, target: str) -> float:
+    norm_candidate = normalize_title(candidate)
+    norm_target = normalize_title(target)
+    if not norm_candidate or not norm_target:
+        return 0.0
+    if norm_candidate == norm_target or _compact(candidate) == _compact(target):
+        return 1.0
+    direct = SequenceMatcher(None, norm_candidate, norm_target).ratio()
+    latin_candidate = slugify(candidate).replace("-", " ")
+    latin_target = slugify(target).replace("-", " ")
+    translit = SequenceMatcher(None, latin_candidate, latin_target).ratio()
+    return max(direct, translit)
 
 
 class ItunesProvider(Provider):
@@ -74,7 +95,55 @@ class ItunesProvider(Provider):
             )
         return results[:limit]
 
+    async def find_music_cover(self, artist: str, title: str, year: int | None = None) -> str | None:
+        """Ищет обложку песни/альбома в iTunes Search API (без ключа)."""
+        artist_name = (artist or "").strip()
+        title_text = (title or "").strip()
+        if not artist_name or not title_text:
+            return None
+        target_artist = normalize_title(artist_name)
+        data = await self._get_json(
+            f"{ITUNES_BASE}/search",
+            params={
+                "term": f"{artist_name} {title_text}",
+                "media": "music",
+                "entity": "song",
+                "country": "RU",
+                "limit": 25,
+            },
+        )
+        scored: list[tuple[float, int, str]] = []
+        for index, item in enumerate(data.get("results") or []):
+            if not isinstance(item, dict):
+                continue
+            if normalize_title(str(item.get("artistName") or "")) != target_artist:
+                continue
+            item_title = str(item.get("trackName") or item.get("collectionName") or "")
+            similarity = _title_similarity(item_title, title_text)
+            if similarity < 0.2:
+                continue
+            artwork = _artwork(item.get("artworkUrl100") or item.get("artworkUrl60"))
+            if not artwork:
+                continue
+            item_year = safe_year(item.get("releaseDate"))
+            year_bonus = 0.0
+            if year is not None and item_year is not None:
+                diff = abs(year - item_year)
+                if diff == 0:
+                    year_bonus = 0.25
+                elif diff <= 1:
+                    year_bonus = 0.1
+                else:
+                    year_bonus = -0.1
+            scored.append((similarity + year_bonus, -index, artwork))
+        if not scored:
+            return None
+        scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        return scored[0][2]
+
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
+        if template == "person":
+            raise ProviderError("iTunes: загрузка персон не поддерживается")
         raw_id = external_id.strip()
         if raw_id.startswith("clip:"):
             raw_id = raw_id.split(":", 1)[1]

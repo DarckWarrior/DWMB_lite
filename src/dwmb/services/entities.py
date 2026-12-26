@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import delete, func, select
 from sqlalchemy import inspect as sa_inspect
@@ -19,7 +19,6 @@ from dwmb.db.models import (
     UserList,
 )
 from dwmb.domain import (
-    RELATION_TYPES,
     SECTION_LABELS,
     TEMPLATE_CODES,
     entity_list_label,
@@ -46,6 +45,7 @@ from dwmb.schemas import (
     TitleInput,
     TitleRead,
 )
+from dwmb.services import relation_types as relation_types_service
 from dwmb.services.errors import ConflictError, NotFoundError, ValidationError
 from dwmb.services.search import refresh_neighbors, refresh_search_document
 
@@ -505,8 +505,9 @@ async def _validate_category_change(session: AsyncSession, entity_id: int, new_c
         )
     ).all()
     incoming = [(r.relation_type, r.neighbor_template, new_category.template) for r in rows_in]
+    definitions = await relation_types_service.get_relation_type_map(session)
     for relation_type, from_template, to_template in [*outgoing, *incoming]:
-        if not validate_relation_templates(relation_type, from_template, to_template):
+        if not validate_relation_templates(relation_type, from_template, to_template, definitions):
             raise ConflictError(
                 f"Смена категории нарушит совместимость с существующей связью «{relation_type}». "
                 "Сначала удалите связи."
@@ -536,8 +537,8 @@ async def _neighbor_ids(session: AsyncSession, entity_id: int) -> set[int]:
     return result
 
 
-def relation_type_info(relation_type: str) -> tuple[str, str, bool]:
-    definition = RELATION_TYPES.get(relation_type)
+async def relation_type_info(session: AsyncSession, relation_type: str) -> tuple[str, str, bool]:
+    definition = await relation_types_service.get_relation_type_def(session, relation_type)
     if definition is None:
         raise ValidationError(f"Неизвестный тип связи: {relation_type}")
     return definition.forward_label, definition.reverse_label, definition.hierarchical
@@ -571,13 +572,19 @@ async def add_relation(
     *,
     upsert: bool = False,
 ) -> EntityRelation:
-    _, _, hierarchical = relation_type_info(data.relation_type)
+    definition = await relation_types_service.get_relation_type_def(session, data.relation_type)
+    if definition is None:
+        raise ValidationError(f"Неизвестный тип связи: {data.relation_type}")
+    hierarchical = definition.hierarchical
     if from_entity_id == data.to_entity_id:
         raise ValidationError("Нельзя связать сущность саму с собой")
     source = await get_entity(session, from_entity_id)
     target = await get_entity(session, data.to_entity_id)
     if not validate_relation_templates(
-        data.relation_type, source.category.template, target.category.template
+        data.relation_type,
+        source.category.template,
+        target.category.template,
+        {definition.code: definition},
     ):
         raise ValidationError(
             f"Связь «{data.relation_type}» недопустима между шаблонами "
@@ -670,9 +677,11 @@ async def list_relations(session: AsyncSession, entity_id: int) -> list[Relation
             .options(*neighbor_options())
         )
     ).all()
+    definitions = await relation_types_service.get_relation_type_map(session)
     result: list[RelationRead] = []
     for relation, neighbor in outgoing_rows:
-        forward, _, _ = relation_type_info(relation.relation_type)
+        definition = definitions.get(relation.relation_type)
+        forward = definition.forward_label if definition is not None else relation.relation_type
         result.append(
             RelationRead(
                 id=relation.id,
@@ -685,7 +694,8 @@ async def list_relations(session: AsyncSession, entity_id: int) -> list[Relation
             )
         )
     for relation, neighbor in incoming_rows:
-        _, reverse, _ = relation_type_info(relation.relation_type)
+        definition = definitions.get(relation.relation_type)
+        reverse = definition.reverse_label if definition is not None else relation.relation_type
         result.append(
             RelationRead(
                 id=relation.id,
@@ -700,7 +710,69 @@ async def list_relations(session: AsyncSession, entity_id: int) -> list[Relation
     return result
 
 
-async def get_entity_detail(session: AsyncSession, entity_id: int) -> EntityDetail:
+async def list_relation_group(
+    session: AsyncSession, entity_id: int, *, direction: Literal["out", "in"], relation_type: str
+) -> list[RelationRead]:
+    """Возвращает связи одной группы (направление + тип) без загрузки остальных соседей."""
+    if direction not in {"out", "in"}:
+        raise ValidationError("Направление связи должно быть out или in")
+    neighbor_options = (
+        selectinload(Entity.media_assets),
+        selectinload(Entity.rating),
+        selectinload(Entity.titles),
+    )
+    if direction == "out":
+        rows = (
+            await session.execute(
+                select(EntityRelation, Entity)
+                .join(Entity, Entity.id == EntityRelation.to_entity_id)
+                .where(
+                    EntityRelation.from_entity_id == entity_id,
+                    EntityRelation.relation_type == relation_type,
+                )
+                .options(*neighbor_options)
+                .order_by(EntityRelation.position, EntityRelation.id)
+            )
+        ).all()
+    else:
+        rows = (
+            await session.execute(
+                select(EntityRelation, Entity)
+                .join(Entity, Entity.id == EntityRelation.from_entity_id)
+                .where(
+                    EntityRelation.to_entity_id == entity_id,
+                    EntityRelation.relation_type == relation_type,
+                )
+                .options(*neighbor_options)
+                .order_by(EntityRelation.position, EntityRelation.id)
+            )
+        ).all()
+    definition = await relation_types_service.get_relation_type_def(session, relation_type)
+    result: list[RelationRead] = []
+    for relation, neighbor in rows:
+        if definition is None:
+            label = relation_type
+        elif direction == "out":
+            label = definition.forward_label
+        else:
+            label = definition.reverse_label
+        result.append(
+            RelationRead(
+                id=relation.id,
+                relation_type=relation.relation_type,
+                label=label,
+                direction=direction,
+                position=relation.position,
+                attributes=relation.attributes or {},
+                entity=to_mini(neighbor),
+            )
+        )
+    return result
+
+
+async def get_entity_detail(
+    session: AsyncSession, entity_id: int, *, include_relations: bool = True
+) -> EntityDetail:
     entity = await get_entity(session, entity_id)
     reviews = list(
         (
@@ -731,7 +803,7 @@ async def get_entity_detail(session: AsyncSession, entity_id: int) -> EntityDeta
         )
         for user_list, item in memberships_rows
     ]
-    relations = await list_relations(session, entity_id)
+    relations = await list_relations(session, entity_id) if include_relations else []
     asset = _primary_media(entity)
     return EntityDetail(
         id=entity.id,

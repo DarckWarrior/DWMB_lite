@@ -473,3 +473,110 @@ async def test_merge_entities(client: AsyncClient) -> None:
             "/api/v1/entities/merge", json={"source_id": target["id"], "target_id": target["id"]}
         )
     ).status_code == 422
+
+
+async def test_editable_relation_types_crud_and_validation(client: AsyncClient) -> None:
+    types_response = await client.get("/api/v1/relation-types")
+    assert types_response.status_code == 200
+    types = types_response.json()
+    assert len(types) >= 13
+    by_code = {item["code"]: item for item in types}
+    assert by_code["contains"]["hierarchical"] is True
+    assert by_code["contains"]["allowed_pairs"]
+    assert ["series", "episode"] in by_code["contains"]["allowed_pairs"]
+    assert by_code["contains"]["is_system"] is True
+
+    film_a = await _create(client, category="film", title="Оригинал")
+    film_b = await _create(client, category="film", title="Ремейк")
+    person = await _create(client, category="person", title="Актёр")
+
+    created = await client.post(
+        "/api/v1/relation-types",
+        json={
+            "code": "remade_by",
+            "forward_label": "является ремейком",
+            "reverse_label": "имеет ремейк",
+            "allowed_from": ["movie"],
+            "allowed_to": ["movie"],
+            "description": "Ремейк фильма",
+        },
+    )
+    assert created.status_code == 201, created.text
+    custom = created.json()
+    assert custom["is_system"] is False
+    assert custom["allowed_from"] == ["movie"]
+    assert custom["allowed_to"] == ["movie"]
+
+    duplicate = await client.post(
+        "/api/v1/relation-types",
+        json={"code": "remade_by", "forward_label": "X", "reverse_label": "Y"},
+    )
+    assert duplicate.status_code == 409
+
+    rel = await client.post(
+        f"/api/v1/entities/{film_a['id']}/relations",
+        json={"relation_type": "remade_by", "to_entity_id": film_b["id"]},
+    )
+    assert rel.status_code == 200, rel.text
+    assert any(r["label"] == "является ремейком" for r in rel.json()["relations"])
+    reverse = (await client.get(f"/api/v1/entities/{film_b['id']}")).json()
+    assert any(r["label"] == "имеет ремейк" for r in reverse["relations"])
+
+    bad_pair = await client.post(
+        f"/api/v1/entities/{film_a['id']}/relations",
+        json={"relation_type": "remade_by", "to_entity_id": person["id"]},
+    )
+    assert bad_pair.status_code == 422
+
+    updated = await client.patch(
+        f"/api/v1/relation-types/{custom['id']}",
+        json={
+            "forward_label": "переснят как",
+            "reverse_label": "является ремейком",
+            "allowed_from": ["movie", "series"],
+            "allowed_to": ["movie"],
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["forward_label"] == "переснят как"
+    changed_detail = (await client.get(f"/api/v1/entities/{film_a['id']}")).json()
+    assert any(r["label"] == "переснят как" for r in changed_detail["relations"])
+
+    incompatible = await client.patch(
+        f"/api/v1/relation-types/{custom['id']}",
+        json={"allowed_to": ["book"]},
+    )
+    assert incompatible.status_code == 409
+
+    in_use_delete = await client.delete(f"/api/v1/relation-types/{custom['id']}")
+    assert in_use_delete.status_code == 409
+
+    # Особые пары шаблонов.
+    pairs_type = await client.post(
+        "/api/v1/relation-types",
+        json={
+            "code": "pair_linked",
+            "forward_label": "связан с",
+            "reverse_label": "связан с",
+            "allowed_pairs": [["movie", "movie"]],
+        },
+    )
+    assert pairs_type.status_code == 201, pairs_type.text
+    pairs_payload = pairs_type.json()
+    assert pairs_payload["allowed_pairs"] == [["movie", "movie"]]
+    assert pairs_payload["allowed_from"] == ["movie"]
+    assert pairs_payload["allowed_to"] == ["movie"]
+    assert (await client.delete(f"/api/v1/relation-types/{pairs_payload['id']}")).status_code == 204
+
+    # Явная замена allowed_from/allowed_to снимает прежние особые пары.
+    replaced = await client.patch(
+        f"/api/v1/relation-types/{by_code['contains']['id']}",
+        json={"allowed_from": ["franchise"], "allowed_to": ["movie"]},
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["allowed_pairs"] is None
+    assert replaced.json()["allowed_from"] == ["franchise"]
+    assert replaced.json()["allowed_to"] == ["movie"]
+
+    system_delete = await client.delete(f"/api/v1/relation-types/{by_code['starring']['id']}")
+    assert system_delete.status_code == 409

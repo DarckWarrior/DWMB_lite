@@ -21,7 +21,7 @@ from dwmb.db.models import (
     ExternalId,
     SourceRecord,
 )
-from dwmb.domain import TEMPLATE_CODES, validate_relation_templates
+from dwmb.domain import TEMPLATE_CODES, RelationTypeDef, validate_relation_templates
 from dwmb.normalize import normalize_title
 from dwmb.providers import (
     PROVIDER_INFO,
@@ -34,6 +34,7 @@ from dwmb.providers import (
 )
 from dwmb.providers.base import ProviderPayload, RelatedEntity
 from dwmb.providers.deezer import DeezerCoverProvider
+from dwmb.providers.itunes import ItunesProvider
 from dwmb.providers.musicbrainz import MusicBrainzProvider
 from dwmb.providers.omdb import OmdbProvider
 from dwmb.providers.tmdb import TmdbProvider
@@ -48,6 +49,7 @@ from dwmb.schemas import (
     TitleInput,
 )
 from dwmb.schemas import ProviderCandidate as ProviderCandidateSchema
+from dwmb.services import relation_types as relation_types_service
 from dwmb.services.entities import (
     _normalize_external_inputs,
     create_entity,
@@ -148,6 +150,37 @@ async def provider_search(
     return await _provider_search_impl(session, settings, data)
 
 
+async def _resolve_artist_mbid(provider: MusicBrainzProvider, entity: Entity) -> tuple[str, str]:
+    artist_mbid: str | None = None
+    for ext in entity.external_ids:
+        if ext.provider != "musicbrainz":
+            continue
+        raw = ext.external_id.strip()
+        if raw.startswith("musicbrainz:"):
+            raw = raw.split(":", 1)[1]
+        raw = raw.rstrip("/").rsplit("/", 1)[-1]
+        if raw:
+            artist_mbid = raw
+            break
+    artist_name = entity.title
+    if artist_mbid is None:
+        found = await provider.search(entity.title, template="artist", limit=5)
+        target_norm = normalize_title(entity.title)
+
+        def similarity(candidate: ProviderCandidate) -> float:
+            return SequenceMatcher(None, target_norm, normalize_title(candidate.title)).ratio()
+
+        best = max(found, key=similarity) if found else None
+        if best is None or similarity(best) < 0.8:
+            raise DomainError(
+                "Не удалось уверенно определить исполнителя в MusicBrainz. "
+                "Дополните карточку из провайдера или укажите MusicBrainz ID."
+            )
+        artist_mbid = best.external_id
+        artist_name = best.title
+    return artist_mbid, artist_name
+
+
 async def search_artist_releases(
     session: AsyncSession,
     settings: Settings,
@@ -161,42 +194,272 @@ async def search_artist_releases(
         raise DomainError("Поиск альбомов доступен только в карточке исполнителя")
     if not provider_configured("musicbrainz", settings):
         raise DomainError("MusicBrainz не настроен: проверьте MUSICBRAINZ_USER_AGENT")
-    artist_mbid: str | None = None
-    for ext in entity.external_ids:
-        if ext.provider != "musicbrainz":
-            continue
-        raw = ext.external_id.strip()
-        if raw.startswith("musicbrainz:"):
-            raw = raw.split(":", 1)[1]
-        raw = raw.rstrip("/").rsplit("/", 1)[-1]
-        if raw:
-            artist_mbid = raw
-            break
     normalized_limit = min(max(limit, 1), 100)
     async with make_http_client(settings) as client:
         provider = MusicBrainzProvider(settings, client)
-        artist_name = entity.title
-        if artist_mbid is None:
-            found = await provider.search(entity.title, template="artist", limit=5)
-            target_norm = normalize_title(entity.title)
-
-            def similarity(candidate: ProviderCandidate) -> float:
-                return SequenceMatcher(None, target_norm, normalize_title(candidate.title)).ratio()
-
-            best = max(found, key=similarity) if found else None
-            if best is None or similarity(best) < 0.8:
-                raise DomainError(
-                    "Не удалось уверенно определить исполнителя в MusicBrainz. "
-                    "Дополните карточку из провайдера или укажите MusicBrainz ID."
-                )
-            artist_mbid = best.external_id
-            artist_name = best.title
+        artist_mbid, artist_name = await _resolve_artist_mbid(provider, entity)
         releases = await provider.search_artist_releases(artist_mbid, limit=normalized_limit)
     return {
         "artist_mbid": artist_mbid,
         "artist_name": artist_name,
         "candidates": [asdict(candidate) for candidate in releases],
     }
+
+
+def _member_external_id(related: RelatedEntity) -> str | None:
+    for ext in related.external_ids:
+        if ext.provider == "musicbrainz":
+            raw = ext.external_id.strip()
+            if raw.startswith("musicbrainz:"):
+                raw = raw.split(":", 1)[1]
+            raw = raw.rstrip("/").rsplit("/", 1)[-1]
+            if raw:
+                return raw
+    return None
+
+
+def _member_years(attributes: dict[str, Any]) -> str:
+    begin = str(attributes.get("begin") or "").strip()
+    end = str(attributes.get("end") or "").strip()
+    if not begin and not end:
+        return ""
+    return f"{begin[:4] if begin else '?'}–{end[:4] if end else 'н. в.'}"
+
+
+async def search_artist_members(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    entity_id: int,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Ищет участников группы в MusicBrainz для выборочной загрузки."""
+    entity = await get_entity(session, entity_id)
+    if entity.category.template != "artist":
+        raise DomainError("Поиск состава доступен только в карточке исполнителя")
+    if not provider_configured("musicbrainz", settings):
+        raise DomainError("MusicBrainz не настроен: проверьте MUSICBRAINZ_USER_AGENT")
+    normalized_limit = min(max(limit, 1), 100)
+    async with make_http_client(settings) as client:
+        provider = MusicBrainzProvider(settings, client)
+        artist_mbid, artist_name = await _resolve_artist_mbid(provider, entity)
+        payload = await provider.fetch_artist(artist_mbid)
+    members = [
+        related
+        for related in payload.related
+        if related.relation_type == "member_of" and related.template == "person"
+    ][:normalized_limit]
+    mbids = [member_key for related in members if (member_key := _member_external_id(related))]
+    existing_by_mbid: dict[str, int] = {}
+    if mbids:
+        rows = (
+            await session.execute(
+                select(ExternalId.external_id, ExternalId.entity_id).where(
+                    ExternalId.provider == "musicbrainz",
+                    ExternalId.external_id.in_(mbids),
+                )
+            )
+        ).all()
+        existing_by_mbid = {str(external_id_): int(entity_id_) for external_id_, entity_id_ in rows}
+    candidates: list[dict[str, Any]] = []
+    for related in members:
+        mbid = _member_external_id(related)
+        if not mbid:
+            continue
+        attributes = dict(related.attributes or {})
+        roles = attributes.get("roles")
+        if isinstance(roles, list):
+            roles_text = ", ".join(str(role) for role in roles if str(role).strip())
+        else:
+            roles_text = str(attributes.get("role") or "").strip()
+        years = _member_years(attributes)
+        subtitle = " · ".join(part for part in (roles_text, years) if part) or None
+        candidates.append(
+            {
+                "provider": "musicbrainz",
+                "external_id": mbid,
+                "title": related.title,
+                "subtitle": subtitle,
+                "template": "person",
+                "year": None,
+                "image_url": None,
+                "score": None,
+                "roles": roles if isinstance(roles, list) else [roles_text] if roles_text else [],
+                "begin": attributes.get("begin"),
+                "end": attributes.get("end"),
+                "ended": bool(attributes.get("ended")),
+                "existing_entity_id": existing_by_mbid.get(mbid),
+                "raw": attributes,
+            }
+        )
+    return {
+        "artist_mbid": artist_mbid,
+        "artist_name": artist_name,
+        "candidates": candidates,
+    }
+
+
+async def load_artist_members(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    entity_id: int,
+    selected_mbids: list[str],
+    download_media: bool = False,
+) -> dict[str, Any]:
+    """Создаёт/переиспользует персон и добавляет их в состав группы (member_of)."""
+    artist = await get_entity(session, entity_id)
+    if artist.category.template != "artist":
+        raise DomainError("Загрузка состава доступна только для исполнителя")
+    if not provider_configured("musicbrainz", settings):
+        raise DomainError("MusicBrainz не настроен: проверьте MUSICBRAINZ_USER_AGENT")
+    selected: list[str] = []
+    seen: set[str] = set()
+    for raw in selected_mbids:
+        mbid = str(raw).strip().rstrip("/").rsplit("/", 1)[-1]
+        if mbid and mbid not in seen:
+            seen.add(mbid)
+            selected.append(mbid)
+    if not selected:
+        raise DomainError("Отметьте хотя бы одного участника")
+    if len(selected) > 100:
+        raise DomainError("За один раз можно загрузить не более 100 участников")
+    report: dict[str, Any] = {
+        "entity_id": artist.id,
+        "title": artist.title,
+        "total": len(selected),
+        "created": 0,
+        "existing": 0,
+        "relations_created": 0,
+        "relations_existing": 0,
+        "items": [],
+        "warnings": [],
+    }
+    async with make_http_client(settings) as client:
+        provider = MusicBrainzProvider(settings, client)
+        artist_mbid, _ = await _resolve_artist_mbid(provider, artist)
+        payload = await provider.fetch_artist(artist_mbid)
+        members_by_mbid: dict[str, RelatedEntity] = {}
+        for member_relation in payload.related:
+            if member_relation.relation_type != "member_of" or member_relation.template != "person":
+                continue
+            member_mbid = _member_external_id(member_relation)
+            if member_mbid and member_mbid not in members_by_mbid:
+                members_by_mbid[member_mbid] = member_relation
+        relation_definitions = await relation_types_service.get_relation_type_map(session)
+        for selected_mbid in selected:
+            related = members_by_mbid.get(selected_mbid)
+            person = await find_existing_by_external_id(session, "musicbrainz", selected_mbid)
+            action = "existing"
+            if person is None:
+                person_payload = None
+                try:
+                    person_payload = await provider.fetch_person(selected_mbid)
+                except ProviderError as exc:
+                    report["warnings"].append(
+                        f"Не удалось получить подробности участника {selected_mbid}: {exc}"
+                    )
+                if person_payload is not None:
+                    person = await create_entity(
+                        session,
+                        EntityCreate(
+                            category="person",
+                            title=person_payload.title,
+                            description=person_payload.description,
+                            year=person_payload.year,
+                            end_year=person_payload.end_year,
+                            meta=dict(person_payload.meta or {}),
+                            titles=[
+                                TitleInput(
+                                    title=title_row.title,
+                                    language_code=title_row.language_code,
+                                    title_type=title_row.title_type,
+                                )
+                                for title_row in person_payload.titles
+                            ],
+                            external_ids=_payload_external_inputs(person_payload),
+                        ),
+                        commit=False,
+                        check_duplicates=False,
+                    )
+                elif related is not None:
+                    ext_inputs = [
+                        ExternalIdInput(provider=ext.provider, external_id=ext.external_id, url=ext.url)
+                        for ext in related.external_ids
+                    ] or [
+                        ExternalIdInput(
+                            provider="musicbrainz",
+                            external_id=selected_mbid,
+                            url=f"https://musicbrainz.org/artist/{selected_mbid}",
+                        )
+                    ]
+                    person = await create_entity(
+                        session,
+                        EntityCreate(
+                            category="person",
+                            title=related.title,
+                            titles=[
+                                TitleInput(
+                                    title=title_row.title,
+                                    language_code=title_row.language_code,
+                                    title_type=title_row.title_type,
+                                )
+                                for title_row in related.titles
+                            ],
+                            external_ids=ext_inputs,
+                        ),
+                        commit=False,
+                        check_duplicates=False,
+                    )
+                else:
+                    report["warnings"].append(
+                        f"Участник {selected_mbid} не найден в связях исполнителя и пропущен"
+                    )
+                    continue
+                person = await get_entity(session, person.id)
+                action = "created"
+                report["created"] += 1
+            else:
+                report["existing"] += 1
+            if download_media and await existing_asset(session, person.id, "poster") is None:
+                await _ensure_artist_cover(session, settings, client, person, report["warnings"])
+            report["items"].append({"entity_id": person.id, "title": person.title, "action": action})
+            if related is None:
+                continue
+            existing_edge = await session.scalar(
+                select(EntityRelation.id).where(
+                    EntityRelation.from_entity_id == artist.id,
+                    EntityRelation.to_entity_id == person.id,
+                    EntityRelation.relation_type == "member_of",
+                )
+            )
+            if existing_edge is not None:
+                report["relations_existing"] += 1
+                continue
+            if not validate_relation_templates(
+                "member_of",
+                artist.category.template,
+                person.category.template,
+                relation_definitions,
+            ):
+                report["warnings"].append(f"Связь member_of для «{person.title}» недопустима по шаблонам")
+                continue
+            position = len(report["items"])
+            session.add(
+                EntityRelation(
+                    from_entity_id=artist.id,
+                    to_entity_id=person.id,
+                    relation_type="member_of",
+                    position=position,
+                    attributes=dict(related.attributes or {}),
+                )
+            )
+            await session.flush()
+            await refresh_search_document(session, artist.id)
+            await refresh_search_document(session, person.id)
+            report["relations_created"] += 1
+    await session.commit()
+    return report
 
 
 async def _load_titles(session: AsyncSession, entity_id: int) -> set[str]:
@@ -401,11 +664,15 @@ async def _ensure_relation(
     related: RelatedEntity,
     *,
     overwrite: bool,
+    relation_definitions: dict[str, RelationTypeDef] | None = None,
 ) -> str:
     if from_entity.id == to_entity.id:
         return "skipped"
     if not validate_relation_templates(
-        related.relation_type, from_entity.category.template, to_entity.category.template
+        related.relation_type,
+        from_entity.category.template,
+        to_entity.category.template,
+        relation_definitions,
     ):
         return "invalid"
     existing = await session.scalar(
@@ -547,6 +814,135 @@ async def _find_album_cover_for_song(
                 last_warning = warning
     if last_warning:
         warnings.append(f"Обложка песни «{song.title}»: не найдена у альбомов ({last_warning})")
+    return None
+
+
+async def _music_artist_names(session: AsyncSession, entity: Entity) -> list[str]:
+    names: list[str] = []
+    meta_artists = (entity.meta or {}).get("artists")
+    if isinstance(meta_artists, list):
+        names.extend(str(item).strip() for item in meta_artists if str(item).strip())
+    elif isinstance(meta_artists, str) and meta_artists.strip():
+        names.append(meta_artists.strip())
+
+    async def performers(entity_id: int) -> list[str]:
+        rows = await session.scalars(
+            select(Entity.title)
+            .join(EntityRelation, EntityRelation.to_entity_id == Entity.id)
+            .where(
+                EntityRelation.from_entity_id == entity_id,
+                EntityRelation.relation_type == "performed_by",
+            )
+            .order_by(EntityRelation.position, Entity.id)
+        )
+        return [str(title) for title in rows.all() if str(title).strip()]
+
+    names.extend(await performers(entity.id))
+    if entity.category.template == "song":
+        albums = (
+            await session.scalars(
+                select(Entity)
+                .join(EntityRelation, EntityRelation.from_entity_id == Entity.id)
+                .join(Category, Category.id == Entity.category_id)
+                .where(
+                    EntityRelation.to_entity_id == entity.id,
+                    EntityRelation.relation_type == "contains",
+                    Category.template == "album",
+                )
+                .order_by(Entity.id)
+            )
+        ).all()
+        for album in albums:
+            album_meta_artists = (album.meta or {}).get("artists")
+            if isinstance(album_meta_artists, list):
+                names.extend(str(item).strip() for item in album_meta_artists if str(item).strip())
+            names.extend(await performers(album.id))
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        key = name.casefold()
+        if key and key not in seen:
+            seen.add(key)
+            deduped.append(name)
+    return deduped
+
+
+async def _lookup_streaming_cover(
+    settings: Settings,
+    client: httpx.AsyncClient,
+    *,
+    artists: list[str],
+    title: str,
+    year: int | None,
+) -> tuple[str | None, str | None]:
+    """Ищет обложку в Deezer, затем в iTunes. Возвращает (url, провайдер)."""
+    if not artists or not title:
+        return None, None
+    deezer = DeezerCoverProvider(settings, client)
+    for artist in artists[:3]:
+        try:
+            url = await deezer.find_music_cover(artist, title, year)
+        except ProviderError:
+            url = None
+        if url:
+            return url, "deezer"
+    itunes = ItunesProvider(settings, client)
+    for artist in artists[:3]:
+        try:
+            url = await itunes.find_music_cover(artist, title, year)
+        except ProviderError:
+            url = None
+        if url:
+            return url, "itunes"
+    return None, None
+
+
+async def _ensure_music_cover(
+    session: AsyncSession,
+    settings: Settings,
+    client: httpx.AsyncClient,
+    entity: Entity,
+    warnings: list[str],
+) -> Any:
+    """Гарантирует локальную обложку для исполнителя, альбома или песни."""
+    existing = await existing_asset(session, entity.id, "poster")
+    if existing is not None:
+        return existing
+    template = entity.category.template
+    if template == "artist":
+        return await _ensure_artist_cover(session, settings, client, entity, warnings)
+    if template not in {"album", "song"}:
+        return None
+    if template == "song":
+        album_asset = await _find_album_cover_for_song(session, client, entity, warnings)
+        if album_asset is not None:
+            return album_asset
+    artists = await _music_artist_names(session, entity)
+    image_url, provider_name = await _lookup_streaming_cover(
+        settings,
+        client,
+        artists=artists,
+        title=entity.title,
+        year=entity.year,
+    )
+    if not image_url or provider_name is None:
+        return None
+    asset, warning = await fetch_and_store_image(
+        session,
+        entity,
+        client,
+        image_url,
+        provider=provider_name,
+        role="poster",
+        replace=False,
+    )
+    if warning:
+        warnings.append(f"Обложка «{entity.title}»: {warning}")
+    if asset is not None:
+        if entity.poster_url != image_url:
+            entity.poster_url = image_url
+            await session.flush()
+        return asset
     return None
 
 
@@ -750,6 +1146,7 @@ async def apply_provider_item(
         await session.execute(source_stmt)
 
         # Связи и связанные сущности.
+        relation_definitions = await relation_types_service.get_relation_type_map(session)
         for related in payload.related:
             try:
                 related_entity, was_created = await find_or_create_related(session, related)
@@ -758,7 +1155,14 @@ async def apply_provider_item(
                 continue
             if was_created:
                 report["related_entities_created"] += 1
-            outcome = await _ensure_relation(session, target, related_entity, related, overwrite=overwrite)
+            outcome = await _ensure_relation(
+                session,
+                target,
+                related_entity,
+                related,
+                overwrite=overwrite,
+                relation_definitions=relation_definitions,
+            )
             if outcome == "created":
                 report["relations_created"] += 1
             elif outcome == "existing":
@@ -808,23 +1212,15 @@ async def apply_provider_item(
             report["media_action"] = "no_image"
 
         target_template = target.category.template
-        if download_media and target_template == "artist":
-            fallback_asset = await _ensure_artist_cover(session, settings, client, target, warnings)
-            if fallback_asset is not None:
-                report["media_path"] = fallback_asset.path
-                report["media_action"] = "stored"
-        elif download_media and target_template == "album":
-            if await existing_asset(session, target.id, "poster") is not None:
+        if download_media and target_template in {"artist", "album", "song"}:
+            if await existing_asset(session, target.id, "poster") is None:
+                fallback_asset = await _ensure_music_cover(session, settings, client, target, warnings)
+                if fallback_asset is not None:
+                    report["media_path"] = fallback_asset.path
+                    report["media_action"] = "stored"
+                    report["media_provider"] = fallback_asset.provider
+            if target_template == "album" and await existing_asset(session, target.id, "poster") is not None:
                 await _propagate_album_cover(session, target)
-        elif (
-            download_media
-            and target_template == "song"
-            and await existing_asset(session, target.id, "poster") is None
-        ):
-            fallback_asset = await _find_album_cover_for_song(session, client, target, warnings)
-            if fallback_asset is not None:
-                report["media_path"] = fallback_asset.path
-                report["media_action"] = "stored"
 
         await session.flush()
         await refresh_search_document(session, target.id)
@@ -1275,6 +1671,40 @@ async def load_series_episodes(
         await refresh_search_document(session, series.id)
         await session.commit()
     return report
+
+
+async def ensure_music_cover(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    entity_id: int,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Дозаполняет локальную обложку музыкальной сущности (исполнитель/альбом/песня)."""
+    entity = await get_entity(session, entity_id)
+    warnings: list[str] = []
+    own_client = client is None
+    if own_client:
+        client = make_http_client(settings)
+    assert client is not None
+    try:
+        asset = await _ensure_music_cover(session, settings, client, entity, warnings)
+        copied = 0
+        if asset is not None and entity.category.template == "album":
+            copied = await _propagate_album_cover(session, entity)
+        await session.commit()
+        return {
+            "entity_id": entity.id,
+            "title": entity.title,
+            "media_action": "stored" if asset is not None else "no_image",
+            "media_path": asset.path if asset is not None else None,
+            "media_provider": asset.provider if asset is not None else None,
+            "songs_copied": copied,
+            "warnings": warnings,
+        }
+    finally:
+        if own_client:
+            await client.aclose()
 
 
 async def rebuild_search_index(session: AsyncSession) -> dict[str, int]:

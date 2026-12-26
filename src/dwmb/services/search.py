@@ -179,6 +179,7 @@ def _apply_filters(
     *,
     category_id: int | None,
     category: str | None,
+    category_slugs: list[str] | None,
     section: str | None,
     template: str | None,
     year_from: int | None,
@@ -197,6 +198,10 @@ def _apply_filters(
         conditions.append(Entity.category_id == category_id)
     if category:
         conditions.append(Entity.category_id.in_(select(Category.id).where(Category.slug == category)))
+    if category_slugs:
+        conditions.append(
+            Entity.category_id.in_(select(Category.id).where(Category.slug.in_(category_slugs)))
+        )
     if section:
         conditions.append(Entity.category_id.in_(select(Category.id).where(Category.section == section)))
     if template:
@@ -248,6 +253,7 @@ async def search_entities(
     q: str | None = None,
     category_id: int | None = None,
     category: str | None = None,
+    category_slugs: list[str] | None = None,
     section: str | None = None,
     template: str | None = None,
     year_from: int | None = None,
@@ -307,6 +313,7 @@ async def search_entities(
             base,
             category_id=category_id,
             category=category,
+            category_slugs=category_slugs,
             section=section,
             template=template,
             year_from=year_from,

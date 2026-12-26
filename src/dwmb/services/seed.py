@@ -3,12 +3,12 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dwmb.db.models import Category, UserList
-from dwmb.domain import DEFAULT_CATEGORIES, DEFAULT_LISTS
+from dwmb.db.models import Category, RelationType, UserList
+from dwmb.domain import DEFAULT_CATEGORIES, DEFAULT_LISTS, RELATION_TYPES
 
 
 async def seed_defaults(session: AsyncSession) -> None:
-    """Идемпотентно создаёт системные категории и списки."""
+    """Идемпотентно создаёт системные категории, списки и типы связей."""
     existing_categories = set((await session.scalars(select(Category.slug))).all())
     for item in DEFAULT_CATEGORIES:
         if item.slug not in existing_categories:
@@ -33,4 +33,26 @@ async def seed_defaults(session: AsyncSession) -> None:
                     system_code=list_item.code,
                 )
             )
+    existing_relation_types = set((await session.scalars(select(RelationType.code))).all())
+    for definition in RELATION_TYPES.values():
+        if definition.code in existing_relation_types:
+            continue
+        session.add(
+            RelationType(
+                code=definition.code,
+                forward_label=definition.forward_label,
+                reverse_label=definition.reverse_label,
+                hierarchical=definition.hierarchical,
+                allowed_from=sorted(definition.allowed_from) if definition.allowed_from else None,
+                allowed_to=sorted(definition.allowed_to) if definition.allowed_to else None,
+                allowed_pairs=(
+                    [list(pair) for pair in sorted(definition.allowed_pairs)]
+                    if definition.allowed_pairs
+                    else None
+                ),
+                description=definition.description or None,
+                is_system=True,
+                sort_order=definition.sort_order,
+            )
+        )
     await session.commit()

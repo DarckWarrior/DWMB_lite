@@ -211,12 +211,14 @@ class MusicBrainzProvider(Provider):
             raise ProviderError("MusicBrainz: пустой ID")
         if template == "artist":
             return await self.fetch_artist(mbid)
+        if template == "person":
+            return await self.fetch_person(mbid)
         if template == "album":
             return await self.fetch_release(mbid)
         if template == "song":
             return await self.fetch_recording(mbid)
         raise ProviderError(
-            "MusicBrainz: укажите категорию (Исполнитель, Альбом или Песня) для загрузки по MBID"
+            "MusicBrainz: укажите категорию (Исполнитель, Персона, Альбом или Песня) для загрузки по MBID"
         )
 
     @staticmethod
@@ -297,6 +299,38 @@ class MusicBrainzProvider(Provider):
             titles=titles,
             external_ids=[ProviderExternalId("musicbrainz", mbid, f"{MB_WEB}/artist/{mbid}")],
             related=related,
+            raw=data,
+        )
+
+    async def fetch_person(self, mbid: str) -> ProviderPayload:
+        data = await self._mb(f"artist/{mbid}", params={"inc": "genres+tags+url-rels"})
+        name = data.get("name") or mbid
+        lifespan = data.get("life-span") or {}
+        birth_date = str(lifespan.get("begin") or "").strip() or None
+        death_date = str(lifespan.get("end") or "").strip() or None
+        meta: dict[str, Any] = {
+            "genres": _genres(data),
+            "disambiguation": data.get("disambiguation") or None,
+            "birth_date": birth_date,
+            "death_date": death_date,
+            "countries": [data["country"]] if data.get("country") else [],
+        }
+        meta = {k: v for k, v in meta.items() if v not in (None, "", [])}
+        titles: list[ProviderTitle] = []
+        if data.get("sort-name") and data.get("sort-name") != name:
+            titles.append(ProviderTitle(data["sort-name"], None, "sort_name"))
+        return ProviderPayload(
+            provider=self.name,
+            external_id=mbid,
+            template="person",
+            title=name,
+            description=None,
+            year=_year_from_date(birth_date),
+            end_year=_year_from_date(death_date),
+            meta=meta,
+            titles=titles,
+            external_ids=[ProviderExternalId("musicbrainz", mbid, f"{MB_WEB}/artist/{mbid}")],
+            related=[],
             raw=data,
         )
 

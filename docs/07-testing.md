@@ -25,12 +25,12 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - пересоздаёт тестовую БД (`DROP DATABASE ... WITH (FORCE)` / `CREATE DATABASE`) и накатывает `alembic upgrade head` один раз за сессию;
 - задаёт `DATABASE_URL` и временный `MEDIA_DIR` (через `tempfile.mkdtemp`) до импорта настроек;
 - сбрасывает кэш движка (`dispose_engine`) после каждого теста;
-- очищает таблицы `TRUNCATE ...` и засеивает системные категории/списки (`seed_defaults`);
+- очищает таблицы `TRUNCATE ...` (включая `relation_types`) и засеивает системные категории/списки/типы связей (`seed_defaults`);
 - предоставляет фикстуры `db_session` и `client` (HTTP-клиент к FastAPI через `httpx.ASGITransport`, без реального сокета).
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (35 тестов)
+## Что покрыто (41 тест)
 
 ### `tests/test_core_api.py` (4)
 
@@ -39,7 +39,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_create_entity_dedup_and_detail` — создание сущности, альтернативные названия, внешние ID, 409 `possible_duplicate`, `force=true`, `POST /dedup/check`.
 - `test_anime_not_in_film_search` — аниме-фильм не попадает в поиск по категории `film`, но находится по `anime-film` и разделу `video`.
 
-### `tests/test_features.py` (6)
+### `tests/test_features.py` (7)
 
 - `test_relations_rules_and_cycles` — допустимые пары шаблонов, запрет самосвязей/недопустимых рёбер/дублей, `related_to`.
 - `test_relation_edit_delete_and_category_custom` — пользовательская категория, `PATCH /relations/{id}` (позиция/атрибуты, частичное обновление, 404), удаление связи, защита системной категории.
@@ -47,8 +47,9 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_lists_ratings_reviews` — пользовательские списки, bulk-добавление, даты членства, оценки 1..10, рецензии (ручные/внешние/с `external_id`), системные списки.
 - `test_search_filters_fuzzy_and_sort` — FTS, фильтры (категория, раздел, годы, жанр, страна, список, оценка, персона), нечёткий поиск (опечатки), сортировки, пагинация.
 - `test_merge_entities` — `POST /entities/merge`: перенос связей/названий/внешних ID/рецензий/списков/медиа, удаление источника, пересборка документов.
+- `test_editable_relation_types_crud_and_validation` — CRUD `/api/v1/relation-types`, создание пользовательского типа и использование в рёбрах, запрет дубля кода/сужения правил при существующих связях/удаления системного или используемого типа, особые пары `allowed_pairs`.
 
-### `tests/test_providers.py` (11)
+### `tests/test_providers.py` (12)
 
 Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client`; фикстуры повторяют ответы TMDB (включая пустую часть коллекции «Моана 3» без даты), Open Library, Google Books, MusicBrainz (включая `member of band`), iTunes, Deezer и OMDb, PNG-обложка генерируется Pillow.
 
@@ -62,8 +63,9 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_provider_retry_after_backoff_and_errors` — `_get_json`: `Retry-After` числом и HTTP-датой, 5xx с экспоненциальным backoff, лимит попыток и 30 с, таймауты, сетевые ошибки, 404/400 без повторов, парсинг `parse_retry_after`.
 - `test_provider_search_api_and_apply_endpoint` — `/providers`, `/providers/search`, `/providers/apply`, `/providers/enrich` (задание), `/providers/load-episodes` и `/providers/load-episodes/async`, OMDb-рейтинги.
 - `test_import_batch_dry_run_commit_idempotent_and_resolve` — `dry_run` ничего не пишет, commit создаёт, повторный импорт обновляет, `/import/resolve`, пакетный endpoint и фоновое задание `import_batch`.
+- `test_music_cover_fallback_providers_and_import` — выбор обложки Deezer с проверкой исполнителя/названия, фолбэк iTunes (`C-4`/`C4`), импорт альбома с 404 Cover Art Archive и сохранением обложки Deezer + копированием песне, `ensure_music_cover` для отдельной песни.
 
-### `tests/test_web.py` (14)
+### `tests/test_web.py` (18)
 
 - `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`), статика, 404.
 - `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование, ошибки валидации.
@@ -74,12 +76,16 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_web_lists_categories_and_stats` — создание/переименование/удаление списков, даты членства, категории, статистика и ссылки на поиск.
 - `test_web_search_filters_fuzzy_and_pagination` — поиск через UI, фильтры, сортировки, пагинация.
 - `test_web_merge_route` — объединение дублей из UI.
-- `test_web_header_and_relation_order` — пункты меню «Фильмы/Клипы» и «Коллекции», шестерёнка настроек, единый порядок групп связей (связанные, режиссёры, актёры) в ленивом партиале.
+- `test_web_header_and_relation_order` — выпадающее меню «Видео» (`group=films|series|cartoons|anime|clips`), «Коллекции», шестерёнка с «Заданиями»/«Категориями», единый порядок групп связей (связанные, режиссёры, актёры) в полном партиале.
 - `test_web_import_htmx_bulk_and_franchise` — поиск коллекций TMDB для категории «Коллекция», HTMX-импорт без перехода на карточку (ссылка в новом окне), массовый импорт отмеченных чекбоксов заданием `import_batch`, опрос `/jobs/{id}/status`, локальные обложки персон.
 - `test_web_artist_album_search_and_bulk_load` — карточка исполнителя: поиск альбомов (`/artist-releases`), загрузка выбранных альбомов с треками (`/load-releases` → `import_batch`), статус задания со ссылками.
 - `test_web_settings_hub_relations_and_providers` — хаб настроек, `/settings/relations` (фильтры, создание/ошибки/редактирование/удаление связи), `/settings/providers` (статус ключей без раскрытия значения, «без ключа»/«задана»), `/settings/interface`.
-- `test_web_artist_members_clip_card_and_lazy_relations` — блок «Состав» исполнителя (`member_of` с ролями/годами), обратная сторона у персоны, карточка клипа (`release_date`, длительность, жанры, превью, `performed_by`), ленивые связи и 404 партиала.
-- В `test_web_entity_card_actions` проверяются: блок «Загрузить обложку» сразу под постером (выше рейтинга), списки одной строкой с tooltip даты и без формы даты в карточке (даты редактируются только на странице списка), отсутствие групп связей в первичном HTML карточки.
+- `test_web_artist_members_clip_card_and_lazy_relations` — блок «Состав» исполнителя (`member_of` с ролями/годами), обратная сторона у персоны, карточка клипа (`release_date`, длительность, жанры, отсутствие `preview_url` в HTML при сохранении в `meta`, inline-редактирование описания, `performed_by`), ленивые связи и 404 партиала.
+- `test_web_relation_types_page` — страница `/settings/relation-types`: создание/редактирование/удаление типа через формы, ошибки валидации.
+- `test_web_group_search_no_descriptions_and_alt_titles` — фильтры меню `group=films|series|cartoons|anime|clips` (UI и API), отсутствие описаний в плитках выдачи, альтернативные названия под `<details>`.
+- `test_web_lazy_relation_groups_load_separately` — отдельные спойлеры по типам связей, отсутствие имён соседей и datalist в основном HTML, независимая загрузка только выбранной группы, 400 при неверном направлении.
+- `test_web_artist_members_search_and_bulk_load` — поиск состава (`/artist-members`), чекбоксы и пометка «уже в базе», загрузка выбранных (`/load-members` → задание `load_members`), переиспользование персоны, связи `member_of` с ролями, повторная загрузка без дублей.
+- В `test_web_entity_card_actions` проверяются: блок «Загрузить обложку» сразу под постером (выше рейтинга), списки одной строкой с tooltip даты и без формы даты в карточке (даты редактируются только на странице списка), отсутствие групп связей и datalist в первичном HTML карточки, ленивая форма добавления связи, блок «Описание» с inline-формой.
 
 ## CI
 
@@ -107,7 +113,7 @@ docker compose -p dwmb-smoke logs migrate
 docker compose -p dwmb-smoke down -v
 ```
 
-Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `c7a1e4f2b9d0`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB v0.2"}`.
+Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `e4b7c2a9d1f3`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB v0.2"}`.
 
 ## Нагрузочный тест
 

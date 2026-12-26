@@ -117,6 +117,7 @@ async def test_web_pages_and_not_found(client: AsyncClient) -> None:
         ("/import", "Импорт и обогащение"),
         ("/settings", "Настройки"),
         ("/settings/relations", "Связи"),
+        ("/settings/relation-types", "Типы связей"),
         ("/settings/providers", "Провайдеры"),
         ("/settings/interface", "Интерфейс"),
     ]
@@ -303,14 +304,22 @@ async def test_web_entity_card_actions(client: AsyncClient) -> None:
     assert "Без оценки" in html
     assert "Сущность пока не входит ни в один список." in html
     assert "Рецензий пока нет." in html
-    # Блок связей скрыт под спойлером и подгружается HTMX только при открытии.
-    assert f'hx-get="/entity/{film_id}/relations"' in html
+    # Связи скрыты под спойлерами по типам и подгружаются HTMX только при открытии.
+    assert "Связей пока нет." in html
+    assert f'hx-get="/entity/{film_id}/relation-form"' in html
     assert 'hx-trigger="toggle once"' in html
-    assert "Добавить связь" not in html
+    assert f'action="/entity/{film_id}/relations"' not in html
     assert "Добавить связь" in await _relations(client, film_id)
+    form_partial = await client.get(f"/entity/{film_id}/relation-form")
+    assert f'action="/entity/{film_id}/relations"' in form_partial.text
+    # Блок «Описание» доступен для редактирования и при пустом описании.
+    assert "Редактировать описание" in html
+    assert f'action="/entity/{film_id}/description"' in html
     # Блок загрузки обложки — сразу под постером, выше рейтинга.
     assert html.index('class="entity-poster"') < html.index("Загрузить обложку") < html.index("rating-box")
-    assert f"Довод (2020) — #{other_id}" in html  # подсказки datalist
+    assert "Довод (2020)" not in html  # подсказки datalist загружаются только с формой связи
+    form_partial_before = await client.get(f"/entity/{film_id}/relation-form")
+    assert f"Довод (2020) — #{other_id}" in form_partial_before.text
 
     # ---- Оценка ----
     rating = await _post(client, f"/entity/{film_id}/rating", {"score": "9"})
@@ -487,7 +496,15 @@ async def test_web_entity_card_actions(client: AsyncClient) -> None:
     relation_location = _location(relation_response)
     assert _query(relation_location).get("notice") == "Связь добавлена"
     with_relation = await client.get(relation_location)
-    assert f'hx-get="/entity/{film_id}/relations"' in with_relation.text
+    assert f"/entity/{film_id}/relations?direction=out&amp;relation_type=starring" in with_relation.text
+    assert 'hx-trigger="toggle once"' in with_relation.text
+    group_html = (
+        await client.get(
+            f"/entity/{film_id}/relations",
+            params={"direction": "out", "relation_type": "starring"},
+        )
+    ).text
+    assert "В ролях" in group_html and "роль: Дом Кобб" in group_html
     film_relations_html = await _relations(client, film_id)
     assert "В ролях" in film_relations_html
     assert "роль: Дом Кобб" in film_relations_html
@@ -688,7 +705,9 @@ async def test_web_music_cards(client: AsyncClient) -> None:
     assert "4:25" in html
     assert "The Game of Love" in html
     assert "5:22" in html
-    assert "Daft Punk" in html
+    assert "Daft Punk" not in html  # связи подгружаются отдельным спойлером
+    album_relations_html = await _relations(client, album1["id"])
+    assert "Daft Punk" in album_relations_html
     assert "Франция" not in html  # страны артиста не относятся к альбому
     first_idx = html.index("Give Life Back to Music")
     second_idx = html.index("The Game of Love")
@@ -717,8 +736,10 @@ async def test_web_music_cards(client: AsyncClient) -> None:
     song_card = await client.get(f"/entity/{song1['id']}")
     assert song_card.status_code == 200
     song_html = song_card.text
-    assert f'hx-get="/entity/{song1["id"]}/relations"' in song_html
-    assert "Входит в" not in song_html
+    assert f"/entity/{song1['id']}/relations?direction=in&amp;relation_type=contains" in song_html
+    assert "Входит в" in song_html  # заголовок спойлера группы
+    assert f'href="/entity/{album1["id"]}"' not in song_html
+    assert "Random Access Memories" not in song_html
     song_relations = await _relations(client, song1["id"])
     assert "Входит в" in song_relations
     assert f'href="/entity/{album1["id"]}"' in song_relations
@@ -1693,11 +1714,16 @@ async def test_web_merge_route(client: AsyncClient) -> None:
 
 async def test_web_header_and_relation_order(client: AsyncClient) -> None:
     html = (await client.get("/search?section=video")).text
-    assert 'href="/search?section=video">Фильмы/Клипы</a>' in html
-    assert ">Фильмы и клипы</a>" not in html
+    assert 'href="/search?group=films">Фильмы</a>' in html
+    assert 'href="/search?group=cartoons">Мультфильмы</a>' in html
+    assert 'href="/search?group=anime">Аниме</a>' in html
+    assert 'href="/search?group=clips">Клипы</a>' in html
+    assert 'href="/search?group=series">Сериалы</a>' in html
     assert 'href="/search?section=groups">Коллекции</a>' in html
     assert "navbar-brand" not in html
     assert 'href="/settings"' in html and "⚙" in html
+    assert 'href="/jobs">Задания</a>' in html
+    assert 'href="/categories">Категории</a>' in html
     assert "DWMB v0.2 — локальная медиатека" in html  # название осталось в футере
 
     director = await _create(client, category="person", title="Режиссёр")
@@ -2084,7 +2110,8 @@ async def test_web_artist_members_clip_card_and_lazy_relations(client: AsyncClie
     assert "Изменить в настройках" in artist_html
     # Участники не дублируются в ленивом блоке общих связей.
     artist_relations = await _relations(client, artist["id"])
-    assert "Рустем Булатов" not in artist_relations
+    assert f'href="/entity/{member["id"]}"' not in artist_relations
+    assert "Входит в состав" not in artist_relations
 
     member_relations = await _relations(client, member["id"])
     assert "Входит в состав" in member_relations
@@ -2110,7 +2137,23 @@ async def test_web_artist_members_clip_card_and_lazy_relations(client: AsyncClie
     assert "2020-06-08" in clip_html
     assert "218" in clip_html
     assert "рок" in clip_html
-    assert "https://example.invalid/preview.mp4" in clip_html
+    assert "https://example.invalid/preview.mp4" not in clip_html
+    assert "Описание" in clip_html
+    assert "Описание пока не заполнено" in clip_html
+    assert f'action="/entity/{clip["id"]}/description"' in clip_html
+    clip_detail = await _detail(client, clip["id"])
+    assert clip_detail["meta"]["preview_url"] == "https://example.invalid/preview.mp4"
+
+    # Описание клипа редактируется прямо в карточке (в том числе пустое).
+    saved = await _post(
+        client,
+        f"/entity/{clip['id']}/description",
+        {"next": f"/entity/{clip['id']}", "description": "История создания клипа."},
+    )
+    assert _query(_location(saved)).get("notice") == "Описание сохранено"
+    clip_after = await client.get(f"/entity/{clip['id']}")
+    assert "История создания клипа." in clip_after.text
+    assert (await _detail(client, clip["id"]))["description"] == "История создания клипа."
 
     await _relate(client, clip["id"], "performed_by", artist["id"])
     clip_relations = await _relations(client, clip["id"])
@@ -2121,3 +2164,241 @@ async def test_web_artist_members_clip_card_and_lazy_relations(client: AsyncClie
     missing = await client.get("/entity/99999/relations")
     assert missing.status_code == 404
     assert "Сущность не найдена" in missing.text
+
+
+async def test_web_relation_types_page(client: AsyncClient) -> None:
+    page = await client.get("/settings/relation-types")
+    assert page.status_code == 200
+    assert "Типы связей" in page.text
+    assert "содержит" in page.text and "в ролях" in page.text
+    assert "Новый тип связи" in page.text
+
+    created = await _post(
+        client,
+        "/settings/relation-types",
+        {
+            "code": "inspired_by",
+            "forward_label": "вдохновлён",
+            "reverse_label": "вдохновил",
+            "description": "Творческое влияние",
+            "sort_order": "25",
+            "allowed_from": ["movie"],
+            "allowed_to": ["book", "movie"],
+            "pairs_present": "1",
+        },
+    )
+    assert _query(_location(created)).get("notice") == "Тип связи создан"
+    after_create = await client.get("/settings/relation-types")
+    assert "вдохновлён" in after_create.text
+    assert "inspired_by" in after_create.text
+
+    types = (await client.get("/api/v1/relation-types")).json()
+    custom = next(item for item in types if item["code"] == "inspired_by")
+    assert custom["allowed_from"] == ["movie"]
+    assert custom["allowed_to"] == ["book", "movie"]
+    assert custom["sort_order"] == 25
+
+    edited = await _post(
+        client,
+        f"/settings/relation-types/{custom['id']}/edit",
+        {
+            "forward_label": "черпает вдохновение из",
+            "reverse_label": "вдохновил",
+            "allowed_from": ["movie", "series"],
+            "allowed_to": ["book"],
+            "sort_order": "26",
+        },
+    )
+    assert _query(_location(edited)).get("notice") == "Тип связи обновлён"
+    changed = next(
+        item for item in (await client.get("/api/v1/relation-types")).json() if item["id"] == custom["id"]
+    )
+    assert changed["forward_label"] == "черпает вдохновение из"
+    assert changed["allowed_from"] == ["movie", "series"]
+    assert changed["allowed_to"] == ["book"]
+
+    deleted = await _post(client, f"/settings/relation-types/{custom['id']}/delete")
+    assert _query(_location(deleted)).get("notice") == "Тип связи удалён"
+    assert all(item["code"] != "inspired_by" for item in (await client.get("/api/v1/relation-types")).json())
+    bad = await _post(client, "/settings/relation-types", {"forward_label": "", "reverse_label": ""})
+    assert "Укажите прямую и обратную подписи" in _query(_location(bad)).get("error", "")
+
+
+async def test_web_group_search_no_descriptions_and_alt_titles(client: AsyncClient) -> None:
+    film = await _create(
+        client,
+        category="film",
+        title="Фильм-А",
+        description="УНИКАЛЬНОЕ_ОПИСАНИЕ_ФИЛЬМА",
+        titles=[{"title": "Original Film", "language_code": "en"}],
+    )
+    series = await _create(client, category="series", title="Сериал-Б")
+    cartoon = await _create(client, category="cartoon", title="Мульт-В")
+    anime = await _create(client, category="anime-film", title="Аниме-Г")
+    clip = await _create(client, category="clip", title="Клип-Д")
+
+    expectations = [
+        ("films", film["title"], [series["title"], cartoon["title"], anime["title"], clip["title"]]),
+        ("series", series["title"], [film["title"], cartoon["title"]]),
+        ("cartoons", cartoon["title"], [film["title"], anime["title"], clip["title"]]),
+        ("anime", anime["title"], [film["title"], cartoon["title"], clip["title"]]),
+        ("clips", clip["title"], [film["title"], cartoon["title"], anime["title"]]),
+    ]
+    for group, included, excluded in expectations:
+        response = await client.get("/search", params={"group": group})
+        assert response.status_code == 200
+        titles = _card_titles(response.text)
+        assert included in titles, (group, titles)
+        for excluded_title in excluded:
+            assert excluded_title not in titles, (group, excluded_title)
+        assert "media-card-desc" not in response.text
+        assert "УНИКАЛЬНОЕ_ОПИСАНИЕ_ФИЛЬМА" not in response.text
+
+    # API-фильтр по группе тоже поддерживается.
+    api_result = await client.get("/api/v1/search", params={"group": "cartoons"})
+    assert api_result.status_code == 200
+    assert {item["id"] for item in api_result.json()["items"]} == {cartoon["id"]}
+
+    card = await client.get(f"/entity/{film['id']}")
+    assert card.status_code == 200
+    assert '<details class="alt-titles-spoiler">' in card.text
+    assert "Другие названия" in card.text
+    assert "Original Film" in card.text
+
+
+async def test_web_lazy_relation_groups_load_separately(client: AsyncClient) -> None:
+    person = await _create(client, category="person", title="Главный режиссёр")
+    directed_titles = ["Режиссёрский фильм 1", "Режиссёрский фильм 2"]
+    acting_titles = ["Актёрский фильм 1", "Актёрский фильм 2", "Актёрский фильм 3"]
+    for title in directed_titles:
+        film = await _create(client, category="film", title=title, force=True)
+        await _relate(client, film["id"], "directed_by", person["id"])
+    for title in acting_titles:
+        film = await _create(client, category="film", title=title, force=True)
+        await _relate(client, film["id"], "starring", person["id"])
+
+    card = await client.get(f"/entity/{person['id']}")
+    assert card.status_code == 200
+    html = card.text
+    directed_url = f"/entity/{person['id']}/relations?direction=in&amp;relation_type=directed_by"
+    acting_url = f"/entity/{person['id']}/relations?direction=in&amp;relation_type=starring"
+    assert directed_url in html
+    assert acting_url in html
+    assert html.count('hx-trigger="toggle once"') >= 3  # две группы + форма добавления
+    # Имена связанных сущностей в карточку не попадают до открытия спойлера
+    # (даже подсказки datalist загружаются отдельно вместе с формой связи).
+    for title in [*directed_titles, *acting_titles]:
+        assert title not in html
+    form_html = (await client.get(f"/entity/{person['id']}/relation-form")).text
+    assert directed_titles[0] in form_html
+
+    directed = await client.get(
+        f"/entity/{person['id']}/relations",
+        params={"direction": "in", "relation_type": "directed_by"},
+    )
+    assert directed.status_code == 200
+    assert "Режиссёр" in directed.text
+    assert directed_titles[0] in directed.text and directed_titles[1] in directed.text
+    for title in acting_titles:
+        assert title not in directed.text
+
+    acting = await client.get(
+        f"/entity/{person['id']}/relations",
+        params={"direction": "in", "relation_type": "starring"},
+    )
+    assert acting.status_code == 200
+    assert "Снимался в" in acting.text
+    for title in acting_titles:
+        assert title in acting.text
+    for title in directed_titles:
+        assert title not in acting.text
+
+    bad = await client.get(
+        f"/entity/{person['id']}/relations",
+        params={"direction": "sideways", "relation_type": "starring"},
+    )
+    assert bad.status_code == 400
+
+
+async def test_web_artist_members_search_and_bulk_load(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(MusicBrainzProvider, "min_interval", 0)
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    hx = {"HX-Request": "true"}
+    artist = await _create(
+        client,
+        category="artist",
+        title="Daft Punk",
+        external_ids=[{"provider": "musicbrainz", "external_id": "artist-1"}],
+    )
+    existing_person = await _create(
+        client,
+        category="person",
+        title="Thomas Bangalter",
+        external_ids=[{"provider": "musicbrainz", "external_id": "person-1"}],
+    )
+    artist_id = artist["id"]
+
+    card = await client.get(f"/entity/{artist_id}")
+    assert "Найти и загрузить состав группы" in card.text
+    assert f'hx-post="/entity/{artist_id}/artist-members"' in card.text
+
+    found = await _post(client, f"/entity/{artist_id}/artist-members", headers=hx)
+    assert found.status_code == 200
+    assert "<!doctype" not in found.text.lower()
+    assert "Thomas Bangalter" in found.text
+    assert "Guy-Manuel de Homem-Christo" in found.text
+    assert "musicbrainz|person-1|person|" in found.text
+    assert "musicbrainz|person-2|person|" in found.text
+    assert "уже в базе" in found.text
+
+    queued = await _post(
+        client,
+        f"/entity/{artist_id}/load-members",
+        {"selected": ["musicbrainz|person-1|person|", "musicbrainz|person-2|person|"]},
+        headers=hx,
+    )
+    assert queued.status_code == 200
+    assert "Загрузка состава группы" in queued.text
+    assert "выбрано: 2" in queued.text
+    job_match = re.search(r'hx-get="/jobs/(\d+)/status"', queued.text)
+    assert job_match
+    job_id = int(job_match.group(1))
+
+    finished = await _run_next_job(client, "load_members")
+    assert finished["status"] == "succeeded", finished
+    result = finished["result"]
+    assert result["created"] == 1
+    assert result["existing"] == 1
+    assert result["relations_created"] == 2
+
+    artist_detail = await _detail(client, artist_id)
+    members = {
+        rel["entity"]["title"]: rel
+        for rel in artist_detail["relations"]
+        if rel["relation_type"] == "member_of"
+    }
+    assert set(members) == {"Thomas Bangalter", "Guy-Manuel de Homem-Christo"}
+    assert members["Thomas Bangalter"]["entity"]["id"] == existing_person["id"]
+    assert members["Thomas Bangalter"]["attributes"]["roles"] == ["guitar"]
+    assert members["Guy-Manuel de Homem-Christo"]["attributes"]["roles"] == ["synthesizer"]
+
+    status_html = (await client.get(f"/jobs/{job_id}/status")).text
+    assert "succeeded" in status_html
+    assert "/entity/" in status_html
+    card_after = (await client.get(f"/entity/{artist_id}")).text
+    assert "Guy-Manuel de Homem-Christo" in card_after
+
+    # Повторная загрузка не создаёт дублей и связей.
+    again = await _post(
+        client,
+        f"/entity/{artist_id}/load-members",
+        {"selected": ["person-2"]},
+        headers=hx,
+    )
+    assert again.status_code == 200
+    finished_again = await _run_next_job(client, "load_members")
+    assert finished_again["result"]["created"] == 0
+    assert finished_again["result"]["existing"] == 1
+    assert finished_again["result"]["relations_existing"] == 1

@@ -24,6 +24,20 @@ def _image_url(path: str | None) -> str | None:
     return f"{TMDB_IMAGE_BASE}{path}" if path else None
 
 
+def _keywords(data: dict[str, Any], limit: int = 20) -> list[str]:
+    """Ключевые слова TMDB: у фильма блок keywords.keywords, у сериала keywords.results."""
+    block = data.get("keywords")
+    items: Any = block
+    if isinstance(block, dict):
+        items = block.get("keywords")
+        if not isinstance(items, list):
+            items = block.get("results")
+    if not isinstance(items, list):
+        return []
+    names = [str(item.get("name") or "") for item in items if isinstance(item, dict)]
+    return dedupe_strings(names)[:limit]
+
+
 class TmdbProvider(Provider):
     name = "tmdb"
     requires_key = True
@@ -159,7 +173,10 @@ class TmdbProvider(Provider):
     async def _fetch_movie(self, movie_id: str) -> ProviderPayload:
         data = await self._request(
             f"/movie/{movie_id}",
-            params={"language": "ru-RU", "append_to_response": "credits,alternative_titles,external_ids"},
+            params={
+                "language": "ru-RU",
+                "append_to_response": "credits,alternative_titles,external_ids,keywords",
+            },
         )
         title = data.get("title") or data.get("original_title") or f"TMDB {movie_id}"
         original = data.get("original_title")
@@ -183,6 +200,7 @@ class TmdbProvider(Provider):
         studios = dedupe_strings([c.get("name", "") for c in data.get("production_companies") or []])
         meta: dict[str, Any] = {
             "genres": genres,
+            "keywords": _keywords(data),
             "countries": countries,
             "languages": languages,
             "runtime_minutes": data.get("runtime") or None,
@@ -225,7 +243,10 @@ class TmdbProvider(Provider):
     async def _fetch_tv(self, tv_id: str) -> ProviderPayload:
         data = await self._request(
             f"/tv/{tv_id}",
-            params={"language": "ru-RU", "append_to_response": "credits,alternative_titles,external_ids"},
+            params={
+                "language": "ru-RU",
+                "append_to_response": "credits,alternative_titles,external_ids,keywords",
+            },
         )
         title = data.get("name") or data.get("original_name") or f"TMDB {tv_id}"
         original = data.get("original_name")
@@ -250,6 +271,7 @@ class TmdbProvider(Provider):
         runtimes = data.get("episode_run_time") or []
         meta: dict[str, Any] = {
             "genres": genres,
+            "keywords": _keywords(data),
             "countries": countries,
             "languages": languages,
             "seasons_count": data.get("number_of_seasons"),

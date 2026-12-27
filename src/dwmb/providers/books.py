@@ -71,7 +71,17 @@ class OpenLibraryProvider(Provider):
         description = (description or "").strip() or None
         subjects = dedupe_strings([s for s in data.get("subjects") or [] if isinstance(s, str)])
         genres = subjects[:25]
+        keywords = dedupe_strings(
+            [
+                item
+                for key in ("subject_places", "subject_people", "subject_times")
+                for item in data.get(key) or []
+                if isinstance(item, str)
+            ]
+        )[:20]
         meta: dict[str, Any] = {"genres": genres}
+        if keywords:
+            meta["keywords"] = keywords
         first_date = data.get("first_publish_date")
         if first_date:
             meta["release_date"] = str(first_date)

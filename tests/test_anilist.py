@@ -43,6 +43,12 @@ FETCH_MEDIA: dict[str, Any] = {
     **SEARCH_MEDIA,
     "duration": 4,
     "endDate": {"year": 2015, "month": 12, "day": 27},
+    "tags": [
+        {"name": "Short", "rank": 50, "isGeneralSpoiler": False, "isMediaSpoiler": False},
+        {"name": "Spoiler", "rank": 95, "isGeneralSpoiler": False, "isMediaSpoiler": True},
+        {"name": "Horror", "rank": 90, "isGeneralSpoiler": False, "isMediaSpoiler": False},
+        {"name": "Supernatural", "rank": 70, "isGeneralSpoiler": False, "isMediaSpoiler": False},
+    ],
     "staff": {
         "edges": [
             {
@@ -134,6 +140,8 @@ async def test_anilist_provider_search_and_fetch() -> None:
             for item in payload.external_ids
         )
         assert payload.meta["anilist_format"] == "TV_SHORT"
+        assert payload.meta["genres"] == ["Horror"]
+        assert payload.meta["keywords"] == ["Supernatural", "Short"]
         assert payload.meta["episodes_count"] == 13
         assert payload.meta["external_ratings"] == ["AniList: 70/100"]
         relations = {(rel.relation_type, rel.title) for rel in payload.related}
@@ -230,4 +238,5 @@ async def test_refresh_falls_back_to_anilist_with_exact_year(
         ext["provider"] == "anilist" and ext["external_id"] == "anilist:9001"
         for ext in detail["external_ids"]
     )
+    assert detail["meta"]["keywords"] == ["Supernatural", "Short"]
     assert any(rel["relation_type"] == "directed_by" for rel in detail["relations"])

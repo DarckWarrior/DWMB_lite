@@ -168,17 +168,19 @@
 
 | Шаблон | Раздел по умолчанию | Поля `meta` (`TEMPLATE_FIELDS`) |
 |---|---|---|
-| `movie` | video | `genres`, `countries`, `languages`, `runtime_minutes`, `studio`, `age_rating`, `release_date` |
-| `series` | video | `genres`, `countries`, `languages`, `seasons_count`, `episodes_count`, `status`, `network`, `runtime_minutes` |
+| `movie` | video | `genres`, `keywords`, `countries`, `languages`, `runtime_minutes`, `studio`, `age_rating`, `release_date` |
+| `series` | video | `genres`, `keywords`, `countries`, `languages`, `seasons_count`, `episodes_count`, `status`, `network`, `runtime_minutes` |
 | `episode` | video | `season_number`, `episode_number`, `air_date`, `runtime_minutes` |
-| `clip` | video | `genres`, `release_date`, `duration_seconds` (+ `preview_url` из iTunes хранится в `meta`, но в карточке не выводится) |
-| `book` | books | `genres`, `pages`, `isbn`, `publisher`, `language` |
+| `clip` | video | `genres`, `keywords`, `release_date`, `duration_seconds` (+ `preview_url` из iTunes хранится в `meta`, но в карточке не выводится) |
+| `book` | books | `genres`, `keywords`, `pages`, `isbn`, `publisher`, `language` |
 | `audiobook` | books | `duration_minutes`, `publisher`, `language`, `isbn` |
-| `artist` | music | `genres`, `countries`, `years_active`, `disambiguation` |
-| `album` | music | `genres`, `release_date`, `label`, `album_type`, `track_count`, `duration_minutes` |
-| `song` | music | `duration_seconds`, `genres` |
+| `artist` | music | `genres`, `keywords`, `countries`, `years_active`, `disambiguation` |
+| `album` | music | `genres`, `keywords`, `release_date`, `label`, `album_type`, `track_count`, `duration_minutes` |
+| `song` | music | `duration_seconds`, `genres`, `keywords` |
 | `person` | people | `original_name`, `birth_date`, `death_date`, `countries`, `occupations` |
-| `franchise` | groups | `genres`, `countries` (отображается как «Коллекция») |
+| `franchise` | groups | `genres`, `keywords`, `countries` (отображается как «Коллекция») |
+
+`genres` и `keywords` — списки строк в `meta` (текстовое представление через запятую в карточке и форме редактирования; отдельной таблицы и фильтра по ключевым словам нет). Значения `meta` входят в поисковый документ, поэтому ключевые слова находятся полнотекстовым поиском.
 
 Дополнительные ключи `meta` (вне шаблона) сохраняются и показываются в блоке «Прочее» карточки; форма редактирования позволяет задать их через JSON-поле «Дополнительные поля». Внешние рейтинги хранятся в `meta.ratings` (словарь провайдеров) и `meta.imdb_rating` / `imdb_votes` / `metascore` / `ratings`.
 
@@ -236,7 +238,7 @@
 - `contains` (коллекция → произведение): `position` задаёт порядок в секции «Состав».
 - `contains` (коллекция → клип): `position` — порядок в составе коллекции.
 - `member_of` (исполнитель → персона, состав группы): `{"roles": ["lead vocals", "guitar"], "begin": "1993-01-01", "end": null, "ended": false}` — роли из MusicBrainz (`attributes`), годы начала/окончания участия и флаг завершения (необязательны).
-- `clip` (`meta`): `genres` (список), `release_date` (`YYYY-MM-DD`), `duration_seconds` (int), `preview_url` (ссылка на видео iTunes).
+- `clip` (`meta`): `genres` (список), `keywords` (список), `release_date` (`YYYY-MM-DD`), `duration_seconds` (int), `preview_url` (ссылка на видео iTunes).
 - `starring`: `{"character": "имя персонажа"}`.
 - `follows` / `spin_off_of` / `adaptation_of`: могут содержать `note`.
 

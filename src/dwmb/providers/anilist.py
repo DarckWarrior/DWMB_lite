@@ -55,6 +55,7 @@ query ($id: Int) {
     duration
     description(asHtml: false)
     genres
+    tags { name rank isGeneralSpoiler isMediaSpoiler }
     averageScore
     popularity
     coverImage { extraLarge large }
@@ -131,6 +132,26 @@ def _start_date(data: dict[str, Any]) -> str | None:
 
 def _format_template(value: Any) -> str:
     return _FORMAT_TEMPLATE.get(str(value or "").upper(), "series")
+
+
+def _keywords(data: dict[str, Any], *, exclude: list[str] | None = None, limit: int = 20) -> list[str]:
+    """Теги AniList как ключевые слова: без спойлеров и повторов жанров, по убыванию ранга."""
+    entries: list[tuple[int, str]] = []
+    seen: set[str] = {name.casefold() for name in (exclude or [])}
+    for tag in data.get("tags") or []:
+        if not isinstance(tag, dict):
+            continue
+        if tag.get("isMediaSpoiler") or tag.get("isGeneralSpoiler"):
+            continue
+        name = str(tag.get("name") or "").strip()
+        if not name or name.casefold() in seen:
+            continue
+        seen.add(name.casefold())
+        rank = tag.get("rank")
+        rank_value = int(rank) if isinstance(rank, int | float) else 0
+        entries.append((rank_value, name))
+    entries.sort(key=lambda item: item[0], reverse=True)
+    return [name for _, name in entries[:limit]]
 
 
 def _title_variants(data: dict[str, Any]) -> list[str]:
@@ -279,6 +300,7 @@ class AniListProvider(Provider):
         genres = dedupe_strings([str(item) for item in (media.get("genres") or []) if item])
         meta: dict[str, Any] = {
             "genres": genres,
+            "keywords": _keywords(media, exclude=genres),
             "anilist_format": media.get("format"),
         }
         episodes = media.get("episodes")

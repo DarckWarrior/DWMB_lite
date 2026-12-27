@@ -33,6 +33,7 @@ MOVIE_DATA: dict[str, Any] = {
     "vote_count": 100,
     "runtime": 95,
     "genres": [{"name": "Аниме"}],
+    "keywords": {"keywords": [{"name": "test keyword"}]},
     "production_countries": [{"name": "Япония"}],
     "spoken_languages": [{"english_name": "Japanese"}],
     "production_companies": [{"name": "Test Studio"}],
@@ -183,6 +184,8 @@ async def test_refresh_missing_posters_and_relations_via_api(
 
     detail = (await client.get(f"/api/v1/entities/{film['id']}")).json()
     assert detail["poster_path"]
+    assert detail["meta"]["genres"] == ["Аниме"]
+    assert detail["meta"]["keywords"] == ["test keyword"]
     assert (settings.media_dir / detail["poster_path"]).read_bytes() == PNG_DATA
     assert any(
         item["provider"] == "tmdb" and item["external_id"] == "movie:777" for item in detail["external_ids"]

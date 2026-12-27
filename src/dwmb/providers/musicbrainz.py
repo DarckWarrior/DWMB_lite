@@ -22,12 +22,28 @@ def _year_from_date(value: str | None) -> int | None:
     return safe_year(value) if value else None
 
 
+def _named_items(items: Any, limit: int, *, exclude: set[str] | None = None) -> list[str]:
+    entries = [
+        item for item in (items or []) if isinstance(item, dict) and str(item.get("name") or "").strip()
+    ]
+    entries.sort(key=lambda item: int(item.get("count") or 0), reverse=True)
+    names = dedupe_strings([str(item["name"]) for item in entries])
+    if exclude:
+        names = [name for name in names if name.casefold() not in exclude]
+    return names[:limit]
+
+
 def _genres(entity: dict[str, Any], limit: int = 12) -> list[str]:
-    items = [g for g in (entity.get("genres") or []) if g.get("name")]
-    if not items:
-        items = [t for t in (entity.get("tags") or []) if t.get("name")]
-    items.sort(key=lambda g: int(g.get("count") or 0), reverse=True)
-    return dedupe_strings([str(g["name"]) for g in items])[:limit]
+    genres = _named_items(entity.get("genres"), limit)
+    if genres:
+        return genres
+    return _named_items(entity.get("tags"), limit)
+
+
+def _keywords(entity: dict[str, Any], *, genres: list[str] | None = None, limit: int = 15) -> list[str]:
+    """Свободные теги MusicBrainz как ключевые слова (без повторов жанров)."""
+    excluded = {name.casefold() for name in (genres if genres is not None else _genres(entity, 50))}
+    return _named_items(entity.get("tags"), limit, exclude=excluded)
 
 
 class MusicBrainzProvider(Provider):
@@ -275,8 +291,10 @@ class MusicBrainzProvider(Provider):
         begin = _year_from_date(lifespan.get("begin"))
         end = _year_from_date(lifespan.get("end"))
         years_active = f"{begin or '?'}–{end or 'н. в.'}" if begin or end else None
+        genres = _genres(data)
         meta: dict[str, Any] = {
-            "genres": _genres(data),
+            "genres": genres,
+            "keywords": _keywords(data, genres=genres),
             "disambiguation": data.get("disambiguation") or None,
             "years_active": years_active,
             "artist_type": data.get("type") or None,
@@ -308,8 +326,10 @@ class MusicBrainzProvider(Provider):
         lifespan = data.get("life-span") or {}
         birth_date = str(lifespan.get("begin") or "").strip() or None
         death_date = str(lifespan.get("end") or "").strip() or None
+        genres = _genres(data)
         meta: dict[str, Any] = {
-            "genres": _genres(data),
+            "genres": genres,
+            "keywords": _keywords(data, genres=genres),
             "disambiguation": data.get("disambiguation") or None,
             "birth_date": birth_date,
             "death_date": death_date,
@@ -344,8 +364,7 @@ class MusicBrainzProvider(Provider):
         date_text = data.get("date") or group.get("first-release-date")
         year = _year_from_date(date_text)
         genres = _genres(data) or _genres(group)
-        if not genres:
-            genres = _genres(data.get("release-group") or {})
+        keywords = _keywords(data, genres=genres) or _keywords(group, genres=genres)
         relations: list[RelatedEntity] = []
         credit = data.get("artist-credit") or []
         relations.extend(self._artist_relations(credit))
@@ -403,6 +422,7 @@ class MusicBrainzProvider(Provider):
         )
         meta: dict[str, Any] = {
             "genres": genres,
+            "keywords": keywords,
             "release_date": date_text or None,
             "label": ", ".join(label_names) if label_names else None,
             "album_type": album_type,
@@ -440,8 +460,10 @@ class MusicBrainzProvider(Provider):
         credit = data.get("artist-credit") or []
         relations = self._artist_relations(credit)
         releases = data.get("releases") or []
+        genres = _genres(data)
         meta: dict[str, Any] = {
-            "genres": _genres(data),
+            "genres": genres,
+            "keywords": _keywords(data, genres=genres),
             "duration_seconds": round(int(length) / 1000) if length else None,
             "appears_on": dedupe_strings([r.get("title") or "" for r in releases])[:10] or None,
             "isrcs": data.get("isrcs") or None,

@@ -55,6 +55,12 @@ MOVIE = {
     "vote_count": 36000,
     "runtime": 148,
     "genres": [{"name": "Боевик"}, {"name": "Фантастика"}],
+    "keywords": {
+        "keywords": [
+            {"id": 1, "name": "dreams"},
+            {"id": 2, "name": "heist"},
+        ]
+    },
     "production_countries": [{"name": "США"}, {"name": "Великобритания"}],
     "spoken_languages": [{"english_name": "English"}],
     "production_companies": [{"name": "Warner Bros."}],
@@ -112,6 +118,7 @@ TV = {
     "number_of_episodes": 62,
     "episode_run_time": [47],
     "genres": [{"name": "Драма"}, {"name": "Криминал"}],
+    "keywords": {"results": [{"id": 3, "name": "drug dealer"}, {"id": 4, "name": "cancer"}]},
     "origin_country": ["US"],
     "spoken_languages": [{"english_name": "English"}],
     "networks": [{"name": "AMC"}],
@@ -384,6 +391,11 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                     "type": "Group",
                     "country": "FR",
                     "life-span": {"begin": "1993-01-01"},
+                    "genres": [{"name": "electronic", "count": 3}],
+                    "tags": [
+                        {"name": "electronic", "count": 4},
+                        {"name": "french house", "count": 2},
+                    ],
                     "relations": [
                         {
                             "type": "member of band",
@@ -500,6 +512,11 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                     ],
                     "release-group": {"id": "group-1", "primary-type": "Album", "secondary-types": []},
                     "genres": [{"name": "electronic", "count": 3}, {"name": "funk", "count": 1}],
+                    "tags": [
+                        {"name": "electronic", "count": 5},
+                        {"name": "french house", "count": 2},
+                        {"name": "Grammy", "count": 1},
+                    ],
                     "label-info": [{"label": {"name": "Columbia"}}],
                     "media": [
                         {
@@ -613,6 +630,9 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                     "title": "1984",
                     "description": {"value": "Роман-антиутопия."},
                     "subjects": ["Dystopia", "Totalitarianism", "Science fiction"],
+                    "subject_places": ["London"],
+                    "subject_people": ["Winston Smith"],
+                    "subject_times": ["1984"],
                     "covers": [42],
                     "first_publish_date": "1949",
                     "authors": [{"author": {"key": "/authors/OL1A"}}],
@@ -672,6 +692,7 @@ async def test_tmdb_provider_mapping() -> None:
         assert movie.year == 2010
         assert movie.description and "Кобб" in movie.description
         assert movie.meta["genres"] == ["Боевик", "Фантастика"]
+        assert movie.meta["keywords"] == ["dreams", "heist"]
         assert movie.meta["runtime_minutes"] == 148
         assert movie.meta["countries"] == ["США", "Великобритания"]
         assert {e.provider for e in movie.external_ids} == {"tmdb", "imdb"}
@@ -686,6 +707,7 @@ async def test_tmdb_provider_mapping() -> None:
         assert tv.end_year == 2013
         assert tv.meta["seasons_count"] == 5
         assert tv.meta["network"] == "AMC"
+        assert tv.meta["keywords"] == ["drug dealer", "cancer"]
         assert any(rel.relation_type == "written_by" and rel.title == "Винс Гиллиган" for rel in tv.related)
 
         _, season, episodes = await provider.fetch_tv_season("tv:1396", 1)
@@ -715,6 +737,7 @@ async def test_apply_tmdb_creates_people_media_and_protects_manual(db_session: A
         assert detail.title == "Начало"
         assert detail.template == "movie"
         assert detail.meta["genres"] == ["Боевик", "Фантастика"]
+        assert detail.meta["keywords"] == ["dreams", "heist"]
         assert {e.provider for e in detail.external_ids} == {"tmdb", "imdb"}
         assert len(detail.media) == 1
         poster_path = settings.media_dir / detail.media[0].path
@@ -742,6 +765,7 @@ async def test_apply_tmdb_creates_people_media_and_protects_manual(db_session: A
         # Ручное значение защищено при fill_empty.
         entity.description = "Моё описание"
         entity.meta["genres"] = ["Мой жанр"]
+        entity.meta["keywords"] = ["ручное слово"]
         await db_session.commit()
         async with mock_client() as client2:
             _, report2 = await enrichment.apply_provider_item(
@@ -760,6 +784,7 @@ async def test_apply_tmdb_creates_people_media_and_protects_manual(db_session: A
         refreshed = await get_entity_detail(db_session, entity.id)
         assert refreshed.description == "Моё описание"
         assert refreshed.meta["genres"] == ["Мой жанр"]
+        assert refreshed.meta["keywords"] == ["ручное слово"]
 
         # overwrite заменяет описание и метаданные провайдера.
         async with mock_client() as client3:
@@ -776,6 +801,7 @@ async def test_apply_tmdb_creates_people_media_and_protects_manual(db_session: A
         overwritten = await get_entity_detail(db_session, entity.id)
         assert overwritten.description and "Кобб" in overwritten.description
         assert overwritten.meta["genres"] == ["Боевик", "Фантастика"]
+        assert overwritten.meta["keywords"] == ["dreams", "heist"]
         assert len(overwritten.media) == 1
 
 
@@ -901,6 +927,7 @@ async def test_apply_album_songs_artist_and_reuse(db_session: AsyncSession) -> N
     assert detail.title == "Random Access Memories"
     assert detail.year == 2013
     assert detail.meta["genres"] == ["electronic", "funk"]
+    assert detail.meta["keywords"] == ["french house", "Grammy"]
     assert detail.meta["label"] == "Columbia"
     assert detail.meta["track_count"] == 2
     assert detail.meta["duration_minutes"] == 10
@@ -986,6 +1013,7 @@ async def test_apply_book_and_enrich_with_google_books(db_session: AsyncSession)
     assert detail.title == "1984"
     assert detail.year == 1949
     assert detail.meta["genres"][:3] == ["Dystopia", "Totalitarianism", "Science fiction"]
+    assert detail.meta["keywords"] == ["London", "Winston Smith", "1984"]
     relations = {(r.relation_type, r.entity.title) for r in detail.relations}
     assert relations == {("authored_by", "Джордж Оруэлл")}
 
@@ -1019,6 +1047,7 @@ async def test_openlibrary_and_googlebooks_providers_mapping() -> None:
         assert book.title == "1984"
         assert book.year == 1949
         assert book.meta["genres"][0] == "Dystopia"
+        assert book.meta["keywords"] == ["London", "Winston Smith", "1984"]
         assert book.related[0].title == "Джордж Оруэлл"
         assert book.related[0].relation_type == "authored_by"
 
@@ -1039,6 +1068,8 @@ async def test_musicbrainz_provider_mapping() -> None:
         album = await mb.fetch("rel-1", template="album")
         assert album.template == "album"
         assert album.title == "Random Access Memories"
+        assert album.meta["genres"] == ["electronic", "funk"]
+        assert album.meta["keywords"] == ["french house", "Grammy"]
         assert album.meta["track_count"] == 2
         assert album.image_url and album.image_url.endswith("/rel-1/front-500")
         assert {r.template for r in album.related} == {"artist", "song"}
@@ -1046,6 +1077,8 @@ async def test_musicbrainz_provider_mapping() -> None:
         artist = await mb.fetch("artist-1", template="artist")
         assert artist.template == "artist"
         assert artist.title == "Daft Punk"
+        assert artist.meta["genres"] == ["electronic"]
+        assert artist.meta["keywords"] == ["french house"]
         members = [r for r in artist.related if r.relation_type == "member_of"]
         assert {m.title for m in members} == {"Thomas Bangalter", "Guy-Manuel de Homem-Christo"}
         assert all(m.template == "person" for m in members)

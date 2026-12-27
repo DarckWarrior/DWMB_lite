@@ -183,6 +183,7 @@ async def test_web_entity_create_duplicate_warning_and_edit(client: AsyncClient)
         "titles_text": "Inception | en\nНачало (ориг.)",
         "external_ids_text": "tmdb:movie:27205 | https://www.themoviedb.org/movie/27205",
         "meta__genres": "Фантастика, Боевик",
+        "meta__keywords": "мечта, ограбление",
         "meta__countries": "США; Великобритания",
         "meta__runtime_minutes": "148",
         "meta_extra": '{"tagline": "Твой разум — место преступления"}',
@@ -199,6 +200,8 @@ async def test_web_entity_create_duplicate_warning_and_edit(client: AsyncClient)
     assert "Кобб крадёт идеи из снов." in html
     assert "2010" in html
     assert "Фантастика, Боевик" in html
+    assert "Ключевые слова" in html
+    assert "мечта, ограбление" in html
     assert "США, Великобритания" in html
     assert "148" in html
     assert "Inception" in html
@@ -221,6 +224,7 @@ async def test_web_entity_create_duplicate_warning_and_edit(client: AsyncClient)
         }
     ]
     assert detail["meta"]["genres"] == ["Фантастика", "Боевик"]
+    assert detail["meta"]["keywords"] == ["мечта", "ограбление"]
     assert detail["meta"]["runtime_minutes"] == 148
     assert detail["meta"]["tagline"] == "Твой разум — место преступления"
 
@@ -248,6 +252,7 @@ async def test_web_entity_create_duplicate_warning_and_edit(client: AsyncClient)
     assert 'value="Начало"' in edit_form.text
     assert "tmdb:movie:27205" in edit_form.text
     assert "Фантастика, Боевик" in edit_form.text
+    assert "мечта, ограбление" in edit_form.text
     assert "tagline" in edit_form.text
 
     edit_data = {
@@ -260,6 +265,7 @@ async def test_web_entity_create_duplicate_warning_and_edit(client: AsyncClient)
         "titles_text": "Inception | en",
         "external_ids_text": "tmdb:movie:27205",
         "meta__genres": "Драма",
+        "meta__keywords": "сон",
         "meta__countries": "",
         "meta__runtime_minutes": "149",
         "meta_extra": "",
@@ -270,6 +276,7 @@ async def test_web_entity_create_duplicate_warning_and_edit(client: AsyncClient)
     edited_card = await client.get(edit_location)
     assert "Новое описание." in edited_card.text
     assert "Драма" in edited_card.text
+    assert "сон" in edited_card.text
     assert "Фантастика" not in edited_card.text
     assert "Tagline" not in edited_card.text
     assert "149" in edited_card.text
@@ -277,7 +284,7 @@ async def test_web_entity_create_duplicate_warning_and_edit(client: AsyncClient)
     assert "148" not in edited_card.text
     detail = await _detail(client, entity_id)
     assert detail["description"] == "Новое описание."
-    assert detail["meta"] == {"genres": ["Драма"], "runtime_minutes": 149}
+    assert detail["meta"] == {"genres": ["Драма"], "keywords": ["сон"], "runtime_minutes": 149}
     assert [t["title"] for t in detail["titles"] if not t["is_primary"]] == ["Inception"]
 
     # Ошибки валидации формы (остаются на странице формы, 200).

@@ -323,6 +323,7 @@ SYSTEM_LIST_LABELS: dict[str, dict[str, str]] = {
 
 FIELD_LABELS: dict[str, str] = {
     "genres": "Жанры",
+    "keywords": "Ключевые слова",
     "countries": "Страны",
     "languages": "Языки",
     "runtime": "Длительность",
@@ -400,6 +401,7 @@ class TemplateField:
 TEMPLATE_FIELDS: dict[str, tuple[TemplateField, ...]] = {
     "movie": (
         TemplateField("genres", "Жанры", "list"),
+        TemplateField("keywords", "Ключевые слова", "list"),
         TemplateField("countries", "Страны", "list"),
         TemplateField("languages", "Языки", "list"),
         TemplateField("runtime_minutes", "Длительность, мин", "number"),
@@ -409,6 +411,7 @@ TEMPLATE_FIELDS: dict[str, tuple[TemplateField, ...]] = {
     ),
     "series": (
         TemplateField("genres", "Жанры", "list"),
+        TemplateField("keywords", "Ключевые слова", "list"),
         TemplateField("countries", "Страны", "list"),
         TemplateField("languages", "Языки", "list"),
         TemplateField("seasons_count", "Сезонов", "number"),
@@ -425,11 +428,13 @@ TEMPLATE_FIELDS: dict[str, tuple[TemplateField, ...]] = {
     ),
     "clip": (
         TemplateField("genres", "Жанры", "list"),
+        TemplateField("keywords", "Ключевые слова", "list"),
         TemplateField("release_date", "Дата выхода"),
         TemplateField("duration_seconds", "Длительность, сек", "number"),
     ),
     "book": (
         TemplateField("genres", "Жанры", "list"),
+        TemplateField("keywords", "Ключевые слова", "list"),
         TemplateField("pages", "Страниц", "number"),
         TemplateField("isbn", "ISBN"),
         TemplateField("publisher", "Издательство"),
@@ -443,12 +448,14 @@ TEMPLATE_FIELDS: dict[str, tuple[TemplateField, ...]] = {
     ),
     "artist": (
         TemplateField("genres", "Жанры", "list"),
+        TemplateField("keywords", "Ключевые слова", "list"),
         TemplateField("countries", "Страны", "list"),
         TemplateField("years_active", "Годы активности"),
         TemplateField("disambiguation", "Уточнение"),
     ),
     "album": (
         TemplateField("genres", "Жанры", "list"),
+        TemplateField("keywords", "Ключевые слова", "list"),
         TemplateField("release_date", "Дата выхода"),
         TemplateField("label", "Лейбл"),
         TemplateField("album_type", "Тип релиза"),
@@ -458,6 +465,7 @@ TEMPLATE_FIELDS: dict[str, tuple[TemplateField, ...]] = {
     "song": (
         TemplateField("duration_seconds", "Длительность, сек", "number"),
         TemplateField("genres", "Жанры", "list"),
+        TemplateField("keywords", "Ключевые слова", "list"),
     ),
     "person": (
         TemplateField("original_name", "Оригинальное имя"),
@@ -468,6 +476,7 @@ TEMPLATE_FIELDS: dict[str, tuple[TemplateField, ...]] = {
     ),
     "franchise": (
         TemplateField("genres", "Жанры", "list"),
+        TemplateField("keywords", "Ключевые слова", "list"),
         TemplateField("countries", "Страны", "list"),
     ),
 }

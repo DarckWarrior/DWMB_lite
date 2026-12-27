@@ -48,7 +48,7 @@ curl -sS -X POST http://127.0.0.1:8000/api/v1/entities \
     "title": "Начало",
     "year": 2010,
     "description": "Кобб крадёт идеи из снов.",
-    "meta": {"genres": ["Фантастика", "Боевик"], "runtime_minutes": 148},
+    "meta": {"genres": ["Фантастика", "Боевик"], "keywords": ["сон", "ограбление"], "runtime_minutes": 148},
     "titles": [{"title": "Inception", "language_code": "en", "title_type": "original"}],
     "external_ids": [{"provider": "tmdb", "external_id": "movie:27205",
                       "url": "https://www.themoviedb.org/movie/27205"}],
@@ -57,6 +57,8 @@ curl -sS -X POST http://127.0.0.1:8000/api/v1/entities \
 ```
 
 Поля: `category_id` или `category` (slug) — обязательно одно; `title` (1..1000); `description`; `year`/`end_year` (0..3000); `poster_url`; `meta` (объект); `titles` (`title`, `language_code`, `title_type`); `external_ids` (`provider`, `external_id`, `url`); `force`.
+
+В `meta` для шаблонов `movie`, `series`, `clip`, `book`, `artist`, `album`, `song`, `franchise` поддерживаются текстовые списки `genres` («Жанры») и `keywords` («Ключевые слова»): в веб-форме они вводятся через запятую, API принимает массивы строк; провайдеры заполняют их при импорте и обогащении, поиск учитывает значения `meta`.
 
 Особенности:
 

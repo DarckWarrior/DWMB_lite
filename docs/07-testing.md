@@ -55,12 +55,12 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client`; фикстуры повторяют ответы TMDB (включая пустую часть коллекции «Моана 3» без даты), Open Library, Google Books, MusicBrainz (включая `member of band`), iTunes, Deezer и OMDb, PNG-обложка генерируется Pillow.
 
-- `test_tmdb_provider_mapping` — поиск/загрузка фильма и сериала TMDB.
-- `test_apply_tmdb_creates_people_media_and_protects_manual` — создание людей, связей, сохранение обложки и превью; обложки персон (`profile_path`) скачиваются локально; `fill_empty` не перезаписывает ручные поля, `overwrite` перезаписывает.
+- `test_tmdb_provider_mapping` — поиск/загрузка фильма и сериала TMDB, включая жанры и ключевые слова (`keywords.keywords` у фильма и `keywords.results` у сериала).
+- `test_apply_tmdb_creates_people_media_and_protects_manual` — создание людей, связей, сохранение обложки и превью; обложки персон (`profile_path`) скачиваются локально; `fill_empty` не перезаписывает ручные поля (включая `meta.keywords`), `overwrite` перезаписывает.
 - `test_tmdb_collection_franchise_and_artist_releases` — поиск/загрузка коллекции TMDB (`collection:10`) как коллекции (`franchise`) с описанием/обложкой и связями `contains` на части; пустая часть без названия/даты отбрасывается, позиции перенумерованы; идемпотентный повтор; поиск релизов исполнителя MusicBrainz (`arid:{mbid}`) с сортировкой по году.
 - `test_apply_album_songs_artist_and_reuse` — альбом, треки, исполнитель; обложка альбома копируется песням; песня без обложки восстанавливает её из альбома при обогащении; повторный импорт переиспользует песни, новый альбом добавляет своё ребро `contains` с номерами.
 - `test_apply_book_and_enrich_with_google_books` — книга из Open Library + обогащение из Google Books (страницы, ISBN, издательство).
-- `test_openlibrary_and_googlebooks_providers_mapping`, `test_musicbrainz_provider_mapping` — маппинг провайдеров; `fetch_artist` возвращает участников `member_of` с ролями/годами и внешними ID.
+- `test_openlibrary_and_googlebooks_providers_mapping`, `test_musicbrainz_provider_mapping` — маппинг провайдеров, включая ключевые слова (`subject_places`/`subject_people`/`subject_times` Open Library и `tags` MusicBrainz без повторов жанров); `fetch_artist` возвращает участников `member_of` с ролями/годами и внешними ID.
 - `test_itunes_clip_provider_and_apply` — поиск/загрузка клипа iTunes (`clip:1516825825`), метаданные (жанр, дата, длительность, превью), обложка, связь `performed_by` с исполнителем и фолбэк обложки исполнителя из Deezer.
 - `test_provider_retry_after_backoff_and_errors` — `_get_json`: `Retry-After` числом и HTTP-датой, 5xx с экспоненциальным backoff, лимит попыток и 30 с, таймауты, сетевые ошибки, 404/400 без повторов, парсинг `parse_retry_after`.
 - `test_provider_network_error_reports_cause_with_empty_message` — пустой `ConnectError` дополняется типом и текстом причины из цепочки (`ConnectionResetError`), чтобы в задании было видно, например, обрыв TLS.
@@ -71,7 +71,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 ### `tests/test_web.py` (20)
 
 - `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`, `/settings/database`, `/settings/posters`), статика (`Cache-Control: no-cache`), 404; меню шестерёнки с экспортом/импортом БД и постеров.
-- `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование, ошибки валидации.
+- `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование (включая `genres` и `keywords` через запятую и их отображение в карточке), ошибки валидации.
 - `test_web_entity_card_actions` — рейтинг, рецензии, списки, связи (ленивый блок и партиал, добавление/редактирование/удаление через UI), загрузка постера, удаление.
 - `test_web_music_cards` — карточка исполнителя (спойлеры альбомов с треками), альбома, песни (ленивые связи «Входит в»).
 - `test_web_series_franchise_audiobook_cards` — сериал (загрузка эпизодов заданием и отображение по сезонам), коллекция (состав, порядок и inline-добавление существующей сущности), аудиокнига (вариант книги, описание первоисточника).
@@ -111,7 +111,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 ### `tests/test_anilist.py` (2)
 
-- `test_anilist_provider_search_and_fetch` — поиск и загрузка AniList через GraphQL-мок: варианты названий и синонимы, `TV_SHORT` → `series`, обложка, описание с очисткой HTML, staff (`directed_by`/`written_by` только для значимых ролей), озвучка (`starring`), внешние ID и метаданные.
+- `test_anilist_provider_search_and_fetch` — поиск и загрузка AniList через GraphQL-мок: варианты названий и синонимы, `TV_SHORT` → `series`, обложка, описание с очисткой HTML, жанры и ключевые слова из `tags` (без спойлеров и дублей жанров, по убыванию ранга), staff (`directed_by`/`written_by` только для значимых ролей), озвучка (`starring`), внешние ID и метаданные.
 - `test_refresh_falls_back_to_anilist_with_exact_year` — при ошибке TMDB задание переходит к AniList, принимает единственного кандидата с точным годом при кросс-языковом названии (`match_strategy=exact_year`), сохраняет обложку, связи и внешний ID AniList.
 
 ### `tests/test_rescan.py` (13)

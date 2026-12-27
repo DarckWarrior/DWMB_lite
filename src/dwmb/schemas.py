@@ -561,7 +561,7 @@ class PosterReloadRequest(BaseModel):
 
 
 class RefreshMissingRequest(BaseModel):
-    scope: Literal["posters", "relations"] = "posters"
+    scope: Literal["posters", "relations", "tags"] = "posters"
     limit: int = Field(default=25, ge=1, le=200)
     retry_failed: bool = False
 

@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (69 тестов)
+## Что покрыто (70 тестов)
 
 ### `tests/test_core_api.py` (5)
 
@@ -70,7 +70,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 ### `tests/test_web.py` (20)
 
-- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`, `/settings/database`, `/settings/posters`), статика (`Cache-Control: no-cache`), 404; меню шестерёнки с экспортом/импортом БД и постеров.
+- `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`, `/settings/database`, `/settings/posters`, `/settings/tags`), статика (`Cache-Control: no-cache`), 404; меню шестерёнки с экспортом/импортом БД и постеров.
 - `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование (включая `genres` и `keywords` через запятую и их отображение в карточке), ошибки валидации.
 - `test_web_entity_card_actions` — рейтинг, рецензии, списки, связи (ленивый блок и партиал, добавление/редактирование/удаление через UI), загрузка постера, удаление.
 - `test_web_music_cards` — карточка исполнителя (спойлеры альбомов с треками), альбома, песни (ленивые связи «Входит в»).
@@ -83,7 +83,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_web_header_and_relation_order` — выпадающие меню «Видео» (`group=films|series|cartoons|cartoon-series|anime-films|anime-series|video-clips|amv|cartoon-clips`), «Музыка» (`category=artist|album|song`), «Коллекции», шестерёнка с «Заданиями»/«Категориями», единый контейнер шапки/тела (`.container` вложен в `.navbar`, а `.main-nav` распределяет пункты по ширине), бренд-ссылка «DWMB lite» на `/`, версионированные URL статики, футер без `DWMB v0.2`, единый порядок групп связей (связанные, режиссёры, актёры) в полном партиале.
 - `test_web_import_htmx_bulk_and_franchise` — поиск коллекций TMDB для категории «Коллекция», HTMX-импорт без перехода на карточку (ссылка в новом окне), массовый импорт отмеченных чекбоксов заданием `import_batch`, опрос `/jobs/{id}/status`, локальные обложки персон.
 - `test_web_artist_album_search_and_bulk_load` — карточка исполнителя: поиск альбомов (`/artist-releases`), загрузка выбранных альбомов с треками (`/load-releases` → `import_batch`), статус задания со ссылками.
-- `test_web_settings_hub_relations_and_providers` — хаб настроек, `/settings/relations` (фильтры, создание/ошибки/редактирование/удаление связи), `/settings/providers` (статус ключей без раскрытия значения, «без ключа»/«задана»), `/settings/interface`; карточка «База данных» в хабе.
+- `test_web_settings_hub_relations_and_providers` — хаб настроек (включая карточку «Жанры и теги»), `/settings/relations` (фильтры, создание/ошибки/редактирование/удаление связи), `/settings/providers` (статус ключей без раскрытия значения, «без ключа»/«задана»), `/settings/interface`; карточка «База данных» в хабе.
 - `test_web_database_export_import_page` — `/settings/database`: форма импорта и скачивание экспорта, счётчики таблиц, импорт через веб-форму с редиректом и уведомлением, восстановление поиска и удаление лишних данных, ошибки пустого файла/битого JSON/неверного формата без изменения базы.
 - `test_web_artist_members_clip_card_and_lazy_relations` — блок «Состав» исполнителя (`member_of` с ролями/годами), обратная сторона у персоны, карточка клипа (`release_date`, длительность, жанры, отсутствие `preview_url` в HTML при сохранении в `meta`, inline-редактирование описания, `performed_by`), ленивые связи и 404 партиала.
 - `test_web_relation_types_page` — страница `/settings/relation-types`: создание/редактирование/удаление типа через формы, ошибки валидации.
@@ -102,9 +102,10 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_demo_seed_populates_all_categories_and_is_idempotent` — демо-набор создаёт 54 сущности во всех 18 категориях (минимум по 2), 50 связей восьми типов, оценки, рецензии, записи списков и поисковые документы для всех сущностей; проверяет открытые произведения и связи (`Прибытие поезда`, «Дракула» → «Носферату»), маркер `app_state`, идемпотентность повторного запуска.
 - `test_demo_seed_skips_non_empty_database_and_does_not_reseed_after_clear` — непустая БД не дополняется демо-данными (ставится маркер `seeded=false`), а после ручной очистки повторное заполнение не происходит.
 
-### `tests/test_refresh.py` (4)
+### `tests/test_refresh.py` (5)
 
 - `test_refresh_missing_posters_and_relations_via_api` — страницы настроек с кнопками и счётчиками, API `POST /admin/refresh-missing`, задание `refresh_missing` для `scope=posters` (поиск TMDB по названию/году, создание обложки, внешнего ID и связи `directed_by`), следующая запись для `scope=relations` с мок-HTTP, запись попытки `unmatched`, повторный запуск с `retry_failed=true`.
+- `test_refresh_missing_tags_via_web_and_api` — страница `/settings/tags` и карточка в хабе, валидация лимита, форма `/settings/tags/enrich` с заданием `refresh_missing` (`scope=tags`): выбираются сущности без жанров/ключевых слов, ручные жанры сохраняются (`fill_empty`), добавляются ключевые слова TMDB и внешний ID, считаются `tags_updated` и попытки `scope=tags`; полностью заполненные сущности, персоны и клипы с заполненными жанрами пропускаются; повторный запуск через API с `scope=tags` ничего не обрабатывает.
 - `test_refresh_via_web_forms_and_relation_scope` — веб-форма `/settings/relations/enrich`, валидация лимита, обновление связей без замены существующей загруженной обложки, создание внешнего ID и попытки.
 - `test_refresh_retries_provider_after_cooldown_without_duplicate_prefix` — сетевая ошибка TMDB на первой записи кэшируется только на время cooldown (вторая запись в пределах 30 с пропускает провайдера), после истечения паузы провайдер пробуется снова и третья запись успешно сопоставляется; префикс провайдера в сообщении не дублируется.
 - `test_refresh_missing_skips_ambiguous_candidates` — при двух равнозначных кандидатах сущность не изменяется (нет обложки/связей/внешних ID), попытка помечается `ambiguous`.

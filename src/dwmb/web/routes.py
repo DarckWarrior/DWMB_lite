@@ -223,7 +223,7 @@ JOB_TYPE_LABELS: dict[str, str] = {
     "load_members": "Загрузка состава группы",
     "reindex": "Переиндексация поиска",
     "reload_posters": "Докачка постеров",
-    "refresh_missing": "Поиск недостающих обложек/связей",
+    "refresh_missing": "Поиск недостающих данных у провайдеров",
 }
 
 
@@ -2269,6 +2269,7 @@ async def settings_page(request: Request, session: AsyncSession = Depends(get_db
     providers_configured = sum(
         1 for info in PROVIDER_INFO.values() if provider_configured(info.code, settings)
     )
+    refresh_stats = await refresh_service.refresh_missing_stats(session, settings)
     return _render(
         request,
         "settings.html",
@@ -2279,6 +2280,7 @@ async def settings_page(request: Request, session: AsyncSession = Depends(get_db
             "posters_total": posters_total,
             "providers_total": providers_total,
             "providers_configured": providers_configured,
+            "refresh_stats": refresh_stats,
             "active": "settings",
         },
     )
@@ -2694,10 +2696,26 @@ async def _create_refresh_job(
         "refresh_missing",
         {"scope": scope, "limit": limit, "retry_failed": retry_failed},
     )
-    label = "обложек" if scope == "posters" else "связей"
-    return _redirect(
-        "/jobs",
-        notice=f"Задание #{job.id} на поиск недостающих {label} поставлено в очередь",
+    if scope == "tags":
+        notice = f"Задание #{job.id} на поиск и обновление жанров и тегов поставлено в очередь"
+    else:
+        label = "обложек" if scope == "posters" else "связей"
+        notice = f"Задание #{job.id} на поиск недостающих {label} поставлено в очередь"
+    return _redirect("/jobs", notice=notice)
+
+
+@router.get("/settings/tags", response_class=HTMLResponse)
+async def settings_tags_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    settings = get_settings()
+    refresh_stats = await refresh_service.refresh_missing_stats(session, settings)
+    return _render(
+        request,
+        "settings_tags.html",
+        {
+            "refresh_stats": refresh_stats,
+            "providers_ready": bool(refresh_service.provider_templates_ready(settings, "tags")),
+            "active": "settings",
+        },
     )
 
 
@@ -2713,6 +2731,11 @@ async def settings_relations_enrich(
     request: Request, session: AsyncSession = Depends(get_db)
 ) -> RedirectResponse:
     return await _create_refresh_job(request, session, scope="relations", error_path="/settings/relations")
+
+
+@router.post("/settings/tags/enrich")
+async def settings_tags_enrich(request: Request, session: AsyncSession = Depends(get_db)) -> RedirectResponse:
+    return await _create_refresh_job(request, session, scope="tags", error_path="/settings/tags")
 
 
 # ---------- Импорт из провайдеров ----------

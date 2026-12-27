@@ -138,6 +138,7 @@ async def test_web_pages_and_not_found(client: AsyncClient) -> None:
         ("/settings/relations", "Связи"),
         ("/settings/relation-types", "Типы связей"),
         ("/settings/providers", "Провайдеры"),
+        ("/settings/tags", "Жанры и теги"),
         ("/settings/interface", "Интерфейс"),
         ("/settings/database", "База данных"),
     ]
@@ -2233,6 +2234,7 @@ async def test_web_settings_hub_relations_and_providers(
     assert "Настройки" in hub.text
     assert 'href="/settings/relations"' in hub.text
     assert 'href="/settings/providers"' in hub.text
+    assert 'href="/settings/tags"' in hub.text
     assert 'href="/settings/interface"' in hub.text
     assert 'href="/settings/database"' in hub.text
     assert "1 связей" in hub.text

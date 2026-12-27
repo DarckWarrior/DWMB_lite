@@ -231,6 +231,92 @@ async def test_refresh_missing_posters_and_relations_via_api(
     assert retry_job["result"]["unmatched"] == 1
 
 
+async def test_refresh_missing_tags_via_web_and_api(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_http(monkeypatch)
+    film = await _create(
+        client,
+        category="anime-film",
+        title="Тестовый фильм",
+        year=2010,
+        meta={"genres": ["Ручной жанр"], "keywords": []},
+    )
+    complete = await _create(
+        client,
+        category="film",
+        title="Полный фильм",
+        year=2010,
+        meta={"genres": ["Драма"], "keywords": ["тег"]},
+    )
+    person = await _create(client, category="person", title="Человек без тегов")
+    clip = await _create(client, category="clip", title="Клип с жанром", meta={"genres": ["Рок"]})
+
+    hub = await client.get("/settings")
+    assert 'href="/settings/tags"' in hub.text
+    page = await client.get("/settings/tags")
+    assert page.status_code == 200
+    assert "Найти и обновить жанры и теги (фон)" in page.text
+    assert 'action="/settings/tags/enrich"' in page.text
+    assert "1 без жанров или ключевых слов" in page.text
+    assert "1 ещё не проверялись" in page.text
+
+    invalid = await client.post("/settings/tags/enrich", data={"limit": "0"}, follow_redirects=False)
+    assert invalid.status_code == 303
+    invalid_query = parse_qs(urlparse(str(invalid.headers["location"])).query)
+    assert "от 1 до 200" in invalid_query.get("error", [""])[0]
+
+    queued = await client.post("/settings/tags/enrich", data={"limit": "25"}, follow_redirects=False)
+    assert queued.status_code == 303
+    queued_query = parse_qs(urlparse(str(queued.headers["location"])).query)
+    assert "жанров и тегов" in queued_query.get("notice", [""])[0]
+    jobs = (await client.get("/api/v1/jobs?limit=10")).json()
+    job_row = next(item for item in jobs if item["type"] == "refresh_missing")
+    assert job_row["payload"] == {"scope": "tags", "limit": 25, "retry_failed": False}
+    job = await _execute_job(client, job_row["id"])
+    assert job["status"] == "succeeded", job
+    result = job["result"]
+    assert result["scope"] == "tags"
+    assert result["total"] == 1
+    assert result["processed"] == 1
+    assert result["succeeded"] == 1
+    assert result["tags_updated"] == 1
+    assert result["remaining"] == 0
+    assert result["items"][0]["entity_id"] == film["id"]
+    assert result["items"][0]["tags_updated"] is True
+
+    detail = (await client.get(f"/api/v1/entities/{film['id']}")).json()
+    assert detail["meta"]["genres"] == ["Ручной жанр"]
+    assert detail["meta"]["keywords"] == ["test keyword"]
+    assert any(item["provider"] == "tmdb" for item in detail["external_ids"])
+    full_detail = (await client.get(f"/api/v1/entities/{complete['id']}")).json()
+    assert full_detail["meta"] == {"genres": ["Драма"], "keywords": ["тег"]}
+    person_detail = (await client.get(f"/api/v1/entities/{person['id']}")).json()
+    assert person_detail["meta"] == {}
+    clip_detail = (await client.get(f"/api/v1/entities/{clip['id']}")).json()
+    assert clip_detail["meta"] == {"genres": ["Рок"]}
+    async with get_sessionmaker()() as session:
+        attempt = await session.scalar(
+            select(EnrichmentAttempt).where(
+                EnrichmentAttempt.entity_id == film["id"],
+                EnrichmentAttempt.scope == "tags",
+            )
+        )
+        assert attempt is not None and attempt.status == "matched"
+
+    created = await client.post("/api/v1/admin/refresh-missing", json={"scope": "tags", "limit": 10})
+    assert created.status_code == 202, created.text
+    repeat_job = await _execute_job(client, created.json()["id"])
+    assert repeat_job["status"] == "succeeded", repeat_job
+    assert repeat_job["result"]["scope"] == "tags"
+    assert repeat_job["result"]["processed"] == 0
+    assert repeat_job["result"]["remaining"] == 0
+
+    page_after = await client.get("/settings/tags")
+    assert "0 без жанров или ключевых слов" in page_after.text
+    assert "0 ещё не проверялись" in page_after.text
+
+
 async def test_refresh_via_web_forms_and_relation_scope(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

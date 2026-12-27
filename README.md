@@ -67,7 +67,7 @@ cp skills/media-catalog/SKILL.md ~/.config/opencode/skills/media-catalog/SKILL.m
 ./scripts/restore.sh backups/db_*.dump backups/media_*.tar.gz
 ```
 
-Экспорт/импорт только базы данных в JSON (`dwmb-lite-db`) доступен в меню шестерёнки и на странице `/settings/database`, постеров — ZIP-архивом (`dwmb-lite-posters`) в меню шестерёнки и на `/settings/posters` (включая докачку отсутствующих файлов фоновым заданием). Массовый поиск недостающих обложек и связей у провайдеров — кнопки на `/settings/posters` и `/settings/relations` (фоновое задание `refresh_missing`, небольшими партиями). Подробности — в [docs/06-operations.md](docs/06-operations.md).
+Экспорт/импорт только базы данных в JSON (`dwmb-lite-db`) доступен в меню шестерёнки и на странице `/settings/database`, постеров — ZIP-архивом (`dwmb-lite-posters`) в меню шестерёнки и на `/settings/posters` (включая докачку отсутствующих файлов фоновым заданием). Массовый поиск недостающих обложек, связей, жанров и ключевых слов у провайдеров — кнопки на `/settings/posters`, `/settings/relations` и `/settings/tags` (фоновое задание `refresh_missing`, небольшими партиями). Подробности — в [docs/06-operations.md](docs/06-operations.md).
 
 ## Разработка
 
@@ -92,7 +92,7 @@ uv run pytest -q
 ```text
 src/dwmb/          приложение: api/, web/, services/, providers/, db/, templates/, static/
 alembic/           миграции
-tests/             pytest (69 тестов: API, сервисы, провайдеры без сети, веб, демо-данные)
+tests/             pytest (70 тестов: API, сервисы, провайдеры без сети, веб, демо-данные)
 docs/              база знаний: требования, архитектура, модель данных, API, провайдеры, эксплуатация, тесты, журнал
 skills/            скилл OpenCode для наполнения
 scripts/           backup.sh, restore.sh, load_test.py

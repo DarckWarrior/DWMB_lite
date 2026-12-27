@@ -98,7 +98,7 @@
 
 ### `enrichment_attempts`
 
-Служебная таблица попыток фонового поиска недостающих данных: составной PRIMARY KEY `(entity_id, scope)` (`scope` — `posters` или `relations`), `status` (`matched`/`unmatched`/`ambiguous`/`error`), `provider`, `external_id`, `message`, `attempted_at`; FK `entity_id → entities.id ON DELETE CASCADE`. Нужна, чтобы повторные запуски `refresh_missing` не перепроверяли одни и те же неудачные записи; при импорте БД очищается каскадно вместе с сущностями. В JSON-экспорт `dwmb-lite-db` не входит.
+Служебная таблица попыток фонового поиска недостающих данных: составной PRIMARY KEY `(entity_id, scope)` (`scope` — `posters`, `relations` или `tags`), `status` (`matched`/`unmatched`/`ambiguous`/`error`), `provider`, `external_id`, `message`, `attempted_at`; FK `entity_id → entities.id ON DELETE CASCADE`. Нужна, чтобы повторные запуски `refresh_missing` не перепроверяли одни и те же неудачные записи; при импорте БД очищается каскадно вместе с сущностями. В JSON-экспорт `dwmb-lite-db` не входит.
 
 ### `media_assets`
 

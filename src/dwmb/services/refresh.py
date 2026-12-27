@@ -8,7 +8,7 @@ from time import monotonic as _monotonic
 from typing import Any
 
 import httpx
-from sqlalchemy import case, exists, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,7 +25,9 @@ from dwmb.providers import (
 from dwmb.services.enrichment import apply_provider_item
 from dwmb.services.errors import DomainError
 
-REFRESH_SCOPES = ("posters", "relations")
+REFRESH_SCOPES = ("posters", "relations", "tags")
+REFRESH_TAGS_TEMPLATES = frozenset({"movie", "series", "clip", "book", "artist", "album", "song"})
+REFRESH_TAGS_KEYWORD_TEMPLATES = frozenset({"movie", "series", "book", "artist", "album", "song"})
 REFRESH_TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
     "movie": ("tmdb", "anilist"),
     "series": ("tmdb", "anilist"),
@@ -84,10 +86,13 @@ def _provider_order(
     return providers
 
 
-def _eligible_templates(settings: Settings) -> list[str]:
-    return sorted(
+def _eligible_templates(settings: Settings, scope: str | None = None) -> list[str]:
+    templates = sorted(
         template for template in REFRESH_TEMPLATE_PROVIDERS if _providers_for_template(template, settings)
     )
+    if scope == "tags":
+        return [template for template in templates if template in REFRESH_TAGS_TEMPLATES]
+    return templates
 
 
 def _clean_search_query(title: str) -> str:
@@ -192,6 +197,14 @@ def _dominant_popularity(top: ProviderCandidate, second: ProviderCandidate) -> b
     return top_pop > 0 and second_pop > 0 and top_pop >= max(second_pop * 2.0, second_pop + 10.0)
 
 
+def _meta_list_present(key: str) -> Any:
+    value = Entity.meta[key]
+    return case(
+        (func.jsonb_typeof(value) == "array", func.jsonb_array_length(value) > 0),
+        else_=False,
+    )
+
+
 def _base_conditions(scope: str, eligible_templates: list[str]) -> list[Any]:
     conditions: list[Any] = [Category.template.in_(eligible_templates)]
     if scope == "posters":
@@ -203,7 +216,7 @@ def _base_conditions(scope: str, eligible_templates: list[str]) -> list[Any]:
                 )
             )
         )
-    else:
+    elif scope == "relations":
         conditions.append(
             ~exists(
                 select(EntityRelation.id).where(
@@ -212,6 +225,16 @@ def _base_conditions(scope: str, eligible_templates: list[str]) -> list[Any]:
                         EntityRelation.to_entity_id == Entity.id,
                     )
                 )
+            )
+        )
+    else:
+        conditions.append(
+            or_(
+                ~_meta_list_present("genres"),
+                and_(
+                    Category.template.in_(REFRESH_TAGS_KEYWORD_TEMPLATES),
+                    ~_meta_list_present("keywords"),
+                ),
             )
         )
     return conditions
@@ -246,9 +269,9 @@ async def _count_missing(
 
 
 async def refresh_missing_stats(session: AsyncSession, settings: Settings) -> dict[str, int]:
-    eligible = _eligible_templates(settings)
     result: dict[str, int] = {}
     for scope in REFRESH_SCOPES:
+        eligible = _eligible_templates(settings, scope)
         result[f"{scope}_missing"] = await _count_missing(session, scope, eligible, exclude_attempted=False)
         result[f"{scope}_pending"] = await _count_missing(session, scope, eligible, exclude_attempted=True)
     return result
@@ -433,7 +456,7 @@ async def refresh_missing(
     if scope not in REFRESH_SCOPES:
         raise DomainError(f"Неизвестная область обновления: {scope}")
     batch_limit = max(1, min(int(limit), MAX_REFRESH_LIMIT))
-    eligible = _eligible_templates(settings)
+    eligible = _eligible_templates(settings, scope)
     if not eligible:
         raise DomainError("Нет настроенных провайдеров для обновления недостающих данных")
 
@@ -493,6 +516,7 @@ async def refresh_missing(
         "succeeded": 0,
         "failed": 0,
         "posters_stored": 0,
+        "tags_updated": 0,
         "relations_created": 0,
         "relations_existing": 0,
         "related_entities_created": 0,
@@ -531,6 +555,7 @@ async def refresh_missing(
                 "candidate_year": None,
                 "score": None,
                 "poster_stored": False,
+                "tags_updated": False,
                 "relations_created": 0,
                 "related_entities_created": 0,
                 "message": None,
@@ -615,6 +640,8 @@ async def refresh_missing(
                     entity_id not in poster_entity_ids
                     and (report.get("media_action") == "stored" or report.get("media_path"))
                 )
+                updated_fields = report.get("updated_fields") or []
+                tags_updated = any(str(field) in {"meta.genres", "meta.keywords"} for field in updated_fields)
                 relations_created = int(report.get("relations_created") or 0)
                 relations_existing = int(report.get("relations_existing") or 0)
                 related_created = int(report.get("related_entities_created") or 0)
@@ -629,12 +656,14 @@ async def refresh_missing(
                 )
                 item_result["status"] = "matched"
                 item_result["poster_stored"] = poster_stored
+                item_result["tags_updated"] = tags_updated
                 item_result["relations_created"] = relations_created
                 item_result["related_entities_created"] = related_created
                 if report.get("warnings"):
                     item_result["message"] = "; ".join(str(w) for w in report["warnings"][:5])
                 result["succeeded"] += 1
                 result["posters_stored"] += 1 if poster_stored else 0
+                result["tags_updated"] += 1 if tags_updated else 0
                 result["relations_created"] += relations_created
                 result["relations_existing"] += relations_existing
                 result["related_entities_created"] += related_created
@@ -662,5 +691,5 @@ async def refresh_missing(
     return result
 
 
-def provider_templates_ready(settings: Settings) -> list[str]:
-    return _eligible_templates(settings)
+def provider_templates_ready(settings: Settings, scope: str | None = None) -> list[str]:
+    return _eligible_templates(settings, scope)

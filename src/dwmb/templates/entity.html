@@ -13,7 +13,8 @@
         <form method="post" action="/entity/{{ entity.id }}/poster" enctype="multipart/form-data" class="mt-2">
           <input type="file" name="file" accept="image/jpeg,image/png,image/webp,image/gif" class="form-control form-control-sm mb-2" required>
           <button type="submit" class="btn btn-sm btn-accent w-100">Загрузить</button>
-          <div class="form-text">JPEG, PNG, WebP или GIF до 15 МБ. Обложка хранится локально.</div>
+          <div class="form-text">JPEG, PNG, WebP или GIF до 15 МБ. Обложка хранится локально.
+            Другие варианты — в <a href="#covers-panel">обложках у провайдеров</a>.</div>
         </form>
       </details>
 
@@ -140,6 +141,15 @@
       </div>
     </div>
   </div>
+
+  <details class="card-panel mb-3" id="covers-panel"
+           hx-get="/entity/{{ entity.id }}/covers"
+           hx-trigger="toggle once"
+           hx-target="this"
+           hx-swap="outerHTML">
+    <summary>Обложки у провайдеров</summary>
+    <div class="muted small p-2">Откройте спойлер, чтобы подобрать обложку у провайдеров…</div>
+  </details>
 
   <div id="rescan-panel" class="mb-3"></div>
 

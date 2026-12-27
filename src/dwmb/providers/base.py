@@ -84,6 +84,24 @@ class RelatedEntity:
 
 
 @dataclass
+class ProviderCover:
+    """Изображение-обложка, полученное у провайдера для внешнего ID."""
+
+    provider: str
+    external_id: str
+    image_url: str
+    title: str | None = None
+    subtitle: str | None = None
+    width: int | None = None
+    height: int | None = None
+    language: str | None = None
+    kind: str = "poster"
+    source: str = ""
+    template: str | None = None
+    score: float | None = None
+
+
+@dataclass
 class ProviderPayload:
     provider: str
     external_id: str
@@ -194,6 +212,7 @@ class Provider:
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         retries: int = DEFAULT_RETRIES,
+        allow_not_found: bool = False,
     ) -> Any:
         last_error: str | None = None
         for attempt in range(1, retries + 1):
@@ -217,6 +236,8 @@ class Provider:
                     continue
                 raise ProviderError(last_error) from exc
             if response.status_code == 404:
+                if allow_not_found:
+                    return None
                 raise ProviderError(f"{self.name}: запись не найдена (404)")
             if response.status_code == 429 or response.status_code >= 500:
                 if response.status_code == 429:
@@ -307,6 +328,26 @@ class Provider:
 
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
         raise NotImplementedError
+
+    async def cover_images(self, external_id: str, *, template: str | None = None) -> list[ProviderCover]:
+        """Все доступные обложки записи провайдера. По умолчанию — основная из fetch()."""
+        payload = await self.fetch(external_id, template=template)
+        urls: list[str] = []
+        for url in (payload.poster_url, payload.image_url):
+            if url and url not in urls:
+                urls.append(url)
+        return [
+            ProviderCover(
+                provider=self.name,
+                external_id=payload.external_id,
+                image_url=url,
+                title=payload.title,
+                kind="poster",
+                source=f"{self.name} · основное изображение",
+                template=payload.template or template,
+            )
+            for url in urls
+        ]
 
 
 def safe_year(value: Any) -> int | None:

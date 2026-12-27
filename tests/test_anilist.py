@@ -41,6 +41,7 @@ SEARCH_MEDIA: dict[str, Any] = {
 
 FETCH_MEDIA: dict[str, Any] = {
     **SEARCH_MEDIA,
+    "bannerImage": "https://s4.anilist.co/file/anilistcdn/banner-21224.jpg",
     "duration": 4,
     "endDate": {"year": 2015, "month": 12, "day": 27},
     "tags": [
@@ -150,6 +151,16 @@ async def test_anilist_provider_search_and_fetch() -> None:
         assert ("starring", "Сэйю AniList") in relations
         assert ("directed_by", "Не тот режиссёр") not in relations
         assert all(item.title for item in payload.titles)
+
+        covers = await provider.cover_images("anilist:21224", template="series")
+        assert [cover.image_url for cover in covers] == [
+            SEARCH_MEDIA["coverImage"]["extraLarge"],
+            SEARCH_MEDIA["coverImage"]["large"],
+            FETCH_MEDIA["bannerImage"],
+        ]
+        assert [cover.kind for cover in covers] == ["poster", "poster", "banner"]
+        assert all(cover.provider == "anilist" for cover in covers)
+        assert all(cover.external_id == "anilist:21224" for cover in covers)
 
 
 async def test_refresh_falls_back_to_anilist_with_exact_year(

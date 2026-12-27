@@ -5,6 +5,7 @@ from typing import Any
 from dwmb.providers.base import (
     Provider,
     ProviderCandidate,
+    ProviderCover,
     ProviderError,
     ProviderExternalId,
     ProviderPayload,
@@ -58,6 +59,38 @@ class OpenLibraryProvider(Provider):
                 )
             )
         return results[:limit]
+
+    async def cover_images(self, external_id: str, *, template: str | None = None) -> list[ProviderCover]:
+        payload = await self.fetch(external_id, template=template)
+        raw = payload.raw if isinstance(payload.raw, dict) else {}
+        urls: list[str] = []
+        if payload.poster_url:
+            urls.append(payload.poster_url)
+        for item in raw.get("covers") or []:
+            try:
+                cover_id = int(item)
+            except (TypeError, ValueError):
+                continue
+            if cover_id > 0:
+                urls.append(f"https://covers.openlibrary.org/b/id/{cover_id}-L.jpg")
+        covers: list[ProviderCover] = []
+        seen: set[str] = set()
+        for url in urls:
+            if url in seen:
+                continue
+            seen.add(url)
+            covers.append(
+                ProviderCover(
+                    provider=self.name,
+                    external_id=payload.external_id,
+                    image_url=url,
+                    title=payload.title,
+                    kind="poster",
+                    source="Open Library · обложка",
+                    template=payload.template or template,
+                )
+            )
+        return covers
 
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
         work_id = external_id.strip().rsplit("/", 1)[-1]
@@ -181,6 +214,37 @@ class GoogleBooksProvider(Provider):
             return None
         url = url.replace("http://", "https://")
         return url.replace("&edge=curl", "")
+
+    async def cover_images(self, external_id: str, *, template: str | None = None) -> list[ProviderCover]:
+        payload = await self.fetch(external_id, template=template)
+        raw = payload.raw if isinstance(payload.raw, dict) else {}
+        info = raw.get("volumeInfo") or {}
+        links = info.get("imageLinks") or {}
+        urls: list[str] = []
+        for key in ("extraLarge", "large", "medium", "small", "thumbnail", "smallThumbnail"):
+            url = self._upgrade_image(links.get(key))
+            if url:
+                urls.append(url)
+        covers: list[ProviderCover] = []
+        seen: set[str] = set()
+        language = info.get("language") if isinstance(info.get("language"), str) else None
+        for url in urls:
+            if url in seen:
+                continue
+            seen.add(url)
+            covers.append(
+                ProviderCover(
+                    provider=self.name,
+                    external_id=payload.external_id,
+                    image_url=url,
+                    title=payload.title,
+                    language=language,
+                    kind="poster",
+                    source="Google Books · обложка",
+                    template=payload.template or template,
+                )
+            )
+        return covers
 
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
         data = await self._get_json(f"{self.base_url}/volumes/{external_id}", params=self._params({}))

@@ -51,6 +51,7 @@ from dwmb.schemas import (
     ReviewCreate,
     TitleInput,
 )
+from dwmb.services import covers as covers_service
 from dwmb.services import database as database_service
 from dwmb.services import enrichment
 from dwmb.services import entities as entity_service
@@ -1432,6 +1433,155 @@ async def entity_upload_poster(
         )
     await session.commit()
     return _redirect(f"/entity/{entity_id}", notice="Обложка обновлена")
+
+
+def _covers_panel_context(
+    entity: Any,
+    settings: Settings,
+    *,
+    provider: str = "",
+    limit: int = 50,
+    search_result: Any | None = None,
+    search_error: str | None = None,
+) -> dict[str, Any]:
+    relevant = {(ext.provider or "").strip().lower() for ext in entity.external_ids}
+    options: list[dict[str, Any]] = []
+    for code in covers_service.COVER_PROVIDERS:
+        if code not in relevant:
+            continue
+        info = PROVIDER_INFO.get(code)
+        if info is None:
+            continue
+        options.append(
+            {
+                "code": code,
+                "label": info.label,
+                "configured": provider_configured(code, settings),
+            }
+        )
+    if entity.template in covers_service.AUDIO_TEMPLATES:
+        if not any(item["code"] == "deezer" for item in options):
+            options.append({"code": "deezer", "label": "Deezer (фолбэк)", "configured": True})
+        if not any(item["code"] == "itunes" for item in options):
+            info = PROVIDER_INFO.get("itunes")
+            if info is not None:
+                options.append(
+                    {
+                        "code": "itunes",
+                        "label": f"{info.label} (фолбэк)",
+                        "configured": provider_configured("itunes", settings),
+                    }
+                )
+    return {
+        "entity": entity,
+        "entity_id": entity.id,
+        "provider_options": options,
+        "selected_provider": provider,
+        "limit": limit,
+        "search_result": search_result,
+        "search_error": search_error,
+        "searched": search_result is not None or search_error is not None,
+    }
+
+
+@router.get("/entity/{entity_id}/covers", response_class=HTMLResponse)
+async def entity_covers_panel(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Ленивая HTMX-панель обложек провайдеров в карточке сущности."""
+    settings = get_settings()
+    try:
+        entity = await entity_service.get_entity_detail(session, entity_id, include_relations=False)
+    except NotFoundError:
+        if _is_htmx(request):
+            return HTMLResponse("Сущность не найдена", status_code=404)
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    context = _covers_panel_context(entity, settings)
+    if _is_htmx(request):
+        return _render(request, "partials/covers_panel.html", context)
+    return _render(request, "covers.html", context)
+
+
+@router.post("/entity/{entity_id}/covers", response_class=HTMLResponse)
+async def entity_covers_search(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Поиск обложек у провайдеров для существующей сущности."""
+    settings = get_settings()
+    form = await request.form()
+    provider = _form_text(form, "provider")
+    limit = _to_int(_form_text(form, "limit")) or 50
+    limit = min(max(limit, 1), 100)
+    try:
+        entity = await entity_service.get_entity_detail(session, entity_id, include_relations=False)
+    except NotFoundError:
+        if _is_htmx(request):
+            return HTMLResponse("Сущность не найдена", status_code=404)
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    search_result = None
+    search_error: str | None = None
+    try:
+        search_result = await covers_service.cover_search(
+            session,
+            settings,
+            entity_id,
+            provider=provider or None,
+            limit=limit,
+        )
+    except DomainError as exc:
+        search_error = exc.detail
+    context = _covers_panel_context(
+        entity,
+        settings,
+        provider=provider,
+        limit=limit,
+        search_result=search_result,
+        search_error=search_error,
+    )
+    if _is_htmx(request):
+        return _render(request, "partials/covers_results.html", context)
+    return _render(request, "covers.html", context)
+
+
+@router.post("/entity/{entity_id}/covers/apply")
+async def entity_covers_apply(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Заменяет обложку выбранного кандидата, не меняя остальные поля карточки."""
+    settings = get_settings()
+    form = await request.form()
+    provider = _form_text(form, "provider")
+    external_id = _form_text(form, "external_id")
+    image_url = _form_text(form, "image_url")
+    template = _form_text(form, "template") or None
+
+    def error_response(message: str) -> Any:
+        if _is_htmx(request):
+            return _render(request, "partials/import_status.html", {"import_error": message})
+        return _redirect(f"/entity/{entity_id}", error=message)
+
+    if not provider or not external_id or not image_url:
+        return error_response("Не выбран кандидат обложки")
+    try:
+        entity, asset = await covers_service.cover_apply(
+            session,
+            settings,
+            entity_id,
+            provider=provider,
+            external_id=external_id,
+            image_url=image_url,
+            template=template,
+        )
+    except DomainError as exc:
+        return error_response(exc.detail)
+    notice = f"Обложка заменена: {asset.provider or provider}"
+    if _is_htmx(request):
+        return _render(
+            request,
+            "partials/import_status.html",
+            {"import_error": None, "message": notice, "entity": entity},
+        )
+    return _redirect(f"/entity/{entity_id}", notice=notice)
 
 
 @router.post("/entity/{entity_id}/enrich")

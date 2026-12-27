@@ -9,6 +9,7 @@ from dwmb.providers.anilist import AniListProvider
 from dwmb.providers.base import (
     Provider,
     ProviderCandidate,
+    ProviderCover,
     ProviderError,
     ProviderPayload,
     ProviderUnavailableError,
@@ -150,6 +151,7 @@ __all__ = [
     "TEMPLATE_PROVIDERS",
     "Provider",
     "ProviderCandidate",
+    "ProviderCover",
     "ProviderError",
     "ProviderInfo",
     "ProviderPayload",

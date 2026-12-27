@@ -5,6 +5,7 @@ from typing import Any
 from dwmb.providers.base import (
     Provider,
     ProviderCandidate,
+    ProviderCover,
     ProviderError,
     ProviderExternalId,
     ProviderPayload,
@@ -185,6 +186,122 @@ class MusicBrainzProvider(Provider):
                 )
             )
         return results
+
+    async def _caa_cover_images(
+        self,
+        release_mbid: str,
+        *,
+        external_id: str,
+        title: str | None,
+        template: str | None,
+        release_title: str | None = None,
+    ) -> list[ProviderCover]:
+        data = await self._get_json(
+            f"{CAA_BASE}/{release_mbid}",
+            headers=self._headers(),
+            allow_not_found=True,
+        )
+        if not isinstance(data, dict):
+            return []
+        images = [item for item in data.get("images") or [] if isinstance(item, dict)]
+        covers: list[ProviderCover] = []
+        seen: set[str] = set()
+
+        def add(
+            url: Any,
+            *,
+            source: str,
+            kind: str,
+            subtitle: str | None = None,
+        ) -> None:
+            if not isinstance(url, str) or not url.strip():
+                return
+            clean = url.strip()
+            if clean in seen:
+                return
+            seen.add(clean)
+            covers.append(
+                ProviderCover(
+                    provider=self.name,
+                    external_id=external_id,
+                    image_url=clean,
+                    title=title or release_title,
+                    subtitle=subtitle or release_title,
+                    kind=kind,
+                    source=source,
+                    template=template,
+                )
+            )
+
+        has_front = any(bool(item.get("front")) for item in images)
+        if has_front:
+            add(
+                f"{CAA_BASE}/{release_mbid}/front-500",
+                source="Cover Art Archive · передняя обложка",
+                kind="poster",
+            )
+        for item in images:
+            types = [str(value) for value in (item.get("types") or []) if str(value).strip()]
+            is_front = bool(item.get("front"))
+            if is_front and has_front:
+                continue
+            url = item.get("image")
+            if not isinstance(url, str) or not url.strip():
+                thumbnails = item.get("thumbnails") or {}
+                if isinstance(thumbnails, dict):
+                    for key in ("500", "large", "1200", "small"):
+                        candidate = thumbnails.get(key)
+                        if isinstance(candidate, str) and candidate.strip():
+                            url = candidate
+                            break
+            label = ", ".join(types) if types else ("Front" if is_front else "Cover")
+            add(
+                url,
+                source=f"Cover Art Archive · {label}",
+                kind="poster" if is_front else "cover",
+            )
+        return covers
+
+    async def cover_images(self, external_id: str, *, template: str | None = None) -> list[ProviderCover]:
+        mbid = external_id.strip().rsplit("/", 1)[-1]
+        if not mbid:
+            raise ProviderError("MusicBrainz: пустой ID")
+        if template in {"artist", "person"}:
+            return []
+        if template == "song":
+            data = await self._mb(
+                f"recording/{mbid}",
+                params={"inc": "releases+artist-credits"},
+            )
+            release_ids: list[str] = []
+            release_titles: dict[str, str] = {}
+            for release in data.get("releases") or []:
+                if not isinstance(release, dict):
+                    continue
+                release_id = release.get("id")
+                if not isinstance(release_id, str) or not release_id or release_id in release_ids:
+                    continue
+                release_ids.append(release_id)
+                release_titles[release_id] = str(release.get("title") or "").strip()
+            release_ids.sort(key=lambda rid: (release_titles.get(rid, "").casefold(),))
+            recording_title = str(data.get("title") or "").strip() or None
+            for release_id in release_ids[:3]:
+                covers = await self._caa_cover_images(
+                    release_id,
+                    external_id=mbid,
+                    title=recording_title,
+                    template=template,
+                    release_title=release_titles.get(release_id) or None,
+                )
+                if covers:
+                    return covers
+            return []
+        return await self._caa_cover_images(
+            mbid,
+            external_id=mbid,
+            title=None,
+            template=template or "album",
+        )
 
     @staticmethod
     def _artist_credit_names(credit: list[dict[str, Any]]) -> str:

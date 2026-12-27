@@ -1,0 +1,60 @@
+{% if search_error %}
+  <div class="alert alert-danger py-2 px-3 small mb-0" role="alert">{{ search_error }}</div>
+{% else %}
+  {% if search_result and search_result.errors %}
+    <div class="alert alert-warning small" role="alert">
+      <strong>Замечания провайдеров:</strong>
+      <ul class="mb-0 mt-1">
+        {% for err in search_result.errors %}<li>{{ err }}</li>{% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+  {% if search_result and search_result.candidates %}
+    <p class="muted small mb-2">
+      Найдено обложек: {{ search_result.candidates|length }}.
+      Текущая обложка отмечена в списке; выберите другую и нажмите «Заменить обложку».
+    </p>
+    <div class="candidates-list">
+      {% for c in search_result.candidates %}
+      <div class="candidate-card{% if c.recommended %} candidate-suggested{% endif %}">
+        <img src="{{ c.image_url }}" class="candidate-poster" alt="" loading="lazy" referrerpolicy="no-referrer">
+        <div class="candidate-body">
+          <div class="candidate-title">
+            {{ c.title or entity.title }}
+            {% if c.recommended %}<span class="chip chip-ok ms-1">рекомендуется</span>{% endif %}
+            {% if c.current %}<span class="chip chip-accent ms-1">текущая обложка</span>{% endif %}
+          </div>
+          <div class="muted small">
+            {% if c.subtitle %}{{ c.subtitle }} · {% endif %}
+            <span class="chip">{{ c.provider }}</span>
+            {% if c.template %}<span class="chip">{{ TEMPLATE_LABELS.get(c.template, c.template) }}</span>{% endif %}
+            {% if c.kind == "still" %}<span class="chip">кадр</span>{% elif c.kind == "banner" %}<span class="chip">баннер</span>{% endif %}
+            {% if c.language %}<span class="chip">{{ c.language }}</span>{% endif %}
+            {% if c.width and c.height %}<span class="muted">{{ c.width }}×{{ c.height }}</span> · {% endif %}
+            {% if c.source %}<span>{{ c.source }}</span> · {% endif %}
+            {% if c.score is not none %}оценка {{ "%.1f"|format(c.score) }} · {% endif %}
+            <span class="font-monospace">{{ c.external_id }}</span>
+          </div>
+        </div>
+        <form method="post" action="/entity/{{ entity_id }}/covers/apply" class="candidate-actions"
+              hx-post="/entity/{{ entity_id }}/covers/apply" hx-target="next .candidate-status" hx-swap="innerHTML">
+          <input type="hidden" name="provider" value="{{ c.provider }}">
+          <input type="hidden" name="external_id" value="{{ c.external_id }}">
+          <input type="hidden" name="image_url" value="{{ c.image_url }}">
+          {% if c.template %}<input type="hidden" name="template" value="{{ c.template }}">{% endif %}
+          {% if c.current %}
+            <button type="button" class="btn btn-sm btn-outline-secondary" disabled>Текущая</button>
+          {% else %}
+            <button type="submit" class="btn btn-sm btn-accent">Заменить обложку</button>
+          {% endif %}
+        </form>
+        <div class="candidate-status"></div>
+      </div>
+      {% endfor %}
+    </div>
+  {% elif not (search_result and search_result.errors) %}
+    <p class="muted mb-0">
+      Обложек у провайдеров не найдено. Попробуйте выбрать другого провайдера или проверьте внешние ID сущности.
+    </p>
+  {% endif %}
+{% endif %}

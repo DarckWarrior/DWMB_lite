@@ -5,6 +5,7 @@ from typing import Any
 from dwmb.providers.base import (
     Provider,
     ProviderCandidate,
+    ProviderCover,
     ProviderError,
     ProviderExternalId,
     ProviderPayload,
@@ -153,6 +154,161 @@ class TmdbProvider(Provider):
         if kind == "movie":
             return await self._fetch_movie(raw_id)
         return await self._fetch_tv(raw_id)
+
+    async def cover_images(self, external_id: str, *, template: str | None = None) -> list[ProviderCover]:
+        value = external_id.strip()
+        if value.startswith("episode:"):
+            return await self._episode_cover_images(value)
+        kind, raw_id = self._parse_id(value, template)
+        payload = await self.fetch(value, template=template)
+        covers: list[ProviderCover] = []
+        seen: set[str] = set()
+
+        def add(
+            url: str | None,
+            *,
+            source: str,
+            kind_name: str = "poster",
+            width: int | None = None,
+            height: int | None = None,
+            language: str | None = None,
+            tooltip: str | None = None,
+            score: float | None = None,
+        ) -> None:
+            if not url or url in seen:
+                return
+            seen.add(url)
+            covers.append(
+                ProviderCover(
+                    provider=self.name,
+                    external_id=payload.external_id,
+                    image_url=url,
+                    title=payload.title,
+                    subtitle=tooltip,
+                    width=width,
+                    height=height,
+                    language=language,
+                    kind=kind_name,
+                    source=source,
+                    template=payload.template or template,
+                    score=score,
+                )
+            )
+
+        add(payload.poster_url, source="TMDB · основной постер")
+        try:
+            data = await self._request(f"/{kind}/{raw_id}/images")
+        except ProviderError:
+            data = {}
+        posters = data.get("posters") if isinstance(data, dict) else None
+        if isinstance(posters, list):
+            entries = [
+                item
+                for item in posters
+                if isinstance(item, dict)
+                and isinstance(item.get("file_path"), str)
+                and item["file_path"].strip()
+            ]
+            entries.sort(
+                key=lambda item: (
+                    float(item.get("vote_average") or 0.0),
+                    int(item.get("width") or 0),
+                ),
+                reverse=True,
+            )
+            for item in entries[:40]:
+                url = _image_url(item["file_path"])
+                lang = item.get("iso_639_1")
+                language = lang.strip() if isinstance(lang, str) and lang.strip() else None
+                width = item.get("width") if isinstance(item.get("width"), int) else None
+                height = item.get("height") if isinstance(item.get("height"), int) else None
+                vote = item.get("vote_average")
+                score = float(vote) if isinstance(vote, int | float) else None
+                parts: list[str] = []
+                if language:
+                    parts.append(language)
+                if width and height:
+                    parts.append(f"{width}×{height}")
+                add(
+                    url,
+                    source="TMDB · постеры",
+                    width=width,
+                    height=height,
+                    language=language,
+                    tooltip=" · ".join(parts) or None,
+                    score=score,
+                )
+        return covers
+
+    async def _episode_cover_images(self, external_id: str) -> list[ProviderCover]:
+        parts = external_id.split(":")
+        if len(parts) != 4 or not all(part.isdigit() for part in parts[1:]):
+            raise ProviderError("TMDB: ожидается ID вида episode:1396:1:1")
+        _, tv_id, season, episode = parts
+        data = await self._request(f"/tv/{tv_id}/season/{season}", params={"language": "ru-RU"})
+        item = next(
+            (
+                row
+                for row in data.get("episodes") or []
+                if isinstance(row, dict) and str(row.get("episode_number")) == episode
+            ),
+            None,
+        )
+        if item is None:
+            raise ProviderError(f"TMDB: эпизод {season}x{episode} не найден")
+        title = item.get("name") or f"Эпизод {episode}"
+        covers: list[ProviderCover] = []
+        seen: set[str] = set()
+
+        def add(url: str | None, *, source: str, **extra: Any) -> None:
+            if not url or url in seen:
+                return
+            seen.add(url)
+            covers.append(
+                ProviderCover(
+                    provider=self.name,
+                    external_id=external_id,
+                    image_url=url,
+                    title=title,
+                    kind="still",
+                    source=source,
+                    template="episode",
+                    **extra,
+                )
+            )
+
+        add(_image_url(item.get("still_path")), source="TMDB · кадр эпизода")
+        try:
+            images = await self._request(f"/tv/{tv_id}/season/{season}/episode/{episode}/images")
+        except ProviderError:
+            images = {}
+        stills = images.get("stills") if isinstance(images, dict) else None
+        if isinstance(stills, list):
+            entries = [
+                row
+                for row in stills
+                if isinstance(row, dict)
+                and isinstance(row.get("file_path"), str)
+                and row["file_path"].strip()
+            ]
+            entries.sort(
+                key=lambda row: (
+                    float(row.get("vote_average") or 0.0),
+                    int(row.get("width") or 0),
+                ),
+                reverse=True,
+            )
+            for row in entries[:30]:
+                lang = row.get("iso_639_1")
+                language = lang.strip() if isinstance(lang, str) and lang.strip() else None
+                add(
+                    _image_url(row["file_path"]),
+                    source="TMDB · кадры эпизода",
+                    width=row.get("width") if isinstance(row.get("width"), int) else None,
+                    height=row.get("height") if isinstance(row.get("height"), int) else None,
+                    language=language,
+                )
+        return covers
 
     def _parse_id(self, external_id: str, template: str | None) -> tuple[str, str]:
         value = external_id.strip()

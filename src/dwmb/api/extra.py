@@ -10,12 +10,17 @@ from dwmb.config import Settings, get_settings
 from dwmb.db.session import get_db
 from dwmb.providers import PROVIDER_INFO, provider_configured
 from dwmb.schemas import (
+    CoverApplyRequest,
+    CoverApplyResponse,
+    CoverSearchRequest,
+    CoverSearchResponse,
     EnrichmentApplyResponse,
     EnrichmentBatchRequest,
     EntityDetail,
     ImportBatchRequest,
     JobRead,
     LoadEpisodesRequest,
+    MediaAssetRead,
     PosterReloadRequest,
     ProviderApplyRequest,
     ProviderSearchRequest,
@@ -25,6 +30,7 @@ from dwmb.schemas import (
     RescanSearchResponse,
     ResolveImportRequest,
 )
+from dwmb.services import covers as covers_service
 from dwmb.services import database as database_service
 from dwmb.services import enrichment as enrichment_service
 from dwmb.services import jobs as jobs_service
@@ -94,6 +100,55 @@ async def entity_rescan_search(
         category=data.category,
         template=data.template,
         limit=data.limit,
+    )
+
+
+@router.post(
+    "/entities/{entity_id}/covers/search",
+    response_model=CoverSearchResponse,
+    tags=["providers"],
+)
+async def entity_covers_search(
+    entity_id: int,
+    data: CoverSearchRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> CoverSearchResponse:
+    return await covers_service.cover_search(
+        session,
+        settings,
+        entity_id,
+        provider=data.provider,
+        external_id=data.external_id,
+        template=data.template,
+        limit=data.limit,
+    )
+
+
+@router.post(
+    "/entities/{entity_id}/covers/apply",
+    response_model=CoverApplyResponse,
+    tags=["providers"],
+)
+async def entity_covers_apply(
+    entity_id: int,
+    data: CoverApplyRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> CoverApplyResponse:
+    _, asset = await covers_service.cover_apply(
+        session,
+        settings,
+        entity_id,
+        provider=data.provider,
+        external_id=data.external_id,
+        image_url=data.image_url,
+        template=data.template,
+    )
+    return CoverApplyResponse(
+        entity=await get_entity_detail(session, entity_id),
+        media=MediaAssetRead.model_validate(asset),
+        provider=(asset.provider or data.provider).strip().lower(),
     )
 
 

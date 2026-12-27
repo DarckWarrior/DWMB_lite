@@ -199,10 +199,76 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
             )
         if path == "/3/movie/27205":
             return _json(MOVIE)
+        if path == "/3/movie/27205/images":
+            return _json(
+                {
+                    "id": 27205,
+                    "posters": [
+                        {
+                            "file_path": "/poster.jpg",
+                            "width": 2000,
+                            "height": 3000,
+                            "iso_639_1": "en",
+                            "vote_average": 8.5,
+                            "vote_count": 100,
+                        },
+                        {
+                            "file_path": "/gallery-small.jpg",
+                            "width": 500,
+                            "height": 750,
+                            "iso_639_1": None,
+                            "vote_average": 7.0,
+                            "vote_count": 5,
+                        },
+                        {
+                            "file_path": "/gallery-best.jpg",
+                            "width": 1000,
+                            "height": 1500,
+                            "iso_639_1": "ru",
+                            "vote_average": 9.2,
+                            "vote_count": 50,
+                        },
+                    ],
+                }
+            )
         if path == "/3/movie/999":
             return _json({"status_message": "Not found"}, status=404)
         if path == "/3/tv/1396":
             return _json(TV)
+        if path == "/3/tv/1396/images":
+            return _json(
+                {
+                    "id": 1396,
+                    "posters": [
+                        {
+                            "file_path": "/tv-gallery.jpg",
+                            "width": 1000,
+                            "height": 1500,
+                            "iso_639_1": "en",
+                            "vote_average": 8.8,
+                            "vote_count": 15,
+                        }
+                    ],
+                }
+            )
+        if path == "/3/tv/1396/season/1/episode/1/images":
+            return _json(
+                {
+                    "id": 62085,
+                    "stills": [
+                        {
+                            "file_path": "/still-gallery.jpg",
+                            "width": 1920,
+                            "height": 1080,
+                            "iso_639_1": None,
+                            "vote_average": 9.0,
+                            "vote_count": 4,
+                        }
+                    ],
+                }
+            )
+        if path == "/3/collection/10/images":
+            return _json({"status_message": "Not found"}, status=404)
         if path == "/3/tv/1396/season/1":
             return _json(
                 {
@@ -229,7 +295,26 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
             )
         return _json({"status_message": "unexpected"}, status=500)
     if host == "coverartarchive.org":
-        if "missing" in path:
+        if path == "/release/rel-1":
+            return _json(
+                {
+                    "images": [
+                        {
+                            "front": True,
+                            "image": "https://coverartarchive.org/release/rel-1/front-1200.jpg",
+                            "thumbnails": {"500": "https://coverartarchive.org/release/rel-1/front-500"},
+                            "types": ["Front"],
+                        },
+                        {
+                            "front": False,
+                            "image": "https://coverartarchive.org/release/rel-1/back-1200.jpg",
+                            "thumbnails": {"500": "https://coverartarchive.org/release/rel-1/back-500"},
+                            "types": ["Back"],
+                        },
+                    ]
+                }
+            )
+        if path == "/release/rel-2" or "missing" in path:
             return _json({"error": "Not found"}, status=404)
         return _image()
     if host == "api.deezer.com":
@@ -353,6 +438,21 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
             )
         if path == "/lookup":
             item_id = request.url.params.get("id")
+            if item_id == "555" and request.url.params.get("entity") == "musicArtist":
+                return _json(
+                    {
+                        "resultCount": 1,
+                        "results": [
+                            {
+                                "wrapperType": "artist",
+                                "artistType": "Artist",
+                                "artistId": 555,
+                                "artistName": "Lumen",
+                                "artworkUrl100": "https://is1-ssl.mzstatic.com/image/artist/100x100bb.jpg",
+                            }
+                        ],
+                    }
+                )
             if item_id == "1516825825":
                 return _json(
                     {
@@ -452,7 +552,7 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                             "artist": {"id": "artist-1", "name": "Daft Punk", "sort-name": "Daft Punk"},
                         }
                     ],
-                    "releases": [{"title": "Random Access Memories"}],
+                    "releases": [{"id": "rel-1", "title": "Random Access Memories"}],
                 }
             )
         if path == "/ws/2/artist":
@@ -633,7 +733,7 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                     "subject_places": ["London"],
                     "subject_people": ["Winston Smith"],
                     "subject_times": ["1984"],
-                    "covers": [42],
+                    "covers": [42, 43, 0],
                     "first_publish_date": "1949",
                     "authors": [{"author": {"key": "/authors/OL1A"}}],
                 }
@@ -659,7 +759,14 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                         "language": "en",
                         "categories": ["Fiction", "Dystopian"],
                         "industryIdentifiers": [{"type": "ISBN_13", "identifier": "9780451524935"}],
-                        "imageLinks": {"thumbnail": "http://books.google.com/books/content?id=gb1"},
+                        "imageLinks": {
+                            "smallThumbnail": "http://books.google.com/books/content?id=gb1&img=1&zoom=5&edge=curl",
+                            "thumbnail": "http://books.google.com/books/content?id=gb1&img=1&zoom=1&edge=curl",
+                            "small": "http://books.google.com/books/content?id=gb1&img=1&zoom=2",
+                            "medium": "http://books.google.com/books/content?id=gb1&img=1&zoom=3",
+                            "large": "http://books.google.com/books/content?id=gb1&img=1&zoom=4",
+                            "extraLarge": "http://books.google.com/books/content?id=gb1&img=1&zoom=6",
+                        },
                     },
                 }
             )

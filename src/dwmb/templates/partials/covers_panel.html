@@ -1,0 +1,38 @@
+<details class="card-panel covers-panel mb-3" id="covers-panel" open>
+  <summary>Обложки у провайдеров</summary>
+  <p class="muted small mt-2 mb-3">
+    Поиск обложек по внешним ID сущности. Выбранная обложка скачивается локально и заменяет текущую;
+    остальные поля карточки не меняются.
+  </p>
+  {% if provider_options %}
+  <form method="post" action="/entity/{{ entity_id }}/covers"
+        hx-post="/entity/{{ entity_id }}/covers" hx-target="#covers-results" hx-swap="innerHTML"
+        hx-indicator="#covers-spinner" class="row g-2 align-items-end">
+    <div class="col-md-4">
+      <label class="form-label small" for="covers-provider">Провайдер</label>
+      <select id="covers-provider" name="provider" class="form-select form-select-sm">
+        <option value="">Все доступные</option>
+        {% for p in provider_options %}
+          <option value="{{ p.code }}" {% if selected_provider == p.code %}selected{% endif %}>
+            {{ p.label }}{% if not p.configured %} (не настроен){% endif %}
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-2 col-4">
+      <label class="form-label small" for="covers-limit">Лимит</label>
+      <input id="covers-limit" name="limit" type="number" min="1" max="100" value="{{ limit }}" class="form-control form-control-sm">
+    </div>
+    <div class="col-md-3 col-8 d-grid">
+      <button type="submit" class="btn btn-sm btn-accent">Найти обложки
+        <span id="covers-spinner" class="htmx-indicator spinner-border spinner-border-sm ms-1" role="status" aria-hidden="true"></span>
+      </button>
+    </div>
+  </form>
+  {% else %}
+    <p class="muted small mb-0">У сущности нет внешних ID провайдеров, для которых можно подобрать обложку.</p>
+  {% endif %}
+  <div id="covers-results" class="mt-3">
+    {% if searched %}{% include "partials/covers_results.html" %}{% endif %}
+  </div>
+</details>

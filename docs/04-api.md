@@ -192,6 +192,8 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 | POST | `/providers/search` | `ProviderSearchRequest` (см. ниже) → `{"query", "candidates": [...], "errors": [...]}` |
 | POST | `/providers/apply` | `ProviderApplyRequest` → `{"entity": EntityDetail, "report": {...}}` |
 | POST | `/entities/{entity_id}/rescan/search` | `RescanSearchRequest` → `RescanSearchResponse`: пересканирование существующей сущности (`query` по умолчанию — её название, `provider`, `category_id`/`category`/`template`, `limit` 1..50) |
+| POST | `/entities/{entity_id}/covers/search` | `CoverSearchRequest` → `CoverSearchResponse`: поиск обложек у провайдеров по внешним ID сущности (см. «Поиск и замена обложек») |
+| POST | `/entities/{entity_id}/covers/apply` | `CoverApplyRequest` → `CoverApplyResponse`: перепроверить выбранный URL у провайдера, скачать и заменить локальную обложку |
 | POST | `/providers/enrich` | `{"items": [{"entity_id": 1} | {"entity_id": 1, "provider": "tmdb", "external_id": "movie:1", "query": "..."}], "mode": "fill_empty", "download_media": true}` → `202 JobRead` (до 200 элементов) |
 | POST | `/providers/load-episodes` | `{"entity_id": 5, "season_numbers": [1], "download_media": false}` — синхронная загрузка эпизодов (сезоны можно не указывать — возьмутся все по `meta.seasons_count`, максимум 30) |
 | POST | `/providers/load-episodes/async` | то же тело → `202 JobRead` с заданием `load_episodes` (рекомендуется для агента) |
@@ -204,6 +206,47 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 `ProviderApplyRequest`: `provider`, `external_id`, `entity_id` (обновить существующую) **или** `category_id`/`category` (создать; иначе первая подходящая сущность по внешнему ID или категория по умолчанию), `template` (необязательная подсказка шаблона, если не удаётся определить по категории/сущности; например `franchise` для `collection:{id}`, `clip` для `itunes`), `mode` (`fill_empty` — заполнять только пустые поля и не трогать ручные значения; `overwrite` — перезаписать поля провайдера; `replace` — исправить ошибочную существующую запись: полная замена названия, описания, годов, `poster_url`, `meta`, названий, внешних ID, managed- и несовместимых связей и `source_records`; категория — явная из запроса, иначе текущая при совпадении шаблона провайдера, иначе категория по умолчанию для шаблона; конфликт нового внешнего ID с другой сущностью — `409 conflict` с `existing_entity_id`/`existing_entity_title` до любых изменений; обложка при `download_media=true` заменяется, а при отсутствии `image_url` старый локальный постер удаляется и `poster_url` очищается; при `download_media=false` медиа не трогается; валидные структурные `contains` сериал→эпизоды и альбом→треки сохраняются), `download_media` (по умолчанию `true`). Для TMDB-коллекции (`collection:{id}`) создаётся сущность-коллекция (`franchise`) с описанием/обложкой и связями `contains` на фильмы состава (части тоже создаются/обновляются с постерами; части без названия или даты выпуска, например пустые анонсы-заглушки, отбрасываются, позиции перенумеровываются). Для исполнителя MusicBrainz (`artist` MBID) при обогащении создаются участники (`person`, связь `member_of` с ролями/годами); выборочный поиск/загрузка состава есть в веб-карточке (`/artist-members`, `/load-members` → задание `load_members`) и в сервисе `search_artist_members`/`load_artist_members`. Фолбэк обложек: у исполнителя без обложки ищется портрет в Deezer; у альбома/песни при отсутствии или 404 Cover Art Archive ищется обложка в Deezer (`search/track`/`search/album`), затем в iTunes (`entity=song`). У альбома сохранённая обложка распространяется на связанные песни; если при импорте песни у неё нет обложки, берётся обложка альбома из локального файла или `poster_url`, а затем потоковый фолбэк. При `download_media: true` обложки связанных сущностей (фото персон из `profile_path`, постеры частей коллекции, обложки клипов/исполнителей/альбомов/песен) сохраняются локально. В отчёте дополнительно может быть `media_provider` (`deezer`/`itunes`).
 
 Отчёт `report`: `action` (`created`/`updated`), `entity_id`, `title`, `created_fields`, `updated_fields`, `removed_fields` (для `replace` — очищенные поля, включая `description`, `year`, `poster_url`, `meta.*`), `titles_added`, `titles_removed`, `external_ids_added`, `external_ids_removed`, `relations_created`, `relations_existing`, `relations_invalid`, `relations_removed`, `related_entities_created`, `category_changed` (только `replace`), `media_action` (`stored`/`skipped`/`failed`/`no_image`/`removed`), `media_removed`, `media_path`, `warnings`.
+
+### Поиск и замена обложек
+
+Позволяет выбрать обложку у другого провайдера или другое изображение того же провайдера без ручного поиска URL и скачивания.
+
+`POST /entities/{entity_id}/covers/search`
+
+Тело `CoverSearchRequest` (все поля необязательны):
+
+- `provider` — `tmdb`, `anilist`, `openlibrary`, `googlebooks`, `musicbrainz`, `itunes` или музыкальный фолбэк `deezer`; неизвестный провайдер → `400`.
+- `external_id` — фильтр по конкретному внешнему ID (например, `movie:27205`).
+- `template` — переопределить шаблон сущности для запроса обложек.
+- `limit` — 1..100, по умолчанию 50.
+
+Ответ `CoverSearchResponse`:
+
+```json
+{
+  "entity_id": 1,
+  "template": "movie",
+  "candidates": [
+    {"provider": "tmdb", "external_id": "movie:27205",
+     "image_url": "https://image.tmdb.org/t/p/w500/gallery-best.jpg",
+     "title": "Начало", "subtitle": "ru · 1000×1500",
+     "width": 1000, "height": 1500, "language": "ru",
+     "kind": "poster", "source": "TMDB · постеры", "template": "movie",
+     "score": 9.2, "current": false, "recommended": true}
+  ],
+  "errors": []
+}
+```
+
+Правила: кандидаты собираются по `external_ids` сущности (и фолбэкам Deezer/iTunes для шаблонов `artist`/`album`/`song`, `external_id = "entity:{id}"`); ошибки отдельных провайдеров попадают в `errors` и не роняют весь поиск; дубли URL удаляются; `current=true` отмечает совпадение с `poster_url`/`source_url` текущего постера; если текущей обложки в выдаче нет, первый кандидат-постер получает `recommended=true`. `image_url` можно использовать только в `covers/apply` (сервер его перепроверит).
+
+`POST /entities/{entity_id}/covers/apply`
+
+Тело `CoverApplyRequest`: `provider`, `external_id`, `image_url`, `template` (необязательно).
+
+Сервер заново получает список обложек выбранных провайдера, внешнего ID и шаблона и требует точного совпадения `image_url` (произвольный URL/SSRF → `422 validation_error`). Затем изображение скачивается и сохраняется локально (`media_assets`, `role=poster`, `provider`, `source_url`), создаётся превью, старые файлы постера удаляются, `entities.poster_url` обновляется; остальные поля сущности не меняются, схема БД не меняется.
+
+Ответ `CoverApplyResponse`: `{"entity": EntityDetail, "media": MediaAssetRead, "provider": "tmdb"}`. Ошибка сети/провайдера или невалидное изображение → `400 domain_error`, старый постер и его файлы сохраняются.
 
 ## Импорт
 

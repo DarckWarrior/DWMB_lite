@@ -8,6 +8,7 @@ from dwmb.normalize import slugify
 from dwmb.providers.base import (
     Provider,
     ProviderCandidate,
+    ProviderCover,
     ProviderError,
     ProviderExternalId,
     ProviderPayload,
@@ -59,6 +60,7 @@ query ($id: Int) {
     averageScore
     popularity
     coverImage { extraLarge large }
+    bannerImage
     title { romaji english native }
     synonyms
     staff(perPage: 12, sort: RELEVANCE) {
@@ -261,6 +263,35 @@ class AniListProvider(Provider):
             )
         results.sort(key=lambda candidate: candidate.score or 0.0, reverse=True)
         return results[:limit]
+
+    async def cover_images(self, external_id: str, *, template: str | None = None) -> list[ProviderCover]:
+        payload = await self.fetch(external_id, template=template)
+        media = payload.raw if isinstance(payload.raw, dict) else {}
+        cover = media.get("coverImage") or {}
+        covers: list[ProviderCover] = []
+        seen: set[str] = set()
+
+        def add(url: Any, *, source: str, kind: str = "poster") -> None:
+            clean = _clean_image(url)
+            if not clean or clean in seen:
+                return
+            seen.add(clean)
+            covers.append(
+                ProviderCover(
+                    provider=self.name,
+                    external_id=payload.external_id,
+                    image_url=clean,
+                    title=payload.title,
+                    kind=kind,
+                    source=source,
+                    template=payload.template or template,
+                )
+            )
+
+        add(cover.get("extraLarge"), source="AniList · постер")
+        add(cover.get("large"), source="AniList · постер (копия меньше)")
+        add(media.get("bannerImage"), source="AniList · баннер", kind="banner")
+        return covers
 
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
         raw_id = external_id.strip()

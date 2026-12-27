@@ -8,6 +8,7 @@ from dwmb.normalize import normalize_title, slugify
 from dwmb.providers.base import (
     Provider,
     ProviderCandidate,
+    ProviderCover,
     ProviderError,
     ProviderExternalId,
     ProviderPayload,
@@ -140,6 +141,58 @@ class ItunesProvider(Provider):
             return None
         scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
         return scored[0][2]
+
+    async def cover_images(self, external_id: str, *, template: str | None = None) -> list[ProviderCover]:
+        raw_id = external_id.strip()
+        if raw_id.startswith("artist:"):
+            artist_id = raw_id.split(":", 1)[1].strip()
+            if not artist_id.isdigit():
+                raise ProviderError("iTunes: ожидается ID вида artist:123456789")
+            data = await self._get_json(
+                f"{ITUNES_BASE}/lookup",
+                params={"id": artist_id, "entity": "musicArtist", "country": "RU"},
+            )
+            covers: list[ProviderCover] = []
+            seen: set[str] = set()
+            for item in data.get("results") or []:
+                if not isinstance(item, dict):
+                    continue
+                url = _artwork(
+                    item.get("artworkUrl100") or item.get("artworkUrl60") or item.get("artworkUrl30")
+                )
+                if not url or url in seen:
+                    continue
+                seen.add(url)
+                covers.append(
+                    ProviderCover(
+                        provider=self.name,
+                        external_id=f"artist:{artist_id}",
+                        image_url=url,
+                        title=item.get("artistName") or item.get("collectionName"),
+                        kind="poster",
+                        source="iTunes · портрет",
+                        template=template,
+                    )
+                )
+            return covers
+        payload = await self.fetch(external_id, template=template)
+        urls: list[str] = []
+        for url in (payload.poster_url, payload.image_url):
+            if url and url not in urls:
+                urls.append(url)
+        return [
+            ProviderCover(
+                provider=self.name,
+                external_id=payload.external_id,
+                image_url=url,
+                title=payload.title,
+                subtitle=payload.related[0].title if payload.related else None,
+                kind="poster",
+                source="iTunes · обложка",
+                template=payload.template or template,
+            )
+            for url in urls
+        ]
 
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
         if template == "person":

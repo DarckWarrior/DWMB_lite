@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (70 тестов)
+## Что покрыто (78 тестов)
 
 ### `tests/test_core_api.py` (5)
 
@@ -53,7 +53,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 ### `tests/test_providers.py` (13)
 
-Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client`; фикстуры повторяют ответы TMDB (включая пустую часть коллекции «Моана 3» без даты), Open Library, Google Books, MusicBrainz (включая `member of band`), iTunes, Deezer и OMDb, PNG-обложка генерируется Pillow.
+Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client` (и `covers.make_http_client` для обложек); фикстуры повторяют ответы TMDB (включая пустую часть коллекции «Моана 3» без даты и галереи `/images`), Open Library (включая `covers[]`), Google Books (включая `imageLinks`), MusicBrainz (включая `member of band` и JSON Cover Art Archive), iTunes, Deezer и OMDb, PNG-обложка генерируется Pillow.
 
 - `test_tmdb_provider_mapping` — поиск/загрузка фильма и сериала TMDB, включая жанры и ключевые слова (`keywords.keywords` у фильма и `keywords.results` у сериала).
 - `test_apply_tmdb_creates_people_media_and_protects_manual` — создание людей, связей, сохранение обложки и превью; обложки персон (`profile_path`) скачиваются локально; `fill_empty` не перезаписывает ручные поля (включая `meta.keywords`), `overwrite` перезаписывает.
@@ -102,6 +102,17 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_demo_seed_populates_all_categories_and_is_idempotent` — демо-набор создаёт 54 сущности во всех 18 категориях (минимум по 2), 50 связей восьми типов, оценки, рецензии, записи списков и поисковые документы для всех сущностей; проверяет открытые произведения и связи (`Прибытие поезда`, «Дракула» → «Носферату»), маркер `app_state`, идемпотентность повторного запуска.
 - `test_demo_seed_skips_non_empty_database_and_does_not_reseed_after_clear` — непустая БД не дополняется демо-данными (ставится маркер `seeded=false`), а после ручной очистки повторное заполнение не происходит.
 
+### `tests/test_covers.py` (8)
+
+- `test_provider_cover_images_sources` — `cover_images` всех провайдеров на мок-HTTP: TMDB (фильм/сериал/эпизод, сортировка и лимиты галереи), Open Library (`covers[]`), Google Books (`imageLinks` с апгрейдом URL), MusicBrainz/Cover Art Archive (JSON `images[]`, `front-500`, 404/пусто, песня через релизы), iTunes (клип и портрет `artist:{id}`), плюс `AniList` в `test_anilist.py`.
+- `test_cover_search_multiple_providers_current_and_filters` — кандидаты от двух провайдеров с дедупликацией URL, пометка `current` по `poster_url`, фильтры `provider`/`limit`, ошибки неизвестного провайдера и шаблона, отсутствие внешних ID.
+- `test_cover_search_collects_provider_errors_and_recommends_without_current` — ошибка одного внешнего ID попадает в `errors`, остальные кандидаты возвращаются; без текущей обложки первый постер получает `recommended`; при полном отказе `candidates=[]`.
+- `test_cover_apply_replaces_poster_files_and_keeps_entity_fields` — замена постера: новый локальный файл и превью, удаление старых файлов, обновление `poster_url`/`media_assets`, остальные поля `EntityDetail` не меняются.
+- `test_cover_apply_rejects_foreign_url_and_keeps_poster_on_download_errors` — произвольный URL отклоняется до скачивания, сетевая ошибка и невалидное изображение не трогают старый постер и его файлы.
+- `test_cover_artist_and_album_fallback_search_and_apply` — музыкальные фолбэки Deezer для исполнителя и альбома (`external_id = "entity:{id}"`) и их применение.
+- `test_cover_api_search_apply_and_validation` — REST `POST /entities/{id}/covers/search` и `/covers/apply`, свежий `EntityDetail` и `MediaAssetRead`, `current` после замены, `422` на чужой URL, `400` на неизвестного провайдера и ошибку провайдера, `404` для несуществующей сущности, валидация `limit`.
+- `test_cover_web_panel_search_apply_and_errors` — ленивая панель в карточке и fallback-страница, HTMX-поиск и полный рендер, чипы текущей/рекомендуемой обложки, применение через HTMX и редирект `303`, ошибки поиска/применения, сохранение остальных полей, удаление старых файлов, `404` для несуществующей сущности.
+
 ### `tests/test_refresh.py` (5)
 
 - `test_refresh_missing_posters_and_relations_via_api` — страницы настроек с кнопками и счётчиками, API `POST /admin/refresh-missing`, задание `refresh_missing` для `scope=posters` (поиск TMDB по названию/году, создание обложки, внешнего ID и связи `directed_by`), следующая запись для `scope=relations` с мок-HTTP, запись попытки `unmatched`, повторный запуск с `retry_failed=true`.
@@ -112,7 +123,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 ### `tests/test_anilist.py` (2)
 
-- `test_anilist_provider_search_and_fetch` — поиск и загрузка AniList через GraphQL-мок: варианты названий и синонимы, `TV_SHORT` → `series`, обложка, описание с очисткой HTML, жанры и ключевые слова из `tags` (без спойлеров и дублей жанров, по убыванию ранга), staff (`directed_by`/`written_by` только для значимых ролей), озвучка (`starring`), внешние ID и метаданные.
+- `test_anilist_provider_search_and_fetch` — поиск и загрузка AniList через GraphQL-мок: варианты названий и синонимы, `TV_SHORT` → `series`, обложка, описание с очисткой HTML, жанры и ключевые слова из `tags` (без спойлеров и дублей жанров, по убыванию ранга), staff (`directed_by`/`written_by` только для значимых ролей), озвучка (`starring`), внешние ID и метаданные; `cover_images` возвращает `extraLarge`, `large` и `bannerImage`.
 - `test_refresh_falls_back_to_anilist_with_exact_year` — при ошибке TMDB задание переходит к AniList, принимает единственного кандидата с точным годом при кросс-языковом названии (`match_strategy=exact_year`), сохраняет обложку, связи и внешний ID AniList.
 
 ### `tests/test_rescan.py` (13)

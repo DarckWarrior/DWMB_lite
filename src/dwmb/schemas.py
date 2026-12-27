@@ -516,6 +516,50 @@ class RescanSearchResponse(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+class CoverCandidate(BaseModel):
+    provider: str
+    external_id: str
+    image_url: str
+    title: str | None = None
+    subtitle: str | None = None
+    width: int | None = None
+    height: int | None = None
+    language: str | None = None
+    kind: str = "poster"
+    source: str = ""
+    template: str | None = None
+    score: float | None = None
+    current: bool = False
+    recommended: bool = False
+
+
+class CoverSearchRequest(BaseModel):
+    provider: str | None = None
+    external_id: str | None = None
+    template: str | None = None
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class CoverSearchResponse(BaseModel):
+    entity_id: int
+    template: str
+    candidates: list[CoverCandidate] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+class CoverApplyRequest(BaseModel):
+    provider: str = Field(min_length=1)
+    external_id: str = Field(min_length=1)
+    image_url: str = Field(min_length=1)
+    template: str | None = None
+
+
+class CoverApplyResponse(BaseModel):
+    entity: EntityDetail
+    media: MediaAssetRead
+    provider: str
+
+
 class ProviderApplyRequest(BaseModel):
     provider: str
     external_id: str

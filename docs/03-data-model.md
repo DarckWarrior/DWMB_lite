@@ -282,9 +282,12 @@
     "provider": "tmdb", "external_id": "movie:27205", "title": "Начало",
     "action": "created", "entity_id": 1,
     "created_fields": ["title", "titles", "external_ids"],
-    "updated_fields": [], "titles_added": 2, "external_ids_added": 1,
+    "updated_fields": [], "removed_fields": [],
+    "titles_added": 2, "titles_removed": 0,
+    "external_ids_added": 1, "external_ids_removed": 0,
     "relations_created": 4, "relations_existing": 0, "relations_invalid": 0,
-    "related_entities_created": 3, "media_action": "stored",
+    "relations_removed": 0, "related_entities_created": 3,
+    "media_action": "stored", "media_removed": 0, "category_changed": false,
     "media_path": "posters/1/…png", "warnings": []
   }],
   "errors": []

@@ -8,7 +8,7 @@ from functools import partial
 from typing import Any
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,15 +51,21 @@ from dwmb.schemas import (
 from dwmb.schemas import ProviderCandidate as ProviderCandidateSchema
 from dwmb.services import relation_types as relation_types_service
 from dwmb.services.entities import (
+    _build_titles,
     _normalize_external_inputs,
     create_entity,
     find_existing_by_external_id,
     get_entity,
     resolve_category,
 )
-from dwmb.services.errors import DomainError
-from dwmb.services.media import copy_image_asset, existing_asset, fetch_and_store_image
-from dwmb.services.search import refresh_search_document
+from dwmb.services.errors import ConflictError, DomainError, ValidationError
+from dwmb.services.media import (
+    copy_image_asset,
+    delete_entity_role_media,
+    existing_asset,
+    fetch_and_store_image,
+)
+from dwmb.services.search import neighbor_ids, refresh_search_document
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +84,19 @@ DEFAULT_CATEGORY_BY_TEMPLATE: dict[str, str] = {
 }
 
 _LATER_YEAR_TOLERANCE = 1
+
+_PROVIDER_MANAGED_RELATIONS = frozenset(
+    {
+        "directed_by",
+        "written_by",
+        "starring",
+        "authored_by",
+        "performed_by",
+        "member_of",
+        "narrated_by",
+    }
+)
+_PROVIDER_CONTAINS_TEMPLATES = frozenset({"franchise"})
 
 
 def _is_empty(value: Any) -> bool:
@@ -534,6 +553,175 @@ def _payload_external_inputs(payload: ProviderPayload) -> list[ExternalIdInput]:
         ExternalIdInput(provider=item.provider, external_id=item.external_id, url=item.url)
         for item in payload.all_external_ids()
     ]
+
+
+async def _ensure_external_ids_available_for_replace(
+    session: AsyncSession, inputs: list[ExternalIdInput], *, entity_id: int
+) -> None:
+    """Проверяет конфликты новых внешних ID до любых изменений (для режима replace)."""
+    for ext in inputs:
+        row = (
+            await session.execute(
+                select(ExternalId.entity_id, Entity.title)
+                .join(Entity, Entity.id == ExternalId.entity_id)
+                .where(
+                    ExternalId.provider == ext.provider,
+                    ExternalId.external_id == ext.external_id,
+                    ExternalId.entity_id != entity_id,
+                )
+            )
+        ).first()
+        if row is None:
+            continue
+        owner_id, owner_title = int(row[0]), str(row[1])
+        raise ConflictError(
+            f"Внешний ID {ext.provider}:{ext.external_id} уже привязан к сущности "
+            f"«{owner_title}» (id={owner_id})",
+            extra={"existing_entity_id": owner_id, "existing_entity_title": owner_title},
+        )
+
+
+async def _replace_titles(session: AsyncSession, entity: Entity, payload: ProviderPayload) -> tuple[int, int]:
+    old_rows = (
+        await session.scalars(select(EntityTitle.title).where(EntityTitle.entity_id == entity.id))
+    ).all()
+    old_keys = {str(title).strip().casefold() for title in old_rows if str(title).strip()}
+    new_rows = _build_titles(
+        payload.title,
+        [
+            TitleInput(
+                title=item.title,
+                language_code=item.language_code,
+                title_type=item.title_type,
+            )
+            for item in payload.titles
+            if item.title and item.title.strip()
+        ],
+    )
+    new_keys = {row.title.strip().casefold() for row in new_rows}
+    await session.execute(delete(EntityTitle).where(EntityTitle.entity_id == entity.id))
+    await session.flush()
+    for row in new_rows:
+        row.entity_id = entity.id
+        session.add(row)
+    await session.flush()
+    session.expire(entity, ["titles"])
+    return len(new_keys - old_keys), len(old_keys - new_keys)
+
+
+async def _replace_external_ids(
+    session: AsyncSession, entity: Entity, inputs: list[ExternalIdInput]
+) -> tuple[int, int]:
+    normalized = _normalize_external_inputs(inputs)
+    old_rows = (
+        await session.execute(
+            select(ExternalId.provider, ExternalId.external_id).where(ExternalId.entity_id == entity.id)
+        )
+    ).all()
+    old_keys = {(str(provider).strip().lower(), str(ext_id).strip()) for provider, ext_id in old_rows}
+    new_keys = {(item.provider, item.external_id) for item in normalized}
+    await session.execute(delete(ExternalId).where(ExternalId.entity_id == entity.id))
+    await session.flush()
+    for item in normalized:
+        session.add(
+            ExternalId(
+                entity_id=entity.id,
+                provider=item.provider,
+                external_id=item.external_id,
+                url=item.url,
+            )
+        )
+    await session.flush()
+    session.expire(entity, ["external_ids"])
+    return len(new_keys - old_keys), len(old_keys - new_keys)
+
+
+async def _clear_replaced_relations(
+    session: AsyncSession,
+    entity: Entity,
+    payload: ProviderPayload,
+    *,
+    old_template: str,
+    new_template: str,
+    relation_definitions: dict[str, RelationTypeDef],
+) -> tuple[int, set[int]]:
+    """Удаляет managed-связи провайдера и связи, несовместимые с новой категорией."""
+    relations = (
+        await session.scalars(
+            select(EntityRelation).where(
+                or_(
+                    EntityRelation.from_entity_id == entity.id,
+                    EntityRelation.to_entity_id == entity.id,
+                )
+            )
+        )
+    ).all()
+    neighbor_ids_set = {
+        relation.from_entity_id if relation.to_entity_id == entity.id else relation.to_entity_id
+        for relation in relations
+    }
+    neighbor_ids_set.discard(entity.id)
+    template_map: dict[int, str] = {}
+    if neighbor_ids_set:
+        template_rows = (
+            await session.execute(
+                select(Entity.id, Category.template)
+                .join(Category, Category.id == Entity.category_id)
+                .where(Entity.id.in_(neighbor_ids_set))
+            )
+        ).all()
+        template_map = {int(neighbor_id): str(template) for neighbor_id, template in template_rows}
+
+    payload_relation_types = {relation.relation_type for relation in payload.related}
+    # Структурные цепочки series→episodes и album→треки — ручные/пользовательские
+    # иерархии, их валидные связи при замене сохраняем. Провайдерские contains
+    # (например, коллекция→части франшизы) считаются managed и заменяются.
+    structural_templates = frozenset({"series", "album"})
+    managed_contains = (
+        "contains" in payload_relation_types
+        and old_template not in structural_templates
+        and new_template not in structural_templates
+    ) or (old_template in _PROVIDER_CONTAINS_TEMPLATES or new_template in _PROVIDER_CONTAINS_TEMPLATES)
+    delete_ids: list[int] = []
+    for relation in relations:
+        from_template = (
+            new_template
+            if relation.from_entity_id == entity.id
+            else template_map.get(relation.from_entity_id, "")
+        )
+        to_template = (
+            new_template
+            if relation.to_entity_id == entity.id
+            else template_map.get(relation.to_entity_id, "")
+        )
+        compatible = validate_relation_templates(
+            relation.relation_type, from_template, to_template, relation_definitions
+        )
+        outgoing = relation.from_entity_id == entity.id
+        managed = outgoing and (
+            relation.relation_type in _PROVIDER_MANAGED_RELATIONS
+            or (relation.relation_type == "contains" and managed_contains)
+        )
+        if not compatible or managed:
+            delete_ids.append(relation.id)
+    if delete_ids:
+        await session.execute(delete(EntityRelation).where(EntityRelation.id.in_(delete_ids)))
+        await session.flush()
+    return len(delete_ids), neighbor_ids_set
+
+
+async def _delete_stale_source_records(
+    session: AsyncSession, entity_id: int, *, provider: str, external_id: str
+) -> None:
+    await session.execute(
+        delete(SourceRecord).where(
+            SourceRecord.entity_id == entity_id,
+            or_(
+                SourceRecord.provider != provider,
+                SourceRecord.external_id != external_id,
+            ),
+        )
+    )
 
 
 def _merge_meta(existing: dict[str, Any], incoming: dict[str, Any], *, overwrite: bool) -> list[str]:
@@ -994,7 +1182,10 @@ async def apply_provider_item(
     template: str | None = None,
 ) -> tuple[Entity, dict[str, Any]]:
     """Применяет данные провайдера к сущности (или создаёт её). Возвращает (entity, report)."""
-    overwrite = mode == "overwrite"
+    if mode not in {"fill_empty", "overwrite", "replace"}:
+        raise DomainError(f"Неизвестный режим применения: {mode}")
+    replace = mode == "replace"
+    overwrite = mode in {"overwrite", "replace"}
     warnings: list[str] = []
     report: dict[str, Any] = {
         "provider": provider_name,
@@ -1003,12 +1194,18 @@ async def apply_provider_item(
         "action": "updated",
         "created_fields": [],
         "updated_fields": [],
+        "removed_fields": [],
         "titles_added": 0,
+        "titles_removed": 0,
         "external_ids_added": 0,
+        "external_ids_removed": 0,
         "relations_created": 0,
         "relations_existing": 0,
         "relations_invalid": 0,
+        "relations_removed": 0,
         "related_entities_created": 0,
+        "media_removed": 0,
+        "category_changed": False,
         "warnings": warnings,
     }
 
@@ -1027,28 +1224,55 @@ async def apply_provider_item(
         if template is not None and template not in TEMPLATE_CODES:
             raise DomainError(f"Неизвестный шаблон: {template}")
         target: Entity | None = None
-        template_hint: str | None = None
+        explicit_category: Category | None = None
         if entity_id is not None:
             target = await get_entity(session, entity_id)
-            template_hint = target.category.template
-        elif category_id is not None or category:
-            category_obj = await resolve_category(session, category_id, category)
-            template_hint = category_obj.template
+        if category_id is not None or category:
+            explicit_category = await resolve_category(session, category_id, category)
+
+        template_hint: str | None = None
+        if explicit_category is not None:
+            template_hint = explicit_category.template
         elif template is not None:
             template_hint = template
+        elif target is not None:
+            template_hint = target.category.template
 
         payload = await provider.fetch(external_id, template=template_hint)
 
         if target is None:
             target = await find_existing_by_external_id(session, provider_name, payload.external_id)
-        if target is not None:
-            template_hint = target.category.template
+        existing_target = target
+        replace_applied = replace and existing_target is not None
+        replace_category: Category | None = None
+        new_external_inputs: list[ExternalIdInput] = []
+        if replace_applied:
+            assert existing_target is not None
+            # Проверки до любых изменений: пустое название, годы и конфликты внешних ID.
+            if not (payload.title or "").strip():
+                raise ValidationError("Провайдер вернул пустое название")
+            if payload.year is not None and payload.end_year is not None and payload.end_year < payload.year:
+                raise ValidationError("Год окончания не может быть меньше года начала")
+            new_external_inputs = _normalize_external_inputs(_payload_external_inputs(payload))
+            await _ensure_external_ids_available_for_replace(
+                session, new_external_inputs, entity_id=existing_target.id
+            )
+            if explicit_category is not None:
+                replace_category = explicit_category
+            elif payload.template == existing_target.category.template:
+                replace_category = existing_target.category
+            else:
+                slug = DEFAULT_CATEGORY_BY_TEMPLATE.get(payload.template)
+                if slug is None:
+                    raise DomainError(f"Нет категории по умолчанию для шаблона {payload.template}")
+                replace_category = await resolve_category(session, None, slug)
+
+        relation_definitions = await relation_types_service.get_relation_type_map(session)
+        old_neighbor_ids: set[int] = set()
 
         if target is None:
-            new_category: Category
-            if category_id is not None or category:
-                new_category = await resolve_category(session, category_id, category)
-            else:
+            new_category = explicit_category
+            if new_category is None:
                 slug = DEFAULT_CATEGORY_BY_TEMPLATE.get(payload.template)
                 if slug is None:
                     raise DomainError(f"Нет категории по умолчанию для шаблона {payload.template}")
@@ -1075,58 +1299,139 @@ async def apply_provider_item(
             report["created_fields"] = ["title", "titles", "external_ids"]
         else:
             report["entity_id"] = target.id
-            changed: list[str] = []
-            if (
-                payload.description
-                and (overwrite or not target.description)
-                and target.description != payload.description
-            ):
-                target.description = payload.description
-                changed.append("description")
-            if (
-                payload.year is not None
-                and (overwrite or target.year is None)
-                and target.year != payload.year
-            ):
-                target.year = payload.year
-                changed.append("year")
-            if (
-                payload.end_year is not None
-                and (overwrite or target.end_year is None)
-                and target.end_year != payload.end_year
-            ):
-                target.end_year = payload.end_year
-                changed.append("end_year")
-            if (
-                payload.poster_url
-                and (overwrite or not target.poster_url)
-                and target.poster_url != payload.poster_url
-            ):
-                target.poster_url = payload.poster_url
-                changed.append("poster_url")
-            if payload.meta:
-                meta = dict(target.meta or {})
-                meta_changed = _merge_meta(meta, payload.meta, overwrite=overwrite)
-                if meta_changed:
-                    target.meta = meta
-                    changed.extend(f"meta.{key}" for key in meta_changed)
-            if changed:
-                await session.flush()
+            if replace_applied:
+                assert replace_category is not None
+                old_template = target.category.template
+                changed: list[str] = []
+                removed: list[str] = []
+                new_title = (payload.title or "").strip()
+                if target.title != new_title:
+                    target.title = new_title
+                    changed.append("title")
+                new_description = (payload.description or "").strip() or None
+                if target.description != new_description:
+                    target.description = new_description
+                    if new_description:
+                        changed.append("description")
+                    else:
+                        removed.append("description")
+                if target.year != payload.year:
+                    target.year = payload.year
+                    if payload.year is not None:
+                        changed.append("year")
+                    else:
+                        removed.append("year")
+                if target.end_year != payload.end_year:
+                    target.end_year = payload.end_year
+                    if payload.end_year is not None:
+                        changed.append("end_year")
+                    else:
+                        removed.append("end_year")
+                if target.poster_url != payload.poster_url:
+                    target.poster_url = payload.poster_url
+                    if payload.poster_url:
+                        changed.append("poster_url")
+                    else:
+                        removed.append("poster_url")
+                old_meta = dict(target.meta or {})
+                new_meta = dict(payload.meta or {})
+                if old_meta != new_meta:
+                    target.meta = new_meta
+                    for key in sorted(set(old_meta) | set(new_meta)):
+                        if old_meta.get(key) == new_meta.get(key):
+                            continue
+                        if key in new_meta:
+                            changed.append(f"meta.{key}")
+                        else:
+                            removed.append(f"meta.{key}")
+                if replace_category.id != target.category_id:
+                    target.category_id = replace_category.id
+                    target.category = replace_category
+                    changed.append("category")
+                    report["category_changed"] = True
                 report["updated_fields"] = changed
+                report["removed_fields"] = removed
+                await session.flush()
+
+                titles_added, titles_removed = await _replace_titles(session, target, payload)
+                report["titles_added"] = titles_added
+                report["titles_removed"] = titles_removed
+                external_added, external_removed = await _replace_external_ids(
+                    session, target, new_external_inputs
+                )
+                report["external_ids_added"] = external_added
+                report["external_ids_removed"] = external_removed
+
+                relations_removed, old_neighbor_ids = await _clear_replaced_relations(
+                    session,
+                    target,
+                    payload,
+                    old_template=old_template,
+                    new_template=replace_category.template,
+                    relation_definitions=relation_definitions,
+                )
+                report["relations_removed"] = relations_removed
+                await _delete_stale_source_records(
+                    session,
+                    target.id,
+                    provider=provider_name,
+                    external_id=payload.external_id,
+                )
+                await session.flush()
+            else:
+                changed = []
+                if (
+                    payload.description
+                    and (overwrite or not target.description)
+                    and target.description != payload.description
+                ):
+                    target.description = payload.description
+                    changed.append("description")
+                if (
+                    payload.year is not None
+                    and (overwrite or target.year is None)
+                    and target.year != payload.year
+                ):
+                    target.year = payload.year
+                    changed.append("year")
+                if (
+                    payload.end_year is not None
+                    and (overwrite or target.end_year is None)
+                    and target.end_year != payload.end_year
+                ):
+                    target.end_year = payload.end_year
+                    changed.append("end_year")
+                if (
+                    payload.poster_url
+                    and (overwrite or not target.poster_url)
+                    and target.poster_url != payload.poster_url
+                ):
+                    target.poster_url = payload.poster_url
+                    changed.append("poster_url")
+                if payload.meta:
+                    meta = dict(target.meta or {})
+                    meta_changed = _merge_meta(meta, payload.meta, overwrite=overwrite)
+                    if meta_changed:
+                        target.meta = meta
+                        changed.extend(f"meta.{key}" for key in meta_changed)
+                if changed:
+                    await session.flush()
+                    report["updated_fields"] = changed
 
         report["title"] = target.title
 
-        # Названия и внешние ID.
-        titles_added = await _add_missing_titles(
-            session,
-            target,
-            [(t.title, t.language_code, t.title_type) for t in payload.titles],
-        )
-        report["titles_added"] = titles_added
-        external_added = await _add_missing_external_ids(
-            session, target, _payload_external_inputs(payload), warnings
-        )
-        report["external_ids_added"] = external_added
+        # Названия и внешние ID (в режиме replace уже заменены целиком).
+        if not replace_applied:
+            titles_added = await _add_missing_titles(
+                session,
+                target,
+                [(t.title, t.language_code, t.title_type) for t in payload.titles],
+            )
+            report["titles_added"] = titles_added
+            external_added = await _add_missing_external_ids(
+                session, target, _payload_external_inputs(payload), warnings
+            )
+            report["external_ids_added"] = external_added
 
         # Кэш сырого ответа провайдера.
         source_stmt = (
@@ -1146,7 +1451,6 @@ async def apply_provider_item(
         await session.execute(source_stmt)
 
         # Связи и связанные сущности.
-        relation_definitions = await relation_types_service.get_relation_type_map(session)
         for related in payload.related:
             try:
                 related_entity, was_created = await find_or_create_related(session, related)
@@ -1208,6 +1512,14 @@ async def apply_provider_item(
                 report["media_action"] = "skipped" if media_warning is None else "failed"
             if media_warning:
                 warnings.append(media_warning)
+        elif replace_applied and download_media:
+            removed_media = await delete_entity_role_media(session, target.id, "poster")
+            if removed_media:
+                session.expire(target, ["media_assets"])
+                report["media_removed"] = removed_media
+                report["media_action"] = "removed"
+            else:
+                report["media_action"] = "no_image" if not payload.image_url else "skipped"
         elif download_media and not payload.image_url:
             report["media_action"] = "no_image"
 
@@ -1224,6 +1536,11 @@ async def apply_provider_item(
 
         await session.flush()
         await refresh_search_document(session, target.id)
+        if replace_applied:
+            current_neighbors = await neighbor_ids(session, target.id)
+            for neighbor_id in sorted(old_neighbor_ids | current_neighbors):
+                if neighbor_id != target.id:
+                    await refresh_search_document(session, neighbor_id)
 
         # Внешние рейтинги OMDb (если настроен ключ и есть IMDb ID).
         if provider_name == "tmdb":

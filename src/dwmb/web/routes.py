@@ -32,6 +32,7 @@ from dwmb.domain import (
 )
 from dwmb.providers import PROVIDER_INFO, ProviderError, provider_configured, providers_for_template
 from dwmb.schemas import (
+    ApplyMode,
     CategoryCreate,
     EntityCreate,
     EntityUpdate,
@@ -59,6 +60,7 @@ from dwmb.services import media as media_service
 from dwmb.services import posters as posters_service
 from dwmb.services import refresh as refresh_service
 from dwmb.services import relation_types as relation_types_service
+from dwmb.services import rescan as rescan_service
 from dwmb.services import search as search_service
 from dwmb.services.errors import DomainError, DuplicateEntityError, NotFoundError, ValidationError
 from dwmb.services.stats import get_stats
@@ -293,6 +295,14 @@ def _to_int(value: Any) -> int | None:
         return int(str(value).strip())
     except (TypeError, ValueError):
         return None
+
+
+def _parse_apply_mode(value: str) -> ApplyMode:
+    if value == "replace":
+        return "replace"
+    if value == "overwrite":
+        return "overwrite"
+    return "fill_empty"
 
 
 def _parse_entity_ref(raw: str) -> int:
@@ -1450,6 +1460,197 @@ async def entity_enrich(
         session, "enrich_batch", {"items": items, "mode": "fill_empty", "download_media": True}
     )
     return _redirect("/jobs", notice=f"Задание #{job.id} на обогащение поставлено в очередь")
+
+
+def _rescan_panel_context(
+    entity: Any,
+    categories: list[Any],
+    settings: Settings,
+    *,
+    query: str,
+    provider: str,
+    category_id: int | None,
+    limit: int,
+    search_result: Any | None = None,
+    search_error: str | None = None,
+) -> dict[str, Any]:
+    relevant = set(providers_for_template(entity.template))
+    providers = [
+        {
+            "code": info.code,
+            "label": info.label,
+            "configured": provider_configured(info.code, settings),
+            "relevant": info.code in relevant,
+        }
+        for info in PROVIDER_INFO.values()
+        if info.searchable
+    ]
+    return {
+        "entity": entity,
+        "entity_id": entity.id,
+        "categories": categories,
+        "providers": providers,
+        "query": query,
+        "selected_provider": provider,
+        "selected_category_id": category_id,
+        "limit": limit,
+        "search_result": search_result,
+        "search_error": search_error,
+        "searched": search_result is not None or search_error is not None,
+        "active": "search",
+    }
+
+
+def _rescan_report_notice(report: dict[str, Any], title: str) -> str:
+    action = "заменена данными провайдера" if report.get("mode") == "replace" else "обновлена"
+    parts = [f"Сущность «{title}» {action}"]
+    if report.get("category_changed"):
+        parts.append("категория изменена")
+    if report.get("updated_fields"):
+        parts.append(f"изменено полей: {len(report['updated_fields'])}")
+    if report.get("removed_fields"):
+        parts.append(f"очищено полей: {len(report['removed_fields'])}")
+    if report.get("relations_removed"):
+        parts.append(f"удалено связей: {report['relations_removed']}")
+    if report.get("relations_created"):
+        parts.append(f"добавлено связей: {report['relations_created']}")
+    if report.get("external_ids_removed"):
+        parts.append(f"удалено внешних ID: {report['external_ids_removed']}")
+    if report.get("media_removed"):
+        parts.append("удалён старый постер")
+    notice = ", ".join(parts)
+    warnings = report.get("warnings") or []
+    if warnings:
+        notice += f". Предупреждения: {'; '.join(str(w) for w in warnings[:3])}"
+    return notice
+
+
+@router.get("/entity/{entity_id}/rescan", response_class=HTMLResponse)
+async def entity_rescan_panel(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Форма пересканирования сущности у провайдеров (HTMX-панель в карточке)."""
+    settings = get_settings()
+    try:
+        entity = await entity_service.get_entity_detail(session, entity_id, include_relations=False)
+    except NotFoundError:
+        if _is_htmx(request):
+            return HTMLResponse("Сущность не найдена", status_code=404)
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    categories = await entity_service.list_categories(session)
+    context = _rescan_panel_context(
+        entity,
+        categories,
+        settings,
+        query=entity.title,
+        provider="",
+        category_id=None,
+        limit=10,
+    )
+    if _is_htmx(request):
+        return _render(request, "partials/rescan_panel.html", context)
+    return _render(request, "rescan.html", context)
+
+
+@router.post("/entity/{entity_id}/rescan", response_class=HTMLResponse)
+async def entity_rescan_search(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Поиск кандидатов провайдеров для существующей сущности."""
+    settings = get_settings()
+    form = await request.form()
+    query = _form_text(form, "query")
+    provider = _form_text(form, "provider")
+    category_id = _to_int(_form_text(form, "category_id"))
+    limit = _to_int(_form_text(form, "limit")) or 10
+    limit = min(max(limit, 1), 50)
+    try:
+        entity = await entity_service.get_entity_detail(session, entity_id, include_relations=False)
+    except NotFoundError:
+        if _is_htmx(request):
+            return HTMLResponse("Сущность не найдена", status_code=404)
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    categories = await entity_service.list_categories(session)
+    search_result = None
+    search_error: str | None = None
+    if not query:
+        search_error = "Введите запрос для поиска"
+    else:
+        try:
+            search_result = await rescan_service.rescan_search(
+                session,
+                settings,
+                entity_id,
+                query=query,
+                provider=provider or None,
+                category_id=category_id,
+                limit=limit,
+            )
+        except DomainError as exc:
+            search_error = exc.detail
+    context = _rescan_panel_context(
+        entity,
+        categories,
+        settings,
+        query=query,
+        provider=provider,
+        category_id=category_id,
+        limit=limit,
+        search_result=search_result,
+        search_error=search_error,
+    )
+    if _is_htmx(request):
+        return _render(request, "partials/rescan_results.html", context)
+    return _render(request, "rescan.html", context)
+
+
+@router.post("/entity/{entity_id}/rescan/apply")
+async def entity_rescan_apply(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Применяет выбранного кандидата к сущности (fill_empty или полная замена replace)."""
+    settings = get_settings()
+    form = await request.form()
+    provider = _form_text(form, "provider")
+    external_id = _form_text(form, "external_id")
+    template = _form_text(form, "template") or None
+    category_id = _to_int(_form_text(form, "category_id"))
+    mode = _parse_apply_mode(_form_text(form, "mode"))
+    download_media = bool(form.get("download_media"))
+
+    def error_response(message: str) -> Any:
+        if _is_htmx(request):
+            return _render(request, "partials/import_status.html", {"import_error": message})
+        return _redirect(f"/entity/{entity_id}", error=message)
+
+    if not provider or not external_id:
+        return error_response("Не выбрана запись провайдера")
+    try:
+        _, report = await enrichment.apply_provider_request(
+            session,
+            settings,
+            ProviderApplyRequest(
+                provider=provider,
+                external_id=external_id,
+                entity_id=entity_id,
+                category_id=category_id,
+                template=template,
+                mode=mode,
+                download_media=download_media,
+            ),
+        )
+    except (DomainError, ValueError) as exc:
+        detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+        return error_response(detail)
+    entity = await entity_service.get_entity(session, entity_id)
+    notice = _rescan_report_notice(report, entity.title)
+    if _is_htmx(request):
+        return _render(
+            request,
+            "partials/import_status.html",
+            {"import_error": None, "message": notice, "entity": entity},
+        )
+    return _redirect(f"/entity/{entity_id}", notice=notice)
 
 
 @router.post("/entity/{entity_id}/episodes")
@@ -2613,10 +2814,9 @@ async def import_apply(request: Request, session: AsyncSession = Depends(get_db)
     provider = _form_text(form, "provider")
     external_id = _form_text(form, "external_id")
     category_id = _to_int(_form_text(form, "category_id"))
+    entity_id_input = _to_int(_form_text(form, "entity_id"))
     template = _form_text(form, "template") or None
-    mode: Literal["fill_empty", "overwrite"] = (
-        "overwrite" if _form_text(form, "mode") == "overwrite" else "fill_empty"
-    )
+    mode = _parse_apply_mode(_form_text(form, "mode"))
     download_media = bool(form.get("download_media"))
     if not provider or not external_id:
         return _import_error_response(request, "Не выбрана запись провайдера")
@@ -2627,6 +2827,7 @@ async def import_apply(request: Request, session: AsyncSession = Depends(get_db)
             ProviderApplyRequest(
                 provider=provider,
                 external_id=external_id,
+                entity_id=entity_id_input,
                 category_id=category_id,
                 template=template,
                 mode=mode,
@@ -2659,9 +2860,7 @@ async def import_apply_bulk(request: Request, session: AsyncSession = Depends(ge
     """Фоновый импорт выбранных чекбоксами кандидатов (без перезагрузки списка)."""
     form = await request.form()
     selected = [str(value) for value in form.getlist("selected")]
-    mode: Literal["fill_empty", "overwrite"] = (
-        "overwrite" if _form_text(form, "mode") == "overwrite" else "fill_empty"
-    )
+    mode = _parse_apply_mode(_form_text(form, "mode"))
     download_media = bool(form.get("download_media"))
     items = _parse_import_selection(selected)
     error: str | None = None
@@ -2709,9 +2908,7 @@ async def import_batch_partial(request: Request, session: AsyncSession = Depends
     raw_lines = _form_text(form, "batch_lines")
     dry_run = bool(form.get("dry_run"))
     download_media = bool(form.get("download_media"))
-    batch_mode: Literal["fill_empty", "overwrite"] = (
-        "overwrite" if _form_text(form, "mode") == "overwrite" else "fill_empty"
-    )
+    batch_mode = _parse_apply_mode(_form_text(form, "mode"))
     rows, problems = _parse_batch_lines(raw_lines)
     report: dict[str, Any] | None = None
     error: str | None = None

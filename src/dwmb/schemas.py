@@ -10,6 +10,9 @@ class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+ApplyMode = Literal["fill_empty", "overwrite", "replace"]
+
+
 # ---------- Категории ----------
 
 
@@ -489,6 +492,30 @@ class ProviderSearchResponse(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+class RescanCandidate(ProviderCandidate):
+    existing_entity_id: int | None = None
+    existing_entity_title: str | None = None
+    match_status: Literal["new", "current", "conflict"] = "new"
+    match_score: float | None = None
+    recommended: bool = False
+
+
+class RescanSearchRequest(BaseModel):
+    query: str | None = None
+    provider: str | None = None
+    category_id: int | None = None
+    category: str | None = None
+    template: str | None = None
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+class RescanSearchResponse(BaseModel):
+    entity_id: int
+    query: str
+    candidates: list[RescanCandidate]
+    errors: list[str] = Field(default_factory=list)
+
+
 class ProviderApplyRequest(BaseModel):
     provider: str
     external_id: str
@@ -496,7 +523,7 @@ class ProviderApplyRequest(BaseModel):
     category_id: int | None = None
     category: str | None = None
     template: str | None = None
-    mode: Literal["fill_empty", "overwrite"] = "fill_empty"
+    mode: ApplyMode = "fill_empty"
     download_media: bool = True
 
 
@@ -507,7 +534,7 @@ class EnrichmentApplyResponse(BaseModel):
 
 class EnrichmentBatchRequest(BaseModel):
     items: list[dict[str, Any]] = Field(min_length=1, max_length=200)
-    mode: Literal["fill_empty", "overwrite"] = "fill_empty"
+    mode: ApplyMode = "fill_empty"
     download_media: bool = True
 
 
@@ -518,7 +545,7 @@ class ResolveImportRequest(BaseModel):
 
 class ImportBatchRequest(BaseModel):
     items: list[dict[str, Any]] = Field(min_length=1, max_length=100)
-    mode: Literal["fill_empty", "overwrite"] = "fill_empty"
+    mode: ApplyMode = "fill_empty"
     download_media: bool = True
     dry_run: bool = False
 

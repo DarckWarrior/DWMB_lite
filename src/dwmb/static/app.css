@@ -1503,6 +1503,11 @@ main {
   display: none;
 }
 
+.candidate-actions .candidate-mode {
+  width: auto;
+  max-width: 15.5rem;
+}
+
 .bulk-bar {
   display: flex;
   flex-wrap: wrap;

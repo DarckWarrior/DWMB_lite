@@ -1,0 +1,84 @@
+{% if search_error %}
+  <div class="alert alert-danger py-2 px-3 small mb-0" role="alert">{{ search_error }}</div>
+{% else %}
+  {% if search_result and search_result.errors %}
+    <div class="alert alert-warning small" role="alert">
+      <strong>Замечания провайдеров:</strong>
+      <ul class="mb-0 mt-1">
+        {% for err in search_result.errors %}<li>{{ err }}</li>{% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+  {% if search_result and search_result.candidates %}
+    <p class="muted small mb-2">
+      Найдено: {{ search_result.candidates|length }} по запросу «{{ search_result.query }}».
+      Пометка «рекомендуется» — наиболее близкий вариант по названию и году.
+    </p>
+    <div class="candidates-list">
+      {% for c in search_result.candidates %}
+      <div class="candidate-card{% if c.recommended %} candidate-suggested{% endif %}">
+        {% if c.image_url %}
+          <img src="{{ c.image_url }}" class="candidate-poster" alt="" loading="lazy" referrerpolicy="no-referrer">
+        {% else %}
+          <span class="candidate-poster poster-placeholder">{{ c.title[:1] }}</span>
+        {% endif %}
+        <div class="candidate-body">
+          <div class="candidate-title">
+            {{ c.title }}
+            {% if c.recommended %}<span class="chip chip-ok ms-1">рекомендуется</span>{% endif %}
+            {% if c.match_status == "current" %}
+              <span class="chip chip-accent ms-1">текущая запись</span>
+            {% elif c.match_status == "conflict" %}
+              <span class="chip chip-warn ms-1">внешний ID занят</span>
+            {% else %}
+              <span class="chip ms-1">ещё не в базе</span>
+            {% endif %}
+          </div>
+          <div class="muted small">
+            {% if c.year %}{{ c.year }} · {% endif %}
+            {% if c.subtitle %}{{ c.subtitle }} · {% endif %}
+            <span class="chip">{{ c.provider }}</span>
+            {% if c.template %}<span class="chip">{{ TEMPLATE_LABELS.get(c.template, c.template) }}</span>{% endif %}
+            {% if c.match_score is not none %}совпадение {{ "%.2f"|format(c.match_score) }} · {% endif %}
+            <span class="font-monospace">{{ c.external_id }}</span>
+          </div>
+          {% if c.match_status == "conflict" %}
+            <div class="small text-warning mt-1">
+              Внешний ID уже привязан к
+              <a href="/entity/{{ c.existing_entity_id }}">{{ c.existing_entity_title }}</a>.
+              Сначала объедините или исправьте ту запись.
+            </div>
+          {% elif c.match_status == "current" %}
+            <div class="muted small mt-1">
+              Эта запись уже связана с текущей карточкой — её можно обновить или заменить.
+            </div>
+          {% endif %}
+        </div>
+        {% if c.match_status != "conflict" %}
+        <form method="post" action="/entity/{{ entity_id }}/rescan/apply" class="candidate-actions"
+              hx-post="/entity/{{ entity_id }}/rescan/apply" hx-target="next .candidate-status" hx-swap="innerHTML">
+          <input type="hidden" name="provider" value="{{ c.provider }}">
+          <input type="hidden" name="external_id" value="{{ c.external_id }}">
+          {% if c.template %}<input type="hidden" name="template" value="{{ c.template }}">{% endif %}
+          {% if selected_category_id %}<input type="hidden" name="category_id" value="{{ selected_category_id }}">{% endif %}
+          <select name="mode" class="form-select form-select-sm candidate-mode" aria-label="Режим применения">
+            <option value="fill_empty">Заполнить пустое (безопасно)</option>
+            <option value="replace">Заменить запись (исправить)</option>
+          </select>
+          <label class="form-check form-check-inline small mb-0">
+            <input type="checkbox" name="download_media" value="1" class="form-check-input" checked> обложка
+          </label>
+          <button type="submit" class="btn btn-sm btn-accent">Применить</button>
+        </form>
+        <div class="candidate-status"></div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  {% elif not (search_result and search_result.errors) %}
+    <p class="muted mb-0">
+      По запросу «{{ search_result.query if search_result else query }}» ничего не найдено.
+      Попробуйте изменить формулировку, провайдера или категорию.
+    </p>
+  {% endif %}
+{% endif %}

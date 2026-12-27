@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (54 теста)
+## Что покрыто (67 тестов)
 
 ### `tests/test_core_api.py` (5)
 
@@ -111,6 +111,22 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 - `test_anilist_provider_search_and_fetch` — поиск и загрузка AniList через GraphQL-мок: варианты названий и синонимы, `TV_SHORT` → `series`, обложка, описание с очисткой HTML, staff (`directed_by`/`written_by` только для значимых ролей), озвучка (`starring`), внешние ID и метаданные.
 - `test_refresh_falls_back_to_anilist_with_exact_year` — при ошибке TMDB задание переходит к AniList, принимает единственного кандидата с точным годом при кросс-языковом названии (`match_strategy=exact_year`), сохраняет обложку, связи и внешний ID AniList.
+
+### `tests/test_rescan.py` (13)
+
+- `test_replace_replaces_fields_media_ids_relations_and_source` — `replace` у существующей сущности: смена названия/категории/описания/годов/`meta`, замена названий, внешних ID, обложки (старые файлы удаляются), managed- и несовместимых связей, `source_records`; поисковые документы сущности и соседа пересобираются.
+- `test_replace_keeps_current_category_when_template_matches` — при совпадении шаблона провайдера текущая категория сохраняется (`cartoon` остаётся `cartoon` при шаблоне `movie`).
+- `test_replace_uses_explicit_category` — явно переданная категория (`anime-film`) применяется и отражается в `category_changed`.
+- `test_replace_conflict_raises_before_any_mutations` — занятый внешний ID даёт `ConflictError` с `existing_entity_id`/`existing_entity_title`; поля, медиа, связи, `source_records` и поисковый документ не изменяются, новые сущности не создаются.
+- `test_replace_preserves_series_episode_contains` — валидная структурная связь `series → episode` с атрибутами сезона/эпизода сохраняется после смены данных сериала.
+- `test_replace_preserves_album_tracks_and_reuses_song` — `replace` альбома сохраняет/обновляет связи `contains` на треки, переиспользует существующую песню по внешнему ID, создаёт новую и не дублирует старую.
+- `test_replace_removes_stale_poster_when_provider_has_no_image` — при отсутствии `image_url` старый локальный постер и превью удаляются, `poster_url` очищается (`media_action="removed"`).
+- `test_replace_without_download_media_keeps_local_poster` — при `download_media=False` существующее медиа не затрагивается.
+- `test_rescan_search_statuses_scores_and_provider_request` — `rescan_search`: статусы `current`/`new`/`conflict`, владельцы, `match_score` с учётом года, сортировка, порог рекомендации, проброс query/provider/template/limit.
+- `test_rescan_api_search_apply_and_conflict` — REST `POST /entities/{id}/rescan/search`, `POST /providers/apply` с `mode=replace`, статусы после применения, `409` с полями владельца без мутаций, валидация провайдера/поиска/лимита.
+- `test_rescan_web_panel_search_apply_and_fallbacks` — кнопка и HTMX-панель в карточке, поиск (найдено/пустой запрос/ничего/fallback-страница), применение через HTMX и редиректы `303` без HTMX, 404 для несуществующей сущности, конфликт в форме не показывается.
+- `test_import_apply_with_entity_id_and_replace_mode` — веб-форма `/import/apply` с `entity_id` и `mode=replace`.
+- `test_import_batch_replace_mode_with_entity_id` — `POST /import/batch` с `mode=replace` и `entity_id` в элементе.
 
 ## CI
 

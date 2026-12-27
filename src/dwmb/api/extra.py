@@ -21,12 +21,15 @@ from dwmb.schemas import (
     ProviderSearchRequest,
     ProviderSearchResponse,
     RefreshMissingRequest,
+    RescanSearchRequest,
+    RescanSearchResponse,
     ResolveImportRequest,
 )
 from dwmb.services import database as database_service
 from dwmb.services import enrichment as enrichment_service
 from dwmb.services import jobs as jobs_service
 from dwmb.services import posters as posters_service
+from dwmb.services import rescan as rescan_service
 from dwmb.services.entities import get_entity_detail
 from dwmb.services.errors import ValidationError
 
@@ -68,6 +71,30 @@ async def providers_apply(
     entity_id, report = await enrichment_service.apply_provider_request(session, settings, data)
     entity: EntityDetail = await get_entity_detail(session, entity_id)
     return EnrichmentApplyResponse(entity=entity, report=report)
+
+
+@router.post(
+    "/entities/{entity_id}/rescan/search",
+    response_model=RescanSearchResponse,
+    tags=["providers"],
+)
+async def entity_rescan_search(
+    entity_id: int,
+    data: RescanSearchRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> RescanSearchResponse:
+    return await rescan_service.rescan_search(
+        session,
+        settings,
+        entity_id,
+        query=data.query,
+        provider=data.provider,
+        category_id=data.category_id,
+        category=data.category,
+        template=data.template,
+        limit=data.limit,
+    )
 
 
 @router.post(

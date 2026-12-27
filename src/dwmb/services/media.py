@@ -110,6 +110,26 @@ async def fetch_and_store_image(
     return asset, None
 
 
+async def delete_entity_role_media(session: AsyncSession, entity_id: int, role: str = "poster") -> int:
+    """Удаляет локальные файлы и строки медиа указанной роли (например, устаревшую обложку)."""
+    assets = (
+        await session.scalars(
+            select(MediaAsset).where(MediaAsset.entity_id == entity_id, MediaAsset.role == role)
+        )
+    ).all()
+    if not assets:
+        return 0
+    storage = get_storage()
+    for asset in assets:
+        storage.delete(asset.path)
+        storage.delete(asset.thumbnail_path)
+    await session.execute(
+        delete(MediaAsset).where(MediaAsset.entity_id == entity_id, MediaAsset.role == role)
+    )
+    await session.flush()
+    return len(assets)
+
+
 async def delete_entity_media(session: AsyncSession, entity_id: int) -> None:
     assets = (await session.scalars(select(MediaAsset).where(MediaAsset.entity_id == entity_id))).all()
     storage = get_storage()

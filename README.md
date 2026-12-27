@@ -92,7 +92,7 @@ uv run pytest -q
 ```text
 src/dwmb/          приложение: api/, web/, services/, providers/, db/, templates/, static/
 alembic/           миграции
-tests/             pytest (67 тестов: API, сервисы, провайдеры без сети, веб, демо-данные)
+tests/             pytest (69 тестов: API, сервисы, провайдеры без сети, веб, демо-данные)
 docs/              база знаний: требования, архитектура, модель данных, API, провайдеры, эксплуатация, тесты, журнал
 skills/            скилл OpenCode для наполнения
 scripts/           backup.sh, restore.sh, load_test.py

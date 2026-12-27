@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from dwmb.config import get_settings
 from dwmb.db.models import EnrichmentAttempt, EntityRelation, ExternalId
 from dwmb.db.session import get_sessionmaker
+from dwmb.providers import base as provider_base
 from dwmb.services import refresh as refresh_service
 from dwmb.services.jobs import claim_next_job, execute_job
 
@@ -279,6 +280,126 @@ async def test_refresh_via_web_forms_and_relation_scope(
             select(ExternalId).where(ExternalId.entity_id == film["id"], ExternalId.provider == "tmdb")
         )
         assert ext is not None and ext.external_id == "movie:777"
+
+
+async def test_refresh_retries_provider_after_cooldown_without_duplicate_prefix(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "tmdb_api_key", "test-key")
+    monkeypatch.setattr(refresh_service, "REFRESH_REQUEST_DELAY", 0)
+    monkeypatch.setattr(refresh_service, "PROVIDER_FAILURE_COOLDOWN", 30.0)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(refresh_service, "_monotonic", lambda: clock["now"])
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(provider_base, "_sleep", no_sleep)
+
+    state: dict[str, Any] = {"fail": True, "tmdb_calls": [], "tmdb_failures": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        parsed = urlparse(str(request.url))
+        if parsed.hostname == "api.themoviedb.org" and parsed.path == "/3/search/movie":
+            query = request.url.params.get("query", "")
+            state["tmdb_calls"].append(("search", query))
+            if state["fail"]:
+                state["tmdb_failures"] += 1
+                raise httpx.ConnectError("")
+            if query == "Третий фильм":
+                return httpx.Response(
+                    200,
+                    json={
+                        "page": 1,
+                        "results": [
+                            {
+                                "id": 703,
+                                "title": "Третий фильм",
+                                "original_title": "Third Film",
+                                "release_date": "2003-05-01",
+                                "poster_path": None,
+                                "popularity": 50.0,
+                                "vote_average": 8.0,
+                                "vote_count": 100,
+                            }
+                        ],
+                    },
+                )
+            return httpx.Response(200, json={"page": 1, "results": []})
+        if parsed.hostname == "api.themoviedb.org" and parsed.path == "/3/movie/703":
+            state["tmdb_calls"].append(("fetch", "703"))
+            return httpx.Response(
+                200,
+                json={
+                    "id": 703,
+                    "title": "Третий фильм",
+                    "original_title": "Third Film",
+                    "original_language": "ru",
+                    "overview": "Описание третьего фильма.",
+                    "release_date": "2003-05-01",
+                    "poster_path": None,
+                    "vote_average": 8.0,
+                    "vote_count": 100,
+                    "runtime": 90,
+                    "genres": [],
+                    "production_countries": [],
+                    "spoken_languages": [],
+                    "production_companies": [],
+                    "external_ids": {},
+                    "alternative_titles": {"titles": []},
+                    "credits": {"crew": [], "cast": []},
+                },
+            )
+        return httpx.Response(404, json={"status_message": "not found"})
+
+    monkeypatch.setattr(
+        refresh_service,
+        "make_http_client",
+        lambda _settings: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+
+    sleep_calls = {"count": 0}
+
+    class FakeAsyncio:
+        @staticmethod
+        async def sleep(_delay: float) -> None:
+            sleep_calls["count"] += 1
+            if sleep_calls["count"] == 1:
+                clock["now"] += 5.0
+                state["fail"] = False
+            elif sleep_calls["count"] == 2:
+                clock["now"] += 31.0
+
+    monkeypatch.setattr(refresh_service, "asyncio", FakeAsyncio)
+
+    first = await _create(client, category="film", title="Первый фильм", year=2001)
+    second = await _create(client, category="film", title="Второй фильм", year=2002)
+    third = await _create(client, category="film", title="Третий фильм", year=2003)
+
+    created = await client.post(
+        "/api/v1/admin/refresh-missing",
+        json={"scope": "posters", "limit": 10},
+    )
+    assert created.status_code == 202, created.text
+    job = await _execute_job(client, created.json()["id"])
+    assert job["status"] == "succeeded", job
+    result = job["result"]
+    assert result["processed"] == 3
+    assert result["succeeded"] == 1
+    assert result["errors"] == 2
+    items = {item["entity_id"]: item for item in result["items"]}
+    for entity_id in (first["id"], second["id"]):
+        assert items[entity_id]["status"] == "error"
+        message = items[entity_id]["message"]
+        assert message.startswith("tmdb: сетевая ошибка")
+        assert not message.startswith("tmdb: tmdb:")
+    assert items[third["id"]]["status"] == "matched"
+    assert items[third["id"]]["provider"] == "tmdb"
+    assert items[third["id"]]["external_id"] == "movie:703"
+    assert state["tmdb_failures"] == 5
+    queries = [value for kind, value in state["tmdb_calls"] if kind == "search"]
+    assert queries == ["Первый фильм"] * 5 + ["Третий фильм"]
+    assert ("fetch", "703") in state["tmdb_calls"]
 
 
 async def test_refresh_missing_skips_ambiguous_candidates(

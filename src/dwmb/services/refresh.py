@@ -4,6 +4,7 @@ import asyncio
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from time import monotonic as _monotonic
 from typing import Any
 
 import httpx
@@ -47,6 +48,7 @@ WORLD_ART_FORMATS: dict[str, set[str]] = {
     "рекламный ролик": {"MUSIC"},
 }
 REFRESH_REQUEST_DELAY = 1.5
+PROVIDER_FAILURE_COOLDOWN = 30.0
 MAX_REFRESH_LIMIT = 200
 
 
@@ -302,6 +304,13 @@ async def _owned_by_other(
     return None
 
 
+def _provider_error_message(provider_name: str, exc: ProviderError) -> str:
+    message = str(exc).strip() or type(exc).__name__
+    if message.casefold().startswith(f"{provider_name}:".casefold()):
+        return message
+    return f"{provider_name}: {message}"
+
+
 async def _find_provider_match(
     session: AsyncSession,
     settings: Settings,
@@ -313,28 +322,32 @@ async def _find_provider_match(
     target_template: str,
     expected_formats: set[str],
     providers: list[str],
-    provider_skip: dict[str, str],
+    provider_skip: dict[str, tuple[str, float]],
 ) -> tuple[_CandidateMatch | None, str, str]:
     query = _clean_search_query(title)
     errors: list[str] = []
     ambiguous: list[tuple[float, ProviderCandidate, str]] = []
     best_rejected: list[tuple[float, ProviderCandidate, str]] = []
     for provider_name in providers:
-        if provider_name in provider_skip:
-            errors.append(provider_skip[provider_name])
-            continue
+        skipped = provider_skip.get(provider_name)
+        if skipped is not None:
+            cached_message, retry_at = skipped
+            if _monotonic() < retry_at:
+                errors.append(cached_message)
+                continue
+            provider_skip.pop(provider_name, None)
         provider = build_provider(provider_name, settings, client)
         try:
             candidates = await provider.search(query, template=target_template, limit=10)
         except ProviderError as exc:
-            message = f"{provider_name}: {exc}"
+            message = _provider_error_message(provider_name, exc)
             errors.append(message)
             lowered = message.lower()
             if any(
                 token in lowered
                 for token in ("сетевая ошибка", "таймаут", "http 5", "http 429", "превышен лимит")
             ):
-                provider_skip[provider_name] = message
+                provider_skip[provider_name] = (message, _monotonic() + PROVIDER_FAILURE_COOLDOWN)
             continue
         compatible: list[ProviderCandidate] = []
         scored: list[tuple[float, ProviderCandidate]] = []
@@ -494,7 +507,7 @@ async def refresh_missing(
         )
         return result
 
-    provider_skip: dict[str, str] = {}
+    provider_skip: dict[str, tuple[str, float]] = {}
     async with make_http_client(settings) as client:
         for index, row in enumerate(rows):
             entity_id = int(row.id)

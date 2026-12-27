@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (67 тестов)
+## Что покрыто (69 тестов)
 
 ### `tests/test_core_api.py` (5)
 
@@ -51,7 +51,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_merge_entities` — `POST /entities/merge`: перенос связей/названий/внешних ID/рецензий/списков/медиа, удаление источника, пересборка документов.
 - `test_editable_relation_types_crud_and_validation` — CRUD `/api/v1/relation-types`, создание пользовательского типа и использование в рёбрах, запрет дубля кода/сужения правил при существующих связях/удаления системного или используемого типа, особые пары `allowed_pairs`.
 
-### `tests/test_providers.py` (12)
+### `tests/test_providers.py` (13)
 
 Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client`; фикстуры повторяют ответы TMDB (включая пустую часть коллекции «Моана 3» без даты), Open Library, Google Books, MusicBrainz (включая `member of band`), iTunes, Deezer и OMDb, PNG-обложка генерируется Pillow.
 
@@ -63,6 +63,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_openlibrary_and_googlebooks_providers_mapping`, `test_musicbrainz_provider_mapping` — маппинг провайдеров; `fetch_artist` возвращает участников `member_of` с ролями/годами и внешними ID.
 - `test_itunes_clip_provider_and_apply` — поиск/загрузка клипа iTunes (`clip:1516825825`), метаданные (жанр, дата, длительность, превью), обложка, связь `performed_by` с исполнителем и фолбэк обложки исполнителя из Deezer.
 - `test_provider_retry_after_backoff_and_errors` — `_get_json`: `Retry-After` числом и HTTP-датой, 5xx с экспоненциальным backoff, лимит попыток и 30 с, таймауты, сетевые ошибки, 404/400 без повторов, парсинг `parse_retry_after`.
+- `test_provider_network_error_reports_cause_with_empty_message` — пустой `ConnectError` дополняется типом и текстом причины из цепочки (`ConnectionResetError`), чтобы в задании было видно, например, обрыв TLS.
 - `test_provider_search_api_and_apply_endpoint` — `/providers`, `/providers/search`, `/providers/apply`, `/providers/enrich` (задание), `/providers/load-episodes` и `/providers/load-episodes/async`, OMDb-рейтинги.
 - `test_import_batch_dry_run_commit_idempotent_and_resolve` — `dry_run` ничего не пишет, commit создаёт, повторный импорт обновляет, `/import/resolve`, пакетный endpoint и фоновое задание `import_batch`.
 - `test_music_cover_fallback_providers_and_import` — выбор обложки Deezer с проверкой исполнителя/названия, фолбэк iTunes (`C-4`/`C4`), импорт альбома с 404 Cover Art Archive и сохранением обложки Deezer + копированием песне, `ensure_music_cover` для отдельной песни.
@@ -101,10 +102,11 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_demo_seed_populates_all_categories_and_is_idempotent` — демо-набор создаёт 54 сущности во всех 18 категориях (минимум по 2), 50 связей восьми типов, оценки, рецензии, записи списков и поисковые документы для всех сущностей; проверяет открытые произведения и связи (`Прибытие поезда`, «Дракула» → «Носферату»), маркер `app_state`, идемпотентность повторного запуска.
 - `test_demo_seed_skips_non_empty_database_and_does_not_reseed_after_clear` — непустая БД не дополняется демо-данными (ставится маркер `seeded=false`), а после ручной очистки повторное заполнение не происходит.
 
-### `tests/test_refresh.py` (3)
+### `tests/test_refresh.py` (4)
 
 - `test_refresh_missing_posters_and_relations_via_api` — страницы настроек с кнопками и счётчиками, API `POST /admin/refresh-missing`, задание `refresh_missing` для `scope=posters` (поиск TMDB по названию/году, создание обложки, внешнего ID и связи `directed_by`), следующая запись для `scope=relations` с мок-HTTP, запись попытки `unmatched`, повторный запуск с `retry_failed=true`.
 - `test_refresh_via_web_forms_and_relation_scope` — веб-форма `/settings/relations/enrich`, валидация лимита, обновление связей без замены существующей загруженной обложки, создание внешнего ID и попытки.
+- `test_refresh_retries_provider_after_cooldown_without_duplicate_prefix` — сетевая ошибка TMDB на первой записи кэшируется только на время cooldown (вторая запись в пределах 30 с пропускает провайдера), после истечения паузы провайдер пробуется снова и третья запись успешно сопоставляется; префикс провайдера в сообщении не дублируется.
 - `test_refresh_missing_skips_ambiguous_candidates` — при двух равнозначных кандидатах сущность не изменяется (нет обложки/связей/внешних ID), попытка помечается `ambiguous`.
 
 ### `tests/test_anilist.py` (2)

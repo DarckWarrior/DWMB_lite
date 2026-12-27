@@ -1256,6 +1256,28 @@ async def test_provider_retry_after_backoff_and_errors(
     assert parse_retry_after("Thu, 01 Jan 2026 11:59:00 GMT", now=now) == 0.0
 
 
+async def test_provider_network_error_reports_cause_with_empty_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings()
+    cause = ConnectionResetError(104, "Connection reset by peer")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("") from cause
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = Provider(settings, client)
+        provider.name = "tmdb"
+        with pytest.raises(ProviderError) as excinfo:
+            await provider._get_json("https://example.test/data", retries=1)
+    message = str(excinfo.value)
+    assert "tmdb: сетевая ошибка" in message
+    assert "ConnectError" in message
+    assert "ConnectionResetError" in message
+    assert "Connection reset by peer" in message
+    assert "попытка 1 из 1" in message
+
+
 async def test_provider_search_api_and_apply_endpoint(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -152,6 +152,27 @@ async def _sleep(delay: float) -> None:
     await asyncio.sleep(delay)
 
 
+def _http_error_detail(exc: BaseException) -> str:
+    """Текст сетевой ошибки; для пустого сообщения добавляет причину из цепочки (например, TLS EOF)."""
+    text = str(exc).strip()
+    if text:
+        return text
+    labels: list[str] = []
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        label = type(current).__name__
+        if not labels or labels[-1] != label:
+            labels.append(label)
+        current_text = str(current).strip()
+        if current_text:
+            labels[-1] = f"{label}: {current_text}"
+            break
+        current = current.__cause__ or current.__context__
+    return " / ".join(labels) if labels else type(exc).__name__
+
+
 class Provider:
     name: str = ""
     requires_key: bool = False
@@ -189,7 +210,7 @@ class Provider:
                     continue
                 raise ProviderError(last_error) from exc
             except httpx.HTTPError as exc:
-                detail = str(exc).strip() or type(exc).__name__
+                detail = _http_error_detail(exc)
                 last_error = f"{self.name}: сетевая ошибка ({detail}, попытка {attempt} из {retries})"
                 if attempt < retries:
                     await _sleep(backoff_delay(attempt))
@@ -242,7 +263,7 @@ class Provider:
                     continue
                 raise ProviderError(last_error) from exc
             except httpx.HTTPError as exc:
-                detail = str(exc).strip() or type(exc).__name__
+                detail = _http_error_detail(exc)
                 last_error = f"{self.name}: сетевая ошибка ({detail}, попытка {attempt} из {retries})"
                 if attempt < retries:
                     await _sleep(backoff_delay(attempt))

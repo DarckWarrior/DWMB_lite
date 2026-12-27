@@ -37,6 +37,7 @@
           {% elif job.type == "reindex" %}Переиндексация поиска
           {% elif job.type == "reload_posters" %}Докачка постеров
           {% elif job.type == "refresh_missing" %}Поиск недостающих данных у провайдеров
+          {% elif job.type == "check_collections" %}Проверка связей с коллекциями
           {% else %}{{ job.type }}{% endif %}
         </span>
         <span class="job-status {{ job.status }}">{{ job.status }}</span>
@@ -62,6 +63,9 @@
       {% if job.result.posters_stored is defined %} · обложек: {{ job.result.posters_stored }}{% endif %}
       {% if job.result.tags_updated is defined %} · жанров/тегов обновлено: {{ job.result.tags_updated }}{% endif %}
       {% if job.result.relations_created is defined %} · связей создано: {{ job.result.relations_created }}{% endif %}
+      {% if job.result.linked_relations is defined %} · связей с коллекциями: {{ job.result.linked_relations }}{% endif %}
+      {% if job.result.collections_processed is defined %} · коллекций обновлено: {{ job.result.collections_processed }}{% endif %}
+      {% if job.result.collections_skipped is defined %} · коллекций пропущено: {{ job.result.collections_skipped }}{% endif %}
       {% if job.result.unmatched is defined %} · не найдено: {{ job.result.unmatched }}{% endif %}
       {% if job.result.ambiguous is defined %} · неоднозначно: {{ job.result.ambiguous }}{% endif %}
       {% if job.result.created is defined %} · создано: {{ job.result.created }}{% endif %}

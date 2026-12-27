@@ -53,7 +53,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 ### `tests/test_providers.py` (13)
 
-Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client` (и `covers.make_http_client` для обложек); фикстуры повторяют ответы TMDB (включая пустую часть коллекции «Моана 3» без даты и галереи `/images`), Open Library (включая `covers[]`), Google Books (включая `imageLinks`), MusicBrainz (включая `member of band` и JSON Cover Art Archive), iTunes, Deezer и OMDb, PNG-обложка генерируется Pillow.
+Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client` (и `covers.make_http_client` для обложек, `collections.make_http_client` для коллекций); фикстуры повторяют ответы TMDB (включая коллекцию «Моана. Коллекция» `/search/collection` + `/collection/10`, пустую часть коллекции «Моана 3» без даты и галереи `/images`), Open Library (включая `covers[]`), Google Books (включая `imageLinks`), MusicBrainz (включая `member of band` и JSON Cover Art Archive), iTunes, Deezer и OMDb, PNG-обложка генерируется Pillow.
 
 - `test_tmdb_provider_mapping` — поиск/загрузка фильма и сериала TMDB, включая жанры и ключевые слова (`keywords.keywords` у фильма и `keywords.results` у сериала).
 - `test_apply_tmdb_creates_people_media_and_protects_manual` — создание людей, связей, сохранение обложки и превью; обложки персон (`profile_path`) скачиваются локально; `fill_empty` не перезаписывает ручные поля (включая `meta.keywords`), `overwrite` перезаписывает.
@@ -112,6 +112,15 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_cover_artist_and_album_fallback_search_and_apply` — музыкальные фолбэки Deezer для исполнителя и альбома (`external_id = "entity:{id}"`) и их применение.
 - `test_cover_api_search_apply_and_validation` — REST `POST /entities/{id}/covers/search` и `/covers/apply`, свежий `EntityDetail` и `MediaAssetRead`, `current` после замены, `422` на чужой URL, `400` на неизвестного провайдера и ошибку провайдера, `404` для несуществующей сущности, валидация `limit`.
 - `test_cover_web_panel_search_apply_and_errors` — ленивая панель в карточке и fallback-страница, HTMX-поиск и полный рендер, чипы текущей/рекомендуемой обложки, применение через HTMX и редирект `303`, ошибки поиска/применения, сохранение остальных полей, удаление старых файлов, `404` для несуществующей сущности.
+
+### `tests/test_collections.py` (6)
+
+- `test_collection_search_apply_links_existing_entities_and_is_idempotent` — поиск коллекции TMDB по существующей записи (`collection:10`, рекомендация, `match_score`), сохранение с переиспользованием существующих частей «Моана»/«Моана 2» без дублей, связывание текущей записи, попытки `scope=collection`/`scope=collections`, повторный поиск (`existing_entity_id`, `in_collection`) и идемпотентное повторное применение.
+- `test_collection_search_validation_unconfigured_and_belongs_to_collection` — рекомендация и добавление коллекции из кэшированного `belongs_to_collection` (`source_records`), владелец внешнего ID, сообщение при отсутствии ключа TMDB, валидация `provider`/`external_id`, ошибка провайдера с сохранением кэшированного кандидата, конфликт при попытке перезаписать сущность-коллекцию.
+- `test_check_collections_links_unlinked_by_title_year_and_external_id` — фоновая проверка: привязка новых несвязанных дублей по названию и году и по `tmdb movie:{id}` из `source_records.payload.parts` сохранённой коллекции, пропуск при несовпадении года (`unmatched`), попытки `scope=collections`, повторный запуск без обработки и `retry_failed`.
+- `test_check_collections_skips_repeated_collection_traversal_and_retries_failed` — обход сохранённой коллекции TMDB один раз с записью попытки, пропуск при следующем запуске (счётчик HTTP-запросов), повторный обход с `retry_failed=true`, фиксация ошибки обхода (`status=error`) и повтор в следующем запуске.
+- `test_collections_api_search_apply_and_background_job` — REST `collections/search`, `collections/apply` (сущность, коллекция, отчёт, связи), ошибки `422`/`400`/`404`, `POST /admin/collections/check` и выполнение задания `check_collections` с привязкой новой записи.
+- `test_collections_web_panel_apply_settings_and_jobs` — кнопка «Найти коллекцию» и ленивая HTMX-панель/fallback-страница, HTMX-поиск и полный рендер, применение через HTMX и редирект `303` с уведомлением, отображение состава коллекции и связи «Входит в», ошибки, `/settings/collections` (счётчики, валидация лимита, постановка задания, подпись в `/jobs`).
 
 ### `tests/test_refresh.py` (5)
 

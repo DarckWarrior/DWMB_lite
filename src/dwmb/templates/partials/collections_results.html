@@ -1,0 +1,73 @@
+{% if search_error %}
+  <div class="alert alert-danger py-2 px-3 small mb-0" role="alert">{{ search_error }}</div>
+{% else %}
+  {% if search_result and search_result.errors %}
+    <div class="alert alert-warning small" role="alert">
+      <strong>Замечания провайдеров:</strong>
+      <ul class="mb-0 mt-1">
+        {% for err in search_result.errors %}<li>{{ err }}</li>{% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+  {% if search_result and search_result.candidates %}
+    <p class="muted small mb-2">
+      Найдено коллекций: {{ search_result.candidates|length }} по запросу «{{ search_result.query }}».
+      «Сохранить коллекцию» создаёт или обновляет коллекцию и её состав без дублей.
+    </p>
+    <div class="candidates-list">
+      {% for c in search_result.candidates %}
+      <div class="candidate-card{% if c.recommended %} candidate-suggested{% endif %}">
+        {% if c.image_url %}
+          <img src="{{ c.image_url }}" class="candidate-poster" alt="" loading="lazy" referrerpolicy="no-referrer">
+        {% else %}
+          <span class="candidate-poster poster-placeholder">{{ c.title[:1] }}</span>
+        {% endif %}
+        <div class="candidate-body">
+          <div class="candidate-title">
+            {{ c.title }}
+            {% if c.recommended %}<span class="chip chip-ok ms-1">рекомендуется</span>{% endif %}
+            {% if c.existing_entity_id %}
+              <a href="/entity/{{ c.existing_entity_id }}" class="chip chip-accent text-decoration-none ms-1">уже в базе</a>
+            {% else %}
+              <span class="chip ms-1">ещё не в базе</span>
+            {% endif %}
+            {% if c.in_collection %}<span class="chip chip-ok ms-1">запись уже в коллекции</span>{% endif %}
+          </div>
+          <div class="muted small">
+            {% if c.subtitle %}{{ c.subtitle }} · {% endif %}
+            <span class="chip">{{ c.provider }}</span>
+            <span class="chip">{{ TEMPLATE_LABELS.get(c.template, c.template) }}</span>
+            {% if c.match_score is not none %}совпадение {{ "%.2f"|format(c.match_score) }} · {% endif %}
+            <span class="font-monospace">{{ c.external_id }}</span>
+          </div>
+          {% if c.description %}
+            <div class="muted small mt-1">{{ c.description[:240] }}{% if c.description|length > 240 %}…{% endif %}</div>
+          {% endif %}
+          {% if c.existing_entity_id %}
+            <div class="muted small mt-1">
+              Коллекция уже сохранена: <a href="/entity/{{ c.existing_entity_id }}">{{ c.existing_entity_title }}</a>.
+            </div>
+          {% endif %}
+        </div>
+        <form method="post" action="/entity/{{ entity_id }}/collections/apply" class="candidate-actions"
+              hx-post="/entity/{{ entity_id }}/collections/apply" hx-target="next .candidate-status" hx-swap="innerHTML">
+          <input type="hidden" name="provider" value="{{ c.provider }}">
+          <input type="hidden" name="external_id" value="{{ c.external_id }}">
+          <label class="form-check small mb-1">
+            <input type="checkbox" name="download_media" value="1" class="form-check-input" checked> обложки
+          </label>
+          <button type="submit" class="btn btn-sm btn-accent">
+            {% if c.in_collection %}Обновить коллекцию{% elif c.existing_entity_id %}Сохранить и привязать{% else %}Сохранить коллекцию{% endif %}
+          </button>
+        </form>
+        <div class="candidate-status"></div>
+      </div>
+      {% endfor %}
+    </div>
+  {% elif not (search_result and search_result.errors) %}
+    <p class="muted mb-0">
+      Коллекций по запросу «{{ search_result.query if search_result else query }}» не найдено.
+      Попробуйте изменить формулировку или название на языке оригинала.
+    </p>
+  {% endif %}
+{% endif %}

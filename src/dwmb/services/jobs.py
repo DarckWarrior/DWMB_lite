@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dwmb.config import Settings
 from dwmb.db.models import Job
 from dwmb.schemas import ImportBatchRequest
+from dwmb.services.collections import check_collections
 from dwmb.services.enrichment import (
     enrich_batch,
     import_batch,
@@ -30,6 +31,7 @@ JOB_TYPES = (
     "reindex",
     "reload_posters",
     "refresh_missing",
+    "check_collections",
 )
 
 
@@ -143,6 +145,13 @@ async def execute_job(session: AsyncSession, settings: Settings, job_id: int) ->
                 session,
                 settings,
                 scope=str(payload.get("scope") or "posters"),
+                limit=int(payload.get("limit") or 25),
+                retry_failed=bool(payload.get("retry_failed", False)),
+            )
+        elif job.type == "check_collections":
+            result = await check_collections(
+                session,
+                settings,
                 limit=int(payload.get("limit") or 25),
                 retry_failed=bool(payload.get("retry_failed", False)),
             )

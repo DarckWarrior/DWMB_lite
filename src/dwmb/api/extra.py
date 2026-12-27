@@ -10,6 +10,11 @@ from dwmb.config import Settings, get_settings
 from dwmb.db.session import get_db
 from dwmb.providers import PROVIDER_INFO, provider_configured
 from dwmb.schemas import (
+    CollectionApplyRequest,
+    CollectionApplyResponse,
+    CollectionCheckRequest,
+    CollectionSearchRequest,
+    CollectionSearchResponse,
     CoverApplyRequest,
     CoverApplyResponse,
     CoverSearchRequest,
@@ -30,6 +35,7 @@ from dwmb.schemas import (
     RescanSearchResponse,
     ResolveImportRequest,
 )
+from dwmb.services import collections as collections_service
 from dwmb.services import covers as covers_service
 from dwmb.services import database as database_service
 from dwmb.services import enrichment as enrichment_service
@@ -101,6 +107,65 @@ async def entity_rescan_search(
         template=data.template,
         limit=data.limit,
     )
+
+
+@router.post(
+    "/entities/{entity_id}/collections/search",
+    response_model=CollectionSearchResponse,
+    tags=["providers"],
+)
+async def entity_collections_search(
+    entity_id: int,
+    data: CollectionSearchRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> CollectionSearchResponse:
+    return await collections_service.collection_search(
+        session,
+        settings,
+        entity_id,
+        query=data.query,
+        limit=data.limit,
+    )
+
+
+@router.post(
+    "/entities/{entity_id}/collections/apply",
+    response_model=CollectionApplyResponse,
+    tags=["providers"],
+)
+async def entity_collections_apply(
+    entity_id: int,
+    data: CollectionApplyRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> CollectionApplyResponse:
+    _, collection, report = await collections_service.collection_apply(
+        session,
+        settings,
+        entity_id,
+        provider=data.provider,
+        external_id=data.external_id,
+        download_media=data.download_media,
+    )
+    return CollectionApplyResponse(
+        entity=await get_entity_detail(session, entity_id),
+        collection=await get_entity_detail(session, collection.id),
+        report=report,
+    )
+
+
+@router.post(
+    "/admin/collections/check",
+    response_model=JobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["jobs"],
+)
+async def admin_collections_check(
+    data: CollectionCheckRequest,
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    return await jobs_service.create_job(session, "check_collections", data.model_dump())
 
 
 @router.post(

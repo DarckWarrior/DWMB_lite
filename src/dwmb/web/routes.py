@@ -51,6 +51,7 @@ from dwmb.schemas import (
     ReviewCreate,
     TitleInput,
 )
+from dwmb.services import collections as collections_service
 from dwmb.services import covers as covers_service
 from dwmb.services import database as database_service
 from dwmb.services import enrichment
@@ -225,6 +226,7 @@ JOB_TYPE_LABELS: dict[str, str] = {
     "reindex": "Переиндексация поиска",
     "reload_posters": "Докачка постеров",
     "refresh_missing": "Поиск недостающих данных у провайдеров",
+    "check_collections": "Проверка связей с коллекциями",
 }
 
 
@@ -1584,6 +1586,148 @@ async def entity_covers_apply(
     return _redirect(f"/entity/{entity_id}", notice=notice)
 
 
+def _collections_panel_context(
+    entity: Any,
+    *,
+    query: str = "",
+    limit: int = 10,
+    search_result: Any | None = None,
+    search_error: str | None = None,
+) -> dict[str, Any]:
+    settings = get_settings()
+    return {
+        "entity": entity,
+        "entity_id": entity.id,
+        "query": query or entity.title,
+        "limit": limit,
+        "search_result": search_result,
+        "search_error": search_error,
+        "searched": search_result is not None or search_error is not None,
+        "tmdb_configured": provider_configured("tmdb", settings),
+    }
+
+
+@router.get("/entity/{entity_id}/collections", response_class=HTMLResponse)
+async def entity_collections_panel(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Ленивая HTMX-панель поиска коллекций для существующей сущности."""
+    try:
+        entity = await entity_service.get_entity_detail(session, entity_id, include_relations=False)
+    except NotFoundError:
+        if _is_htmx(request):
+            return HTMLResponse("Сущность не найдена", status_code=404)
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    context = _collections_panel_context(entity)
+    if _is_htmx(request):
+        return _render(request, "partials/collections_panel.html", context)
+    return _render(request, "collections.html", context)
+
+
+@router.post("/entity/{entity_id}/collections", response_class=HTMLResponse)
+async def entity_collections_search(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Поиск коллекций TMDB для существующей сущности."""
+    settings = get_settings()
+    form = await request.form()
+    query = _form_text(form, "query")
+    limit = _to_int(_form_text(form, "limit")) or 10
+    limit = min(max(limit, 1), 50)
+    try:
+        entity = await entity_service.get_entity_detail(session, entity_id, include_relations=False)
+    except NotFoundError:
+        if _is_htmx(request):
+            return HTMLResponse("Сущность не найдена", status_code=404)
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    search_result = None
+    search_error: str | None = None
+    if not query:
+        search_error = "Введите запрос для поиска коллекций"
+    else:
+        try:
+            search_result = await collections_service.collection_search(
+                session,
+                settings,
+                entity_id,
+                query=query,
+                limit=limit,
+            )
+        except DomainError as exc:
+            search_error = exc.detail
+    context = _collections_panel_context(
+        entity,
+        query=query,
+        limit=limit,
+        search_result=search_result,
+        search_error=search_error,
+    )
+    if _is_htmx(request):
+        return _render(request, "partials/collections_results.html", context)
+    return _render(request, "collections.html", context)
+
+
+def _collection_report_notice(report: dict[str, Any]) -> str:
+    title = str(report.get("collection_title") or "Коллекция")
+    parts = [f"Коллекция «{title}» сохранена"]
+    if report.get("collection_created"):
+        parts.append("создана")
+    if report.get("linked_current"):
+        parts.append("текущая запись входит в состав")
+    else:
+        parts.append("текущая запись не входит в состав")
+    related_created = int(report.get("related_entities_created") or 0)
+    if related_created:
+        parts.append(f"создано частей: {related_created}")
+    relations_created = int(report.get("relations_created") or 0)
+    if relations_created:
+        parts.append(f"добавлено связей: {relations_created}")
+    notice = ", ".join(parts)
+    warnings = report.get("warnings") or []
+    if warnings:
+        notice += f". Предупреждения: {'; '.join(str(w) for w in warnings[:3])}"
+    return notice
+
+
+@router.post("/entity/{entity_id}/collections/apply")
+async def entity_collections_apply(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    """Сохраняет выбранную коллекцию TMDB и связывает её с текущей записью."""
+    settings = get_settings()
+    form = await request.form()
+    provider = _form_text(form, "provider") or "tmdb"
+    external_id = _form_text(form, "external_id")
+    download_media = bool(form.get("download_media"))
+
+    def error_response(message: str) -> Any:
+        if _is_htmx(request):
+            return _render(request, "partials/import_status.html", {"import_error": message})
+        return _redirect(f"/entity/{entity_id}", error=message)
+
+    if not external_id:
+        return error_response("Не выбрана коллекция")
+    try:
+        _, collection, report = await collections_service.collection_apply(
+            session,
+            settings,
+            entity_id,
+            provider=provider,
+            external_id=external_id,
+            download_media=download_media,
+        )
+    except DomainError as exc:
+        return error_response(exc.detail)
+    notice = _collection_report_notice(report)
+    if _is_htmx(request):
+        return _render(
+            request,
+            "partials/import_status.html",
+            {"import_error": None, "message": notice, "entity": collection},
+        )
+    return _redirect(f"/entity/{entity_id}", notice=notice)
+
+
 @router.post("/entity/{entity_id}/enrich")
 async def entity_enrich(
     entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
@@ -2420,6 +2564,7 @@ async def settings_page(request: Request, session: AsyncSession = Depends(get_db
         1 for info in PROVIDER_INFO.values() if provider_configured(info.code, settings)
     )
     refresh_stats = await refresh_service.refresh_missing_stats(session, settings)
+    collection_stats = await collections_service.collection_stats(session, settings)
     return _render(
         request,
         "settings.html",
@@ -2431,6 +2576,7 @@ async def settings_page(request: Request, session: AsyncSession = Depends(get_db
             "providers_total": providers_total,
             "providers_configured": providers_configured,
             "refresh_stats": refresh_stats,
+            "collection_stats": collection_stats,
             "active": "settings",
         },
     )
@@ -2886,6 +3032,43 @@ async def settings_relations_enrich(
 @router.post("/settings/tags/enrich")
 async def settings_tags_enrich(request: Request, session: AsyncSession = Depends(get_db)) -> RedirectResponse:
     return await _create_refresh_job(request, session, scope="tags", error_path="/settings/tags")
+
+
+@router.get("/settings/collections", response_class=HTMLResponse)
+async def settings_collections_page(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> HTMLResponse:
+    settings = get_settings()
+    stats = await collections_service.collection_stats(session, settings)
+    return _render(
+        request,
+        "settings_collections.html",
+        {
+            "stats": stats,
+            "tmdb_configured": provider_configured("tmdb", settings),
+            "active": "settings",
+        },
+    )
+
+
+@router.post("/settings/collections/check")
+async def settings_collections_check(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    try:
+        limit, retry_failed = _parse_refresh_form(form)
+    except DomainError as exc:
+        return _redirect("/settings/collections", error=exc.detail)
+    job = await jobs_service.create_job(
+        session,
+        "check_collections",
+        {"limit": limit, "retry_failed": retry_failed},
+    )
+    return _redirect(
+        "/jobs",
+        notice=f"Задание #{job.id} на проверку связей с коллекциями поставлено в очередь",
+    )
 
 
 # ---------- Импорт из провайдеров ----------

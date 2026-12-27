@@ -560,6 +560,51 @@ class CoverApplyResponse(BaseModel):
     provider: str
 
 
+class CollectionCandidate(BaseModel):
+    provider: str = "tmdb"
+    external_id: str
+    title: str
+    subtitle: str | None = None
+    image_url: str | None = None
+    description: str | None = None
+    template: str = "franchise"
+    score: float | None = None
+    match_score: float | None = None
+    existing_entity_id: int | None = None
+    existing_entity_title: str | None = None
+    in_collection: bool = False
+    recommended: bool = False
+
+
+class CollectionSearchRequest(BaseModel):
+    query: str | None = None
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+class CollectionSearchResponse(BaseModel):
+    entity_id: int
+    query: str
+    candidates: list[CollectionCandidate] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+class CollectionApplyRequest(BaseModel):
+    provider: str = "tmdb"
+    external_id: str = Field(min_length=1)
+    download_media: bool = True
+
+
+class CollectionApplyResponse(BaseModel):
+    entity: EntityDetail
+    collection: EntityDetail
+    report: dict[str, Any]
+
+
+class CollectionCheckRequest(BaseModel):
+    limit: int = Field(default=25, ge=1, le=200)
+    retry_failed: bool = False
+
+
 class ProviderApplyRequest(BaseModel):
     provider: str
     external_id: str

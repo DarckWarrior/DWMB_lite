@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Коллекции — настройки — DWMB lite{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div>
+    <h1 class="page-title mb-1">Коллекции</h1>
+    <p class="muted mb-0">Сохранённые коллекции и привязка к ним существующих записей.</p>
+  </div>
+  <a href="/settings" class="btn btn-sm btn-outline-light ms-auto">← Настройки</a>
+</div>
+
+<section class="card-panel mb-4" id="collections-check">
+  <h2 class="section-heading mt-0">Проверить связи с коллекциями</h2>
+  <p class="mb-2">
+    Фоновая задача обходит сохранённые коллекции (не чаще одного раза на коллекцию — отметки хранятся
+    в <code>enrichment_attempts</code>), при необходимости обновляет их состав из TMDB, а затем ищет
+    несвязанные сущности, которые входят в эти коллекции: совпадение определяется по внешнему ID
+    <code>tmdb movie:{id}</code> или по названию и году. Найденные связи <code>contains</code>
+    добавляются в состав коллекций, существующие сущности переиспользуются.
+  </p>
+  <div class="d-flex flex-wrap gap-2 mb-3">
+    <span class="chip">{{ stats.saved_collections }} сохранённых коллекций</span>
+    <span class="chip">{{ stats.collections_pending }} коллекций ещё не обходились</span>
+    <span class="chip">{{ stats.unlinked_entities }} записей не в коллекциях</span>
+    <span class="chip">{{ stats.unlinked_pending }} ещё не проверялись</span>
+    <span class="chip">{{ stats.links_total }} связей в коллекциях</span>
+  </div>
+  {% if not tmdb_configured %}
+  <div class="alert alert-warning small mb-3">
+    TMDB не настроен — обновление состава коллекций из TMDB недоступно, будет выполнена только
+    локальная проверка связей по уже сохранённым коллекциям.
+  </div>
+  {% endif %}
+  <p class="muted small mb-3">
+    За один запуск обходится не более указанного числа коллекций TMDB и проверяется не более
+    указанного числа записей (1–200, по умолчанию 25); запросы к TMDB идут последовательно
+    с паузой, при ошибке сети/лимита включается пауза. Повторная проверка уже обработанных
+    записей и коллекций включается отдельным флажком.
+  </p>
+  <form method="post" action="/settings/collections/check" class="row g-2 align-items-end"
+        onsubmit="return confirm('Поставить в очередь проверку связей с сохранёнными коллекциями?')">
+    <div class="col-sm-4 col-md-3">
+      <label class="form-label small" for="collections-check-limit">Не более записей за запуск</label>
+      <input id="collections-check-limit" class="form-control" type="number" name="limit"
+             min="1" max="200" value="25" required>
+    </div>
+    <div class="col-md-5">
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" name="retry_failed" value="1" id="collections-check-retry">
+        <label class="form-check-label small" for="collections-check-retry">
+          Повторно обходить уже проверенные коллекции и записи
+        </label>
+      </div>
+    </div>
+    <div class="col-sm-8 col-md-4 d-grid">
+      <button type="submit" class="btn btn-accent">Проверить связи с коллекциями (фон)</button>
+    </div>
+  </form>
+</section>
+
+<section class="card-panel mb-4">
+  <h2 class="section-heading mt-0">Как это работает</h2>
+  <ul class="muted small mb-0">
+    <li>В карточке фильма, сериала, клипа или коллекции нажмите «Найти коллекцию», выберите коллекцию TMDB и сохраните её — запись автоматически войдёт в состав, если является частью коллекции.</li>
+    <li>Повторное сохранение той же коллекции идемпотентно: дубли сущностей и связей не создаются.</li>
+    <li>Сохранённые коллекции TMDB обходятся провайдером не чаще одного раза; повторный обход возможен с флажком «Повторно обходить…».</li>
+    <li>Несвязанные записи проверяются по сохранённым коллекциям локально, без лишних запросов к TMDB.</li>
+  </ul>
+</section>
+{% endblock %}

@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Коллекции: {{ entity.title }} — DWMB lite{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+  <h1 class="page-title mb-0">Коллекции: {{ entity.title }}</h1>
+  <a href="/entity/{{ entity.id }}" class="btn btn-sm btn-outline-secondary">← К карточке</a>
+</div>
+{% include "partials/collections_panel.html" %}
+{% endblock %}

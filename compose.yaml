@@ -48,6 +48,10 @@ services:
     environment: *app_env
     ports:
       - "127.0.0.1:${APP_PORT:-8000}:8000"
+    # Внешний DNS в обход fake-IP прокси на роутере; имена сервисов (db) резолвит Docker.
+    dns:
+      - 9.9.9.9
+      - 9.9.9.10
     volumes:
       - media_data:/data/media
     depends_on:
@@ -66,6 +70,9 @@ services:
     build: .
     command: ["python", "-m", "dwmb.worker"]
     environment: *app_env
+    dns:
+      - 9.9.9.9
+      - 9.9.9.10
     volumes:
       - media_data:/data/media
     depends_on:

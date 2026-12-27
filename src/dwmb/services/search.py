@@ -20,6 +20,7 @@ from dwmb.db.models import (
 from dwmb.domain import TEMPLATE_LABELS
 from dwmb.normalize import normalize_title
 from dwmb.schemas import SearchResponse
+from dwmb.services.auto_lists import auto_list_condition, is_auto_list_code
 
 
 def _flatten_meta(value: Any) -> list[str]:
@@ -187,8 +188,6 @@ def _apply_filters(
     genre: str | None,
     country: str | None,
     language: str | None,
-    list_id: int | None,
-    list_slug: str | None,
     rated: bool | None,
     min_rating: int | None,
     person_id: int | None,
@@ -213,16 +212,6 @@ def _apply_filters(
     for field_name, value in (("genres", genre), ("countries", country), ("languages", language)):
         if value:
             conditions.append(cast(Entity.meta[field_name], JSONB).op("@>")(func.jsonb_build_array(value)))
-    if list_id is not None:
-        conditions.append(Entity.id.in_(select(ListItem.entity_id).where(ListItem.list_id == list_id)))
-    if list_slug:
-        conditions.append(
-            Entity.id.in_(
-                select(ListItem.entity_id)
-                .join(UserList, ListItem.list_id == UserList.id)
-                .where(or_(UserList.slug == list_slug, UserList.system_code == list_slug))
-            )
-        )
     if rated is True:
         conditions.append(Entity.id.in_(select(UserRating.entity_id)))
     elif rated is False:
@@ -245,6 +234,40 @@ def _apply_filters(
     if conditions:
         stmt = stmt.where(*conditions)
     return stmt
+
+
+async def _resolve_list_conditions(
+    session: AsyncSession, *, list_id: int | None, list_slug: str | None
+) -> list[Any]:
+    conditions: list[Any] = []
+    if list_id is not None:
+        system_code = await session.scalar(select(UserList.system_code).where(UserList.id == list_id))
+        if is_auto_list_code(system_code):
+            assert system_code is not None
+            conditions.append(auto_list_condition(system_code))
+        else:
+            conditions.append(Entity.id.in_(select(ListItem.entity_id).where(ListItem.list_id == list_id)))
+    if list_slug:
+        auto_code: str | None = list_slug if is_auto_list_code(list_slug) else None
+        if auto_code is None:
+            matched_code = await session.scalar(
+                select(UserList.system_code).where(
+                    or_(UserList.slug == list_slug, UserList.system_code == list_slug)
+                )
+            )
+            if is_auto_list_code(matched_code):
+                auto_code = matched_code
+        if auto_code is not None:
+            conditions.append(auto_list_condition(auto_code))
+        else:
+            conditions.append(
+                Entity.id.in_(
+                    select(ListItem.entity_id)
+                    .join(UserList, ListItem.list_id == UserList.id)
+                    .where(or_(UserList.slug == list_slug, UserList.system_code == list_slug))
+                )
+            )
+    return conditions
 
 
 async def search_entities(
@@ -285,6 +308,7 @@ async def search_entities(
     if norm_q:
         # Нечёткий поиск по названиям: порог word_similarity для оператора %>.
         await session.execute(text("SET LOCAL pg_trgm.word_similarity_threshold = 0.5"))
+    list_conditions = await _resolve_list_conditions(session, list_id=list_id, list_slug=list_slug)
 
     def build_base(columns: tuple[Any, ...], *, with_documents: bool = False) -> Select[Any]:
         # Текстовый поиск — объединение ID из FTS-документов и названий (UNION, CTE).
@@ -309,7 +333,7 @@ async def search_entities(
             base = base.join(matched, matched.c.entity_id == Entity.id)
         if sort == "rating_desc":
             base = base.outerjoin(UserRating, UserRating.entity_id == Entity.id)
-        return _apply_filters(
+        filtered = _apply_filters(
             base,
             category_id=category_id,
             category=category,
@@ -321,12 +345,13 @@ async def search_entities(
             genre=genre,
             country=country,
             language=language,
-            list_id=list_id,
-            list_slug=list_slug,
             rated=rated,
             min_rating=min_rating,
             person_id=person_id,
         )
+        if list_conditions:
+            filtered = filtered.where(*list_conditions)
+        return filtered
 
     if sort == "title":
         order = [func.lower(Entity.title).asc(), Entity.id.asc()]

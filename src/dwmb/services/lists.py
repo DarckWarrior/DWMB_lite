@@ -6,7 +6,7 @@ from datetime import date
 from typing import Any
 from urllib.parse import urlencode
 
-from sqlalchemy import ColumnElement, delete, func, or_, select
+from sqlalchemy import ColumnElement, delete, false, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -24,6 +24,11 @@ from dwmb.schemas import (
     ReviewCreate,
     ReviewRead,
 )
+from dwmb.services.auto_lists import (
+    auto_list_condition,
+    auto_list_counts,
+    is_auto_list_code,
+)
 from dwmb.services.entities import get_entity, to_mini
 from dwmb.services.errors import ConflictError, NotFoundError, ValidationError
 
@@ -36,6 +41,9 @@ LIST_SORT_FIELDS: tuple[tuple[str, str], ...] = (
     ("dated", "Дата"),
     ("to_download", "Скачать"),
     ("downloaded", "Скачано"),
+)
+AUTO_LIST_SORT_FIELDS: tuple[tuple[str, str], ...] = tuple(
+    item for item in LIST_SORT_FIELDS if item[0] in {"title", "rating", "category", "year"}
 )
 _SORT_OPTIONS: dict[str, tuple[str, str]] = {
     "title_asc": ("title", "asc"),
@@ -290,11 +298,17 @@ def _list_read(user_list: UserList, entity_count: int = 0) -> ListRead:
         slug=user_list.slug,
         description=user_list.description,
         is_system=user_list.is_system,
+        is_auto=is_auto_list_code(user_list.system_code),
         system_code=user_list.system_code,
         entity_count=entity_count,
         created_at=user_list.created_at,
         updated_at=user_list.updated_at,
     )
+
+
+def _ensure_list_mutable(user_list: UserList) -> None:
+    if is_auto_list_code(user_list.system_code):
+        raise ConflictError("Автосписок рассчитывается автоматически и недоступен для изменений")
 
 
 async def list_lists(session: AsyncSession) -> list[ListRead]:
@@ -306,7 +320,16 @@ async def list_lists(session: AsyncSession) -> list[ListRead]:
             .order_by(UserList.is_system.desc(), UserList.id.asc())
         )
     ).all()
-    return [_list_read(user_list, int(count)) for user_list, count in rows]
+    auto_counts = await auto_list_counts(session)
+    result: list[ListRead] = []
+    for user_list, count in rows:
+        effective_count = (
+            auto_counts.get(user_list.system_code, int(count))
+            if is_auto_list_code(user_list.system_code)
+            else int(count)
+        )
+        result.append(_list_read(user_list, effective_count))
+    return result
 
 
 async def get_list(session: AsyncSession, list_ref: int | str) -> UserList:
@@ -321,6 +344,95 @@ async def get_list(session: AsyncSession, list_ref: int | str) -> UserList:
     return user_list
 
 
+def _auto_filter_conditions(filters: ListFilters) -> list[ColumnElement[bool]]:
+    conditions: list[ColumnElement[bool]] = []
+    if filters.title:
+        conditions.append(Entity.title.ilike(f"%{_escape_like(filters.title)}%", escape="\\"))
+    if filters.ratings:
+        scores = [rating for rating in filters.ratings if rating is not None]
+        includes_unrated = None in filters.ratings
+        if scores and includes_unrated:
+            conditions.append(or_(UserRating.score.in_(scores), UserRating.entity_id.is_(None)))
+        elif scores:
+            conditions.append(UserRating.score.in_(scores))
+        else:
+            conditions.append(UserRating.entity_id.is_(None))
+    if filters.categories:
+        conditions.append(
+            Entity.category_id.in_(select(Category.id).where(Category.slug.in_(filters.categories)))
+        )
+    if filters.year_from is not None:
+        conditions.append(Entity.year >= filters.year_from)
+    if filters.year_to is not None:
+        conditions.append(Entity.year <= filters.year_to)
+    if filters.dated_from is not None:
+        conditions.append(func.date(Entity.created_at) >= filters.dated_from)
+    if filters.dated_to is not None:
+        conditions.append(func.date(Entity.created_at) <= filters.dated_to)
+    # У виртуальных записей автосписка флаги всегда false.
+    if filters.to_download is True:
+        conditions.append(false())
+    if filters.downloaded is True:
+        conditions.append(false())
+    return conditions
+
+
+async def _get_auto_list_detail(
+    session: AsyncSession,
+    user_list: UserList,
+    auto_code: str,
+    sort: str,
+    filters: ListFilters,
+) -> ListDetail:
+    base_condition = auto_list_condition(auto_code)
+    entity_count = int(await session.scalar(select(func.count(Entity.id)).where(base_condition)) or 0)
+    conditions = [base_condition, *_auto_filter_conditions(filters)]
+    sort_field, sort_direction = list_sort_state(sort)
+    if sort_field not in {field for field, _ in AUTO_LIST_SORT_FIELDS}:
+        sort_field, sort_direction = "title", "asc"
+    descending = sort_direction == "desc"
+    title_expr = func.lower(Entity.title)
+    category_name = select(Category.name).where(Category.id == Entity.category_id).scalar_subquery()
+    category_expr = func.lower(category_name)
+    order: list[ColumnElement[Any]]
+    if sort_field == "rating":
+        score = UserRating.score.desc() if descending else UserRating.score.asc()
+        order = [score.nulls_last(), title_expr.asc(), Entity.id.asc()]
+    elif sort_field == "category":
+        order = [
+            (category_expr.desc() if descending else category_expr.asc()),
+            title_expr.asc(),
+            Entity.id.asc(),
+        ]
+    elif sort_field == "year":
+        year_expr = Entity.year.desc() if descending else Entity.year.asc()
+        order = [year_expr.nulls_last(), title_expr.asc(), Entity.id.asc()]
+    else:
+        order = [(title_expr.desc() if descending else title_expr.asc()), Entity.id.asc()]
+    stmt = (
+        select(Entity)
+        .outerjoin(UserRating, UserRating.entity_id == Entity.id)
+        .where(*conditions)
+        .options(selectinload(Entity.media_assets), selectinload(Entity.rating), selectinload(Entity.titles))
+        .order_by(*order)
+    )
+    entities = (await session.scalars(stmt)).all()
+    items = [
+        ListItemRead(
+            list_id=user_list.id,
+            entity_id=entity.id,
+            dated_at=entity.created_at.date(),
+            to_download=False,
+            downloaded=False,
+            created_at=entity.created_at,
+            entity=to_mini(entity),
+        )
+        for entity in entities
+    ]
+    base = _list_read(user_list, entity_count)
+    return ListDetail(**base.model_dump(), filtered_count=len(items), items=items)
+
+
 async def get_list_detail(
     session: AsyncSession,
     list_ref: int | str,
@@ -329,6 +441,9 @@ async def get_list_detail(
 ) -> ListDetail:
     user_list = await get_list(session, list_ref)
     filters = filters or ListFilters()
+    if is_auto_list_code(user_list.system_code):
+        assert user_list.system_code is not None
+        return await _get_auto_list_detail(session, user_list, user_list.system_code, sort, filters)
     count = int(await session.scalar(select(func.count()).where(ListItem.list_id == user_list.id)) or 0)
     conditions = [ListItem.list_id == user_list.id, *_filter_conditions(filters)]
     stmt = (
@@ -387,8 +502,18 @@ async def get_list_detail(
 
 
 async def list_filter_categories(session: AsyncSession, list_id: int) -> list[dict[str, str]]:
-    rows = (
-        await session.execute(
+    user_list = await session.get(UserList, list_id)
+    if user_list is not None and is_auto_list_code(user_list.system_code):
+        assert user_list.system_code is not None
+        stmt = (
+            select(Category.slug, Category.name)
+            .join(Entity, Entity.category_id == Category.id)
+            .where(auto_list_condition(user_list.system_code))
+            .distinct()
+            .order_by(Category.name, Category.slug)
+        )
+    else:
+        stmt = (
             select(Category.slug, Category.name)
             .join(Entity, Entity.category_id == Category.id)
             .join(ListItem, ListItem.entity_id == Entity.id)
@@ -396,7 +521,7 @@ async def list_filter_categories(session: AsyncSession, list_id: int) -> list[di
             .distinct()
             .order_by(Category.name, Category.slug)
         )
-    ).all()
+    rows = (await session.execute(stmt)).all()
     return [{"slug": slug, "name": name} for slug, name in rows]
 
 
@@ -423,6 +548,7 @@ async def create_list(session: AsyncSession, data: ListCreate) -> ListRead:
 
 async def update_list(session: AsyncSession, list_id: int, data: ListUpdate) -> ListRead:
     user_list = await get_list(session, list_id)
+    _ensure_list_mutable(user_list)
     fields = data.model_fields_set
     if "name" in fields and data.name is not None:
         name = data.name.strip()
@@ -444,6 +570,7 @@ async def update_list(session: AsyncSession, list_id: int, data: ListUpdate) -> 
 
 async def delete_list(session: AsyncSession, list_id: int) -> None:
     user_list = await get_list(session, list_id)
+    _ensure_list_mutable(user_list)
     if user_list.is_system:
         raise ConflictError("Системный список удалить нельзя")
     await session.delete(user_list)
@@ -471,7 +598,8 @@ async def _list_item_read(
 async def add_list_item(
     session: AsyncSession, list_id: int, entity_id: int, dated_at: date | None = None
 ) -> ListItemRead:
-    await get_list(session, list_id)
+    user_list = await get_list(session, list_id)
+    _ensure_list_mutable(user_list)
     await get_entity(session, entity_id)
     values: dict[str, Any] = {"list_id": list_id, "entity_id": entity_id}
     if dated_at is not None:
@@ -491,7 +619,8 @@ async def add_list_item(
 async def add_list_items_bulk(
     session: AsyncSession, list_id: int, entity_ids: list[int], dated_at: date | None = None
 ) -> dict[str, Any]:
-    await get_list(session, list_id)
+    user_list = await get_list(session, list_id)
+    _ensure_list_mutable(user_list)
     unique_ids = list(dict.fromkeys(entity_ids))
     existing_ids = set((await session.scalars(select(Entity.id).where(Entity.id.in_(unique_ids)))).all())
     missing = [eid for eid in unique_ids if eid not in existing_ids]
@@ -516,6 +645,8 @@ async def add_list_items_bulk(
 async def update_list_item(
     session: AsyncSession, list_id: int, entity_id: int, data: ListItemUpdate
 ) -> ListItemRead:
+    user_list = await get_list(session, list_id)
+    _ensure_list_mutable(user_list)
     item = await session.get(ListItem, {"list_id": list_id, "entity_id": entity_id})
     if item is None:
         raise NotFoundError("Запись списка не найдена")
@@ -533,6 +664,8 @@ async def update_list_item(
 
 
 async def remove_list_item(session: AsyncSession, list_id: int, entity_id: int) -> None:
+    user_list = await get_list(session, list_id)
+    _ensure_list_mutable(user_list)
     item = await session.get(ListItem, {"list_id": list_id, "entity_id": entity_id})
     if item is None:
         raise NotFoundError("Запись списка не найдена")

@@ -242,7 +242,7 @@
 - `starring`: `{"character": "имя персонажа"}`.
 - `follows` / `spin_off_of` / `adaptation_of`: могут содержать `note`.
 
-## Системные списки (9)
+## Системные списки (9) и автосписки (7)
 
 | `system_code` | Название | Назначение |
 |---|---|---|
@@ -257,6 +257,8 @@
 | `want_download` | Буду качать | Планируется скачать |
 
 Системные списки нельзя удалить; переименование допустимо. Подписи в карточках адаптируются под раздел (`entity_list_label`): например, для фильма `completed` — «Просмотрено», для книги — «Прочитано», для аудиокниги — «Прослушано».
+
+Дополнительно в таблице `lists` засеиваются 7 автосписков (`is_system=true`, `system_code` = `slug`: `missing-poster`, `missing-relations`, `missing-external-ids`, `missing-genres`, `missing-description`, `missing-reviews`, `missing-lists`). Для них строки `list_items` не создаются: состав вычисляется по текущему состоянию `entities`, `entity_relations`, `external_ids`, `media_assets`, `reviews`, `list_items` и передаётся через `ListRead.is_auto=true`. Ручное изменение автосписков и их элементов отклоняется с `409`.
 
 ## Дедупликация
 

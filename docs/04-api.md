@@ -119,15 +119,17 @@ curl -sS -X POST http://127.0.0.1:8000/api/v1/entities \
 
 | Метод | Путь | Описание |
 |---|---|---|
-| GET | `/lists` | все списки с количеством элементов |
+| GET | `/lists` | все списки с количеством элементов; у автосписков `is_auto=true` и вычисляемый `entity_count` |
 | POST | `/lists` | `{"name": "Лучшие фильмы", "description": "...", "slug": "..."}` → `201 ListRead` |
-| GET | `/lists/{list_ref}` | `list_ref` — id, slug или `system_code`; `sort` (по умолчанию `dated_desc`, см. ниже), фильтры выборок → `ListDetail` (`entity_count` — всего записей, `filtered_count` — найдено, `items` с `dated_at`, `to_download`, `downloaded`) |
-| PATCH | `/lists/{id}` | `{"name": "...", "description": "..."}` |
-| DELETE | `/lists/{id}` | удалить пользовательский список (системный — 409) |
-| POST | `/lists/{id}/items` | `{"entity_id": 1, "dated_at": "2024-01-15"}` → `201 ListItemRead`; повторный вызов с датой обновляет дату |
-| POST | `/lists/{id}/items/bulk` | `{"entity_ids": [1, 2, 3], "dated_at": "..."}` → `{"requested", "added", "missing"}` |
-| PATCH | `/lists/{id}/items/{entity_id}` | частично обновить запись: `{"dated_at": "2024-02-20", "to_download": true, "downloaded": false}` → `ListItemRead` |
-| DELETE | `/lists/{id}/items/{entity_id}` | удалить из списка (204) |
+| GET | `/lists/{list_ref}` | `list_ref` — id, slug или `system_code`; для автосписка возвращаются вычисляемые элементы, сортировки `title/rating/category/year` и фильтры `title/rating/category/year`; `sort` (по умолчанию `dated_desc` для обычных списков, для автосписка — `title_asc`) → `ListDetail` (`entity_count` — всего записей, `filtered_count` — найдено, `items` с `dated_at`, `to_download`, `downloaded`; у автосписка дата берётся из `created_at`, флаги `false`) |
+| PATCH | `/lists/{id}` | `{"name": "...", "description": "..."}` (автосписок — 409) |
+| DELETE | `/lists/{id}` | удалить пользовательский список (системный или автосписок — 409) |
+| POST | `/lists/{id}/items` | `{"entity_id": 1, "dated_at": "2024-01-15"}` → `201 ListItemRead`; повторный вызов с датой обновляет дату; автосписок — 409 |
+| POST | `/lists/{id}/items/bulk` | `{"entity_ids": [1, 2, 3], "dated_at": "..."}` → `{"requested", "added", "missing"}`; автосписок — 409 |
+| PATCH | `/lists/{id}/items/{entity_id}` | частично обновить запись: `{"dated_at": "2024-02-20", "to_download": true, "downloaded": false}` → `ListItemRead`; автосписок — 409 |
+| DELETE | `/lists/{id}/items/{entity_id}` | удалить из списка (204); автосписок — 409 |
+
+Автосписки (`system_code`/`slug`, `is_auto=true`, `is_system=true`): `missing-poster` («Без обложек» — нет локального постера и URL), `missing-relations` («Без связей»), `missing-external-ids` («Без привязки к ID» — нет `external_ids`), `missing-genres` («Без жанров и тегов» — для `movie`/`series`/`clip`/`book`/`artist`/`album`/`song`), `missing-description` («Без описаний»), `missing-reviews` («Без рецензий»), `missing-lists` («Без списков» — нет `list_items`). Их состав не хранится в БД и пересчитывается при каждом чтении.
 
 Дата `dated_at` — календарная дата `YYYY-MM-DD`; если не передана при добавлении, ставится текущая. Флаги `to_download` («Скачать») и `downloaded` («Скачано») — булевы, по умолчанию `false`.
 
@@ -155,7 +157,7 @@ curl -sS -X POST http://127.0.0.1:8000/api/v1/entities \
 | `template` | шаблон | `movie`, `series`, `book`, ... |
 | `year_from`, `year_to` | int | диапазон лет |
 | `genre`, `country`, `language` | строка | фильтр по `meta` (без учёта регистра) |
-| `list_id` / `list` | int / slug или `system_code` | членство в списке |
+| `list_id` / `list` | int / slug или `system_code` | членство в списке; для автосписков (`missing-poster`, `missing-relations`, `missing-external-ids`, `missing-genres`, `missing-description`, `missing-reviews`, `missing-lists`) применяется вычисляемое условие |
 | `rated` | bool | `true` — есть оценка, `false` — нет |
 | `min_rating` | 1..10 | минимальная пользовательская оценка |
 | `person_id` | int | сущности, связанные с персоной |
@@ -182,7 +184,7 @@ curl -sS 'http://127.0.0.1:8000/api/v1/search?list=completed&min_rating=8'
 
 ## Статистика
 
-`GET /stats` → `total_entities`, `total_lists`, `total_reviews`, `by_category` (с `slug`), `by_section`, `by_list`, `rating` (`rated_count`, `average`, `distribution`), `top_genres`, `by_year`, `recent`.
+`GET /stats` → `total_entities`, `total_lists`, `total_reviews`, `by_category` (с `slug`), `by_section`, `by_list`, `rating` (`rated_count`, `average`, `distribution`), `top_genres`, `by_year`, `recent`, `incomplete`: список `IncompleteEntityStat` (`code`, `label`, `description`, `count`, `list_id`, `list_slug`, `search_url`) для 7 автосписков неполных сущностей. `by_list` содержит только обычные списки (без автосписков).
 
 ## Провайдеры
 

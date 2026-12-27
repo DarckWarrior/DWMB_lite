@@ -8,13 +8,23 @@
     <h1 class="page-title mb-1">{{ list_data.name }}</h1>
     {% if list_data.description %}<p class="muted mb-1">{{ list_data.description }}</p>{% endif %}
     <div class="d-flex flex-wrap gap-2 align-items-center">
-      <span class="chip">{{ "системный" if list_data.is_system else "пользовательский" }}</span>
+      <span class="chip">{{ "автосписок" if list_data.is_auto else ("системный" if list_data.is_system else "пользовательский") }}</span>
       <span class="muted small">Всего в списке: {{ list_data.entity_count }}</span>
+      {% if list_data.is_auto %}
+        <a href="/search?list={{ list_data.slug }}" class="small">Открыть в поиске</a>
+      {% endif %}
     </div>
   </div>
   <a href="/lists" class="btn btn-sm btn-outline-secondary">← Все списки</a>
 </div>
 
+{% if list_data.is_auto %}
+<div class="alert alert-secondary small" role="note">
+  Автосписок формируется автоматически по текущему состоянию базы и доступен только для чтения;
+  ручное добавление, удаление и изменение записей заблокированы. Фильтры и сортировки ниже помогают
+  сузить выборку.
+</div>
+{% else %}
 <div class="card-panel mb-3">
   <h2 class="section-heading mt-0">Добавить сущность</h2>
   <form method="post" action="/lists/{{ list_data.id }}/items" class="row g-2 align-items-end">
@@ -33,6 +43,7 @@
     </div>
   </form>
 </div>
+{% endif %}
 
 <div class="card-panel mb-3 list-filter-panel">
   <form id="list-filters" method="get" action="/lists/{{ list_data.slug }}"
@@ -103,6 +114,7 @@
         </div>
       </div>
 
+      {% if not list_data.is_auto %}
       <div class="filter-field filter-field-date">
         <span class="filter-label">Дата</span>
         <div class="filter-range">
@@ -130,12 +142,14 @@
           <option value="no"{% if filters.downloaded_param == "no" %} selected{% endif %}>Нет</option>
         </select>
       </label>
+      {% endif %}
     </div>
   </form>
 </div>
 
 {% include "partials/list_results.html" %}
 
+{% if not list_data.is_auto %}
 <div class="row g-3 mt-4">
   <div class="col-md-6">
     <details class="card-panel">
@@ -166,5 +180,6 @@
   </div>
   {% endif %}
 </div>
-{{ entity_datalist(entity_options) }}
+{% endif %}
+{% if not list_data.is_auto %}{{ entity_datalist(entity_options) }}{% endif %}
 {% endblock %}

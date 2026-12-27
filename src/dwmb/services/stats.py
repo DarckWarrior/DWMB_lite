@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from dwmb.db.models import Category, Entity, ListItem, Review, UserList, UserRating
-from dwmb.domain import SECTION_LABELS, SECTIONS
+from dwmb.domain import AUTO_LIST_CODES, AUTO_LISTS, SECTION_LABELS, SECTIONS
 from dwmb.schemas import (
     CategoryCount,
+    IncompleteEntityStat,
     ListStatsItem,
     NamedCount,
     RatingStats,
@@ -15,6 +16,7 @@ from dwmb.schemas import (
     StatsResponse,
     YearCount,
 )
+from dwmb.services.auto_lists import auto_list_counts
 from dwmb.services.entities import to_mini
 
 
@@ -66,12 +68,40 @@ async def get_stats(session: AsyncSession) -> StatsResponse:
         await session.execute(
             select(UserList.id, UserList.name, UserList.system_code, func.count(ListItem.entity_id))
             .outerjoin(ListItem, ListItem.list_id == UserList.id)
+            .where(
+                or_(
+                    UserList.system_code.is_(None),
+                    UserList.system_code.not_in(AUTO_LIST_CODES),
+                )
+            )
             .group_by(UserList.id)
             .order_by(UserList.is_system.desc(), UserList.id)
         )
     ).all()
     by_list = [
         ListStatsItem(list_id=row[0], name=row[1], system_code=row[2], count=int(row[3])) for row in list_rows
+    ]
+
+    auto_rows = (
+        await session.execute(
+            select(UserList.system_code, UserList.id, UserList.slug).where(
+                UserList.system_code.in_(AUTO_LIST_CODES)
+            )
+        )
+    ).all()
+    auto_by_code = {row[0]: (int(row[1]), str(row[2])) for row in auto_rows}
+    counts_by_code = await auto_list_counts(session)
+    incomplete = [
+        IncompleteEntityStat(
+            code=item.code,
+            label=item.name,
+            description=item.description or None,
+            count=counts_by_code.get(item.code, 0),
+            list_id=auto_by_code.get(item.code, (None, item.code))[0],
+            list_slug=auto_by_code.get(item.code, (None, item.code))[1],
+            search_url=f"/search?list={auto_by_code.get(item.code, (None, item.code))[1]}",
+        )
+        for item in AUTO_LISTS
     ]
 
     rated_count = int(await session.scalar(select(func.count(UserRating.entity_id))) or 0)
@@ -138,6 +168,7 @@ async def get_stats(session: AsyncSession) -> StatsResponse:
         top_genres=top_genres,
         by_year=by_year,
         recent=[to_mini(e) for e in recent_entities],
+        incomplete=incomplete,
     )
 
 

@@ -28,6 +28,31 @@
   </div>
 </div>
 
+{% if stats.incomplete %}
+<section class="card-panel mt-4" id="incomplete-entities">
+  <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-3">
+    <h2 class="section-heading mt-0 mb-0">Не полностью заполненные сущности</h2>
+    <span class="muted small">Открываются как автосписки; состав пересчитывается автоматически</span>
+  </div>
+  <div class="incomplete-grid">
+    {% for item in stats.incomplete %}
+    <div class="incomplete-card">
+      <div class="incomplete-value">{{ item.count }}</div>
+      <div class="incomplete-label">
+        <a href="/lists/{{ item.list_slug }}">{{ item.label }}</a>
+      </div>
+      {% if item.description %}<div class="muted small mt-1">{{ item.description }}</div>{% endif %}
+      <div class="incomplete-links small mt-2">
+        <a href="/lists/{{ item.list_slug }}">Открыть список</a>
+        <span class="muted">·</span>
+        <a href="{{ item.search_url }}">Искать в поиске</a>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
 <div class="row g-4 mt-1">
   <div class="col-lg-6">
     <section class="card-panel h-100">

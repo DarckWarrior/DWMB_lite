@@ -36,7 +36,16 @@ async def test_default_categories_and_lists(client: AsyncClient) -> None:
     assert by_slug["amv"]["name"] == "AMV"
     assert by_slug["cartoon-clip"]["name"] == "Мульт-Клип"
     lists = (await client.get("/api/v1/lists")).json()
-    assert len([item for item in lists if item["is_system"]]) == 9
+    assert len([item for item in lists if item["is_system"] and not item["is_auto"]]) == 9
+    assert {
+        "missing-poster",
+        "missing-relations",
+        "missing-external-ids",
+        "missing-genres",
+        "missing-description",
+        "missing-reviews",
+        "missing-lists",
+    } <= {item["system_code"] for item in lists if item["is_auto"]}
     assert {item["system_code"] for item in lists} >= {"planned", "completed", "collection"}
 
 

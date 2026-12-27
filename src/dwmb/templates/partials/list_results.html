@@ -13,8 +13,8 @@
 
   {% if list_data.items %}
   <div class="list-table-scroll">
-    <div class="list-table">
-      <div class="list-grid list-head-row">
+    <div class="list-table{% if list_data.is_auto %} list-table-auto{% endif %}">
+      <div class="list-grid{% if list_data.is_auto %} list-grid-auto{% endif %} list-head-row">
         <div class="list-col-num">№</div>
         {% for ctrl in sort_controls %}
         <div class="list-col-{{ ctrl.field }}">
@@ -24,10 +24,10 @@
              title="Сортировка по полю «{{ ctrl.label }}»">{{ ctrl.label }}{% if ctrl.active %} <span class="sort-arrow" aria-hidden="true">{{ ctrl.arrow }}</span>{% endif %}</a>
         </div>
         {% endfor %}
-        <div class="list-col-actions" aria-hidden="true"></div>
+        {% if not list_data.is_auto %}<div class="list-col-actions" aria-hidden="true"></div>{% endif %}
       </div>
       {% for item in list_data.items %}
-      <div class="list-grid list-row card-panel" data-entity-id="{{ item.entity.id }}">
+      <div class="list-grid{% if list_data.is_auto %} list-grid-auto{% endif %} list-row card-panel" data-entity-id="{{ item.entity.id }}">
         <div class="list-col-num muted">{{ loop.index }}</div>
         <div class="list-col-title list-title-cell">
           <div class="list-item-poster">{{ poster(item.entity, 'poster-sm') }}</div>
@@ -38,6 +38,7 @@
         </div>
         <div class="list-col-category small">{{ item.entity.category_name }}</div>
         <div class="list-col-year small">{{ item.entity.year or "—" }}</div>
+        {% if not list_data.is_auto %}
         <div class="list-col-dated">
           <form method="post" action="/lists/{{ list_data.id }}/items/{{ item.entity_id }}/date" class="list-item-date">
             <input type="hidden" name="next" value="{{ next_path }}">
@@ -68,6 +69,7 @@
             <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Убрать из списка">Убрать</button>
           </form>
         </div>
+        {% endif %}
       </div>
       {% endfor %}
     </div>
@@ -78,6 +80,9 @@
       <p class="mb-1">По выбранным условиям ничего не найдено.</p>
       <p class="muted small mb-2">Измените выборки или сбросьте их.</p>
       <a class="btn btn-sm btn-outline-light" href="{{ clear_filters_url }}">Сбросить выборки</a>
+    {% elif list_data.is_auto %}
+      <p class="mb-1">Подходящих сущностей нет.</p>
+      <p class="muted small mb-0">Все сущности в базе по этому критерию заполнены.</p>
     {% else %}
       <p class="mb-1">Список пуст.</p>
       <p class="muted small mb-0">Добавьте сущность формой выше или через карточку сущности.</p>

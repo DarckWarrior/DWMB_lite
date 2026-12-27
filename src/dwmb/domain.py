@@ -300,6 +300,47 @@ DEFAULT_LISTS: tuple[SystemListSeed, ...] = (
     SystemListSeed("want_download", "Буду качать", "Планируется скачать"),
 )
 
+# Автосписки не хранят элементы в list_items: состав вычисляется по текущему
+# состоянию базы. Они отображаются в разделе «Списки» и доступны в поиске.
+AUTO_LISTS: tuple[SystemListSeed, ...] = (
+    SystemListSeed(
+        "missing-poster",
+        "Без обложек",
+        "Автосписок: сущности без локальной обложки и без URL обложки",
+    ),
+    SystemListSeed(
+        "missing-relations",
+        "Без связей",
+        "Автосписок: сущности без входящих и исходящих связей",
+    ),
+    SystemListSeed(
+        "missing-external-ids",
+        "Без привязки к ID",
+        "Автосписок: сущности без внешних идентификаторов провайдеров",
+    ),
+    SystemListSeed(
+        "missing-genres",
+        "Без жанров и тегов",
+        "Автосписок: сущности без жанров или ключевых слов (для шаблонов, где они предусмотрены)",
+    ),
+    SystemListSeed(
+        "missing-description",
+        "Без описаний",
+        "Автосписок: сущности без описания",
+    ),
+    SystemListSeed(
+        "missing-reviews",
+        "Без рецензий",
+        "Автосписок: сущности без рецензий",
+    ),
+    SystemListSeed(
+        "missing-lists",
+        "Без списков",
+        "Автосписок: сущности, не входящие ни в один список",
+    ),
+)
+AUTO_LIST_CODES: frozenset[str] = frozenset(item.code for item in AUTO_LISTS)
+
 SYSTEM_LIST_LABELS: dict[str, dict[str, str]] = {
     "planned": {
         "video": "Буду смотреть",

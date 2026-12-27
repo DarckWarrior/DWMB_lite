@@ -316,6 +316,7 @@ class ListRead(ORMModel):
     slug: str
     description: str | None = None
     is_system: bool
+    is_auto: bool = False
     system_code: str | None = None
     entity_count: int = 0
     created_at: datetime
@@ -436,6 +437,16 @@ class RatingStats(BaseModel):
     distribution: dict[int, int] = Field(default_factory=dict)
 
 
+class IncompleteEntityStat(BaseModel):
+    code: str
+    label: str
+    description: str | None = None
+    count: int
+    list_id: int | None = None
+    list_slug: str
+    search_url: str
+
+
 class StatsResponse(BaseModel):
     total_entities: int
     total_lists: int
@@ -447,6 +458,7 @@ class StatsResponse(BaseModel):
     top_genres: list[NamedCount]
     by_year: list[YearCount]
     recent: list[EntityMini]
+    incomplete: list[IncompleteEntityStat] = Field(default_factory=list)
 
 
 # ---------- Задания, провайдеры и импорт ----------

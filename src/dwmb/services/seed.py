@@ -4,7 +4,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dwmb.db.models import Category, RelationType, UserList
-from dwmb.domain import DEFAULT_CATEGORIES, DEFAULT_LISTS, RELATION_TYPES
+from dwmb.domain import AUTO_LISTS, DEFAULT_CATEGORIES, DEFAULT_LISTS, RELATION_TYPES
 
 DEFAULTS_SEED_LOCK_KEY = 73_010_001
 
@@ -26,7 +26,7 @@ async def seed_defaults(session: AsyncSession) -> None:
                 )
             )
     existing_lists = set((await session.scalars(select(UserList.slug))).all())
-    for list_item in DEFAULT_LISTS:
+    for list_item in (*DEFAULT_LISTS, *AUTO_LISTS):
         if list_item.code not in existing_lists:
             session.add(
                 UserList(

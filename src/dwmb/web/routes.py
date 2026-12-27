@@ -880,7 +880,9 @@ async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[st
 
     all_lists = await lists_service.list_lists(session)
     member_ids = {membership.list_id for membership in detail.memberships}
-    available_lists = [user_list for user_list in all_lists if user_list.id not in member_ids]
+    available_lists = [
+        user_list for user_list in all_lists if user_list.id not in member_ids and not user_list.is_auto
+    ]
 
     provider_names = providers_for_template(template)
     can_enrich = any(provider_configured(name, settings) for name in provider_names)
@@ -2344,12 +2346,14 @@ async def entity_merge(
 @router.get("/lists", response_class=HTMLResponse)
 async def lists_page(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
     all_lists = await lists_service.list_lists(session)
-    system_lists = [item for item in all_lists if item.is_system]
-    custom_lists = [item for item in all_lists if not item.is_system]
+    auto_lists = [item for item in all_lists if item.is_auto]
+    system_lists = [item for item in all_lists if item.is_system and not item.is_auto]
+    custom_lists = [item for item in all_lists if not item.is_system and not item.is_auto]
     return _render(
         request,
         "lists.html",
         {
+            "auto_lists": auto_lists,
             "system_lists": system_lists,
             "custom_lists": custom_lists,
             "active": "lists",
@@ -2381,11 +2385,16 @@ async def list_detail_page(
     try:
         detail = await lists_service.get_list_detail(session, list_ref, sort=sort, filters=filters)
         filter_categories = await lists_service.list_filter_categories(session, detail.id)
+        sort_field, sort_direction = lists_service.list_sort_state(sort)
+        if detail.is_auto and sort_field not in {field for field, _ in lists_service.AUTO_LIST_SORT_FIELDS}:
+            sort = "title_asc"
+            sort_field, sort_direction = lists_service.list_sort_state(sort)
+            detail = await lists_service.get_list_detail(session, list_ref, sort=sort, filters=filters)
     except NotFoundError:
         return _render(request, "error.html", {"message": "Список не найден"}, status_code=404)
-    sort_field, sort_direction = lists_service.list_sort_state(sort)
+    sort_fields = lists_service.AUTO_LIST_SORT_FIELDS if detail.is_auto else lists_service.LIST_SORT_FIELDS
     sort_controls = []
-    for field, label in lists_service.LIST_SORT_FIELDS:
+    for field, label in sort_fields:
         active = field == sort_field
         next_sort = lists_service.toggle_list_sort(sort, field)
         sort_controls.append(

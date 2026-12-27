@@ -35,7 +35,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 ### `tests/test_core_api.py` (5)
 
 - `test_health` — `/healthz` (`status=ok`, `version=1.0`).
-- `test_default_categories_and_lists` — 18 системных категорий (включая `clip` → «Видео-Клип», `amv`, `cartoon-clip` и переименованную `franchise` → «Коллекция»), 9 списков, справочник типов связей (включая `member_of`).
+- `test_default_categories_and_lists` — 18 системных категорий (включая `clip` → «Видео-Клип», `amv`, `cartoon-clip` и переименованную `franchise` → «Коллекция»), 9 обычных системных списков и 7 автосписков, справочник типов связей (включая `member_of`).
 - `test_create_entity_dedup_and_detail` — создание сущности, альтернативные названия, внешние ID, 409 `possible_duplicate`, `force=true`, `POST /dedup/check`.
 - `test_anime_not_in_film_search` — аниме-фильм не попадает в поиск по категории `film`, но находится по `anime-film` и разделу `video`.
 - `test_database_export_import_and_validation` — JSON-экспорт (`format`, версия, 13 таблиц, даты/`Numeric`, `Content-Disposition`, `Cache-Control: no-store`), импорт снимка после изменения БД: сохраняются `id`, сущности, рейтинг, рецензии, метаданные, связи и списки с флагами; пересобирается поиск; последовательности сбрасываются на `max(id)+1`; ошибки пустого/битого JSON, неверного формата, отсутствующей таблицы и типа поля дают `422`; нарушение CHECK-ограничения откатывает импорт целиком и не ломает базу и `id`.
@@ -112,6 +112,11 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_cover_artist_and_album_fallback_search_and_apply` — музыкальные фолбэки Deezer для исполнителя и альбома (`external_id = "entity:{id}"`) и их применение.
 - `test_cover_api_search_apply_and_validation` — REST `POST /entities/{id}/covers/search` и `/covers/apply`, свежий `EntityDetail` и `MediaAssetRead`, `current` после замены, `422` на чужой URL, `400` на неизвестного провайдера и ошибку провайдера, `404` для несуществующей сущности, валидация `limit`.
 - `test_cover_web_panel_search_apply_and_errors` — ленивая панель в карточке и fallback-страница, HTMX-поиск и полный рендер, чипы текущей/рекомендуемой обложки, применение через HTMX и редирект `303`, ошибки поиска/применения, сохранение остальных полей, удаление старых файлов, `404` для несуществующей сущности.
+
+### `tests/test_auto_lists.py` (2)
+
+- `test_auto_lists_counts_search_stats_and_lock` — 9 сущностей (две полные и по одной с пропуском обложки, связей, внешнего ID, жанров/тегов, описания, рецензий, списков): проверяет `is_auto`, вычисляемые `entity_count`/элементы и `ListDetail` для всех 7 автосписков, фильтр `/search?list=...` и `list_id`, `StatsResponse.incomplete` (счётчики, `list_id`, `list_slug`, `search_url`) и отсутствие автосписков в `by_list`, полные сущности не попадают в выборки; API-запреты `POST/PATCH/DELETE` для автосписка и его элементов (`409`); пересчёт после заполнения описания.
+- `test_auto_lists_web_pages_filters_and_readonly` — страница `/lists` с блоком «Автосписки», страница автосписка только для чтения (без формы добавления и POST-форм, пояснение), фильтры/сортировки и HTMX-партиал, поиск `/search?list=missing-poster`, блок статистики «Не полностью заполненные сущности» со ссылками на списки и поиск, отклонение веб-форм изменения автосписка, отсутствие автосписков в форме добавления в карточке.
 
 ### `tests/test_collections.py` (6)
 

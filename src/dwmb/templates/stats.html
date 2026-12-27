@@ -28,38 +28,13 @@
   </div>
 </div>
 
-{% if stats.incomplete %}
-<section class="card-panel mt-4" id="incomplete-entities">
-  <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-3">
-    <h2 class="section-heading mt-0 mb-0">Не полностью заполненные сущности</h2>
-    <span class="muted small">Открываются как автосписки; состав пересчитывается автоматически</span>
-  </div>
-  <div class="incomplete-grid">
-    {% for item in stats.incomplete %}
-    <div class="incomplete-card">
-      <div class="incomplete-value">{{ item.count }}</div>
-      <div class="incomplete-label">
-        <a href="/lists/{{ item.list_slug }}">{{ item.label }}</a>
-      </div>
-      {% if item.description %}<div class="muted small mt-1">{{ item.description }}</div>{% endif %}
-      <div class="incomplete-links small mt-2">
-        <a href="/lists/{{ item.list_slug }}">Открыть список</a>
-        <span class="muted">·</span>
-        <a href="{{ item.search_url }}">Искать в поиске</a>
-      </div>
-    </div>
-    {% endfor %}
-  </div>
-</section>
-{% endif %}
-
 <div class="row g-4 mt-1">
   <div class="col-lg-6">
     <section class="card-panel h-100">
       <h2 class="section-heading mt-0">По разделам</h2>
       {% for row in stats.by_section %}
       <div class="bar-row">
-        <div class="bar-label">{{ row.label }}</div>
+        <div class="bar-label"><a href="/search?section={{ row.section }}">{{ row.label }}</a></div>
         <div class="bar-track"><div class="bar-fill" style="width: {{ (row.count / max_category * 100)|round(1) }}%"></div></div>
         <div class="bar-value">{{ row.count }}</div>
       </div>
@@ -129,7 +104,31 @@
     </section>
   </div>
   <div class="col-lg-6">
-    <section class="card-panel h-100">
+    <section class="card-panel h-100" id="incomplete-entities">
+      <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
+        <h2 class="section-heading mt-0 mb-0">Не полностью заполненные сущности</h2>
+        <span class="muted small">автосписки</span>
+      </div>
+      {% for item in stats.incomplete %}
+      <div class="bar-row">
+        <div class="bar-label">
+          <a href="/lists/{{ item.list_slug }}" title="{{ item.description or item.label }}">{{ item.label }}</a>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width: {{ (item.count / max_incomplete * 100)|round(1) }}%"></div></div>
+        <div class="bar-value">
+          <a href="{{ item.search_url }}" title="Открыть выборку в поиске">{{ item.count }}</a>
+        </div>
+      </div>
+      {% else %}
+        <p class="muted mb-0">Неполных сущностей нет.</p>
+      {% endfor %}
+    </section>
+  </div>
+</div>
+
+<div class="row g-4 mt-1">
+  <div class="col-12">
+    <section class="card-panel">
       <h2 class="section-heading mt-0">По годам</h2>
       {% for row in stats.by_year %}
       <div class="bar-row">

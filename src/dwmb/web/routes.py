@@ -2493,6 +2493,7 @@ async def stats_page(request: Request, session: AsyncSession = Depends(get_db)) 
     max_category = max((row.count for row in stats.by_category), default=1) or 1
     max_list = max((row.count for row in stats.by_list), default=1) or 1
     max_genre = max((row.count for row in stats.top_genres), default=1) or 1
+    max_incomplete = max((row.count for row in stats.incomplete), default=1) or 1
     max_year = max((row.count for row in stats.by_year), default=1) or 1
     max_rating = max(stats.rating.distribution.values(), default=1) or 1
     return _render(
@@ -2503,6 +2504,7 @@ async def stats_page(request: Request, session: AsyncSession = Depends(get_db)) 
             "max_category": max_category,
             "max_list": max_list,
             "max_genre": max_genre,
+            "max_incomplete": max_incomplete,
             "max_year": max_year,
             "max_rating": max_rating,
             "active": "stats",

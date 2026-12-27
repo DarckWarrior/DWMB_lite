@@ -2075,40 +2075,7 @@ main {
   margin: 0;
 }
 
-/* ---------- Автосписки и неполные сущности ---------- */
-
-.incomplete-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 0.75rem;
-}
-
-.incomplete-card {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 0.8rem 0.9rem;
-  background: #13161b;
-}
-
-.incomplete-value {
-  font-size: 1.55rem;
-  font-weight: 800;
-  color: var(--accent-strong);
-  line-height: 1.1;
-}
-
-.incomplete-label {
-  font-weight: 700;
-  margin-top: 0.2rem;
-}
-
-.incomplete-label a {
-  color: var(--text);
-}
-
-.incomplete-links a {
-  color: var(--accent-strong);
-}
+/* ---------- Автосписки ---------- */
 
 .list-card-auto {
   border-style: dashed;

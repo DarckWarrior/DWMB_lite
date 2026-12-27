@@ -272,8 +272,15 @@ async def test_auto_lists_web_pages_filters_and_readonly(client: AsyncClient) ->
     stats_page = await client.get("/stats")
     assert stats_page.status_code == 200
     assert "Не полностью заполненные сущности" in stats_page.text
+    assert 'href="/search?section=video"' in stats_page.text
     assert 'href="/lists/missing-poster"' in stats_page.text
     assert 'href="/search?list=missing-poster"' in stats_page.text
+    assert (
+        stats_page.text.index("Популярные жанры")
+        < stats_page.text.index("Не полностью заполненные сущности")
+        < stats_page.text.index("По годам")
+        < stats_page.text.index("Недавно добавленные")
+    )
     for label in (
         "Без обложек",
         "Без связей",

@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     database_url: str = "postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb"
     media_dir: Path = Path("./data/media")
-    tz: str = "Europe/Moscow"
+    tz: str = "Asia/Tbilisi"
     seed_demo_data: bool = True
 
     tmdb_api_key: str = ""

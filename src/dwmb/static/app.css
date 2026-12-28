@@ -1892,6 +1892,14 @@ main {
   padding: 0.7rem;
 }
 
+.composition-section .related-item {
+  justify-content: flex-start;
+}
+
+.composition-section .related-item .related-main {
+  flex: 1 1 auto;
+}
+
 .composition-number {
   min-width: 1.6rem;
   text-align: right;
@@ -1922,7 +1930,7 @@ main {
 }
 
 .composition-row .related-main {
-  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .composition-move-buttons {

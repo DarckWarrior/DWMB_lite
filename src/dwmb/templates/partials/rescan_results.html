@@ -41,6 +41,10 @@
             {% if c.template %}<span class="chip">{{ TEMPLATE_LABELS.get(c.template, c.template) }}</span>{% endif %}
             {% if c.match_score is not none %}совпадение {{ "%.2f"|format(c.match_score) }} · {% endif %}
             <span class="font-monospace">{{ c.external_id }}</span>
+            {% if c.source_url %}
+              · <a href="{{ c.source_url }}" class="candidate-source-link" target="_blank" rel="noopener noreferrer"
+                   title="Открыть карточку на сайте провайдера {{ c.provider }}">Карточка провайдера ↗</a>
+            {% endif %}
           </div>
           {% if c.match_status == "conflict" %}
             <div class="small text-warning mt-1">

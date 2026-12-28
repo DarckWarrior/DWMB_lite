@@ -1534,6 +1534,10 @@ main {
   word-break: break-all;
 }
 
+.candidate-source-link {
+  white-space: nowrap;
+}
+
 .htmx-indicator {
   display: none;
 }

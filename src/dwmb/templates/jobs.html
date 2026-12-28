@@ -46,6 +46,7 @@
         создано {{ job.created_at|fmt_dt }}
         {% if job.started_at %} · начато {{ job.started_at|fmt_dt }}{% endif %}
         {% if job.finished_at %} · завершено {{ job.finished_at|fmt_dt }}{% endif %}
+        {% if job.status == "running" and job.updated_at %} · обновлено {{ job.updated_at|fmt_dt }}{% endif %}
       </div>
     </div>
 
@@ -55,6 +56,7 @@
 
     {% if job.result %}
     <div class="job-summary muted small mt-2">
+      {% if job.status == "running" %}<strong>Промежуточный прогресс:</strong>{% endif %}
       {% if job.result.total is defined %}Всего: {{ job.result.total }}{% endif %}
       {% if job.result.processed is defined %} · обработано: {{ job.result.processed }}{% endif %}
       {% if job.result.succeeded is defined %} · успешно: {{ job.result.succeeded }}{% endif %}
@@ -65,6 +67,7 @@
       {% if job.result.relations_created is defined %} · связей создано: {{ job.result.relations_created }}{% endif %}
       {% if job.result.linked_relations is defined %} · связей с коллекциями: {{ job.result.linked_relations }}{% endif %}
       {% if job.result.collections_processed is defined %} · коллекций обновлено: {{ job.result.collections_processed }}{% endif %}
+      {% if job.result.collections_created is defined %} · коллекций создано: {{ job.result.collections_created }}{% endif %}
       {% if job.result.collections_skipped is defined %} · коллекций пропущено: {{ job.result.collections_skipped }}{% endif %}
       {% if job.result.unmatched is defined %} · не найдено: {{ job.result.unmatched }}{% endif %}
       {% if job.result.ambiguous is defined %} · неоднозначно: {{ job.result.ambiguous }}{% endif %}

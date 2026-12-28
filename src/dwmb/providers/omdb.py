@@ -52,6 +52,9 @@ class OmdbProvider(Provider):
                     subtitle=item.get("Type"),
                     year=int(item["Year"][:4]) if str(item.get("Year") or "")[:4].isdigit() else None,
                     image_url=item.get("Poster") if item.get("Poster") not in (None, "N/A") else None,
+                    source_url=(
+                        f"https://www.imdb.com/title/{item.get('imdbID')}/" if item.get("imdbID") else None
+                    ),
                     template="movie",
                     raw=item,
                 )

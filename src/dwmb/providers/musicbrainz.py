@@ -96,6 +96,7 @@ class MusicBrainzProvider(Provider):
                     subtitle=" · ".join(details) or None,
                     year=None,
                     image_url=None,
+                    source_url=f"{MB_WEB}/artist/{mbid}",
                     template="artist",
                     score=float(item.get("score") or 0.0) if item.get("score") else None,
                     raw={
@@ -129,6 +130,7 @@ class MusicBrainzProvider(Provider):
                     subtitle=" · ".join(parts) or None,
                     year=_year_from_date(item.get("date")),
                     image_url=f"{CAA_BASE}/{mbid}/front-500",
+                    source_url=f"{MB_WEB}/release/{mbid}",
                     template="album",
                     score=float(item.get("score") or 0.0) if item.get("score") else None,
                     raw={
@@ -177,6 +179,7 @@ class MusicBrainzProvider(Provider):
                     subtitle=" · ".join(details) or None,
                     year=None,
                     image_url=None,
+                    source_url=f"{MB_WEB}/recording/{mbid}",
                     template="song",
                     score=float(item.get("score") or 0.0) if item.get("score") else None,
                     raw={

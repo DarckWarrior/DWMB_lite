@@ -475,6 +475,7 @@ class JobRead(ORMModel):
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    updated_at: datetime
 
 
 class ProviderCandidate(BaseModel):
@@ -484,6 +485,7 @@ class ProviderCandidate(BaseModel):
     subtitle: str | None = None
     year: int | None = None
     image_url: str | None = None
+    source_url: str | None = None
     template: str | None = None
     score: float | None = None
     raw: dict[str, Any] = Field(default_factory=dict)
@@ -578,6 +580,7 @@ class CollectionCandidate(BaseModel):
     title: str
     subtitle: str | None = None
     image_url: str | None = None
+    source_url: str | None = None
     description: str | None = None
     template: str = "franchise"
     score: float | None = None

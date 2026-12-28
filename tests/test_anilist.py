@@ -128,6 +128,7 @@ async def test_anilist_provider_search_and_fetch() -> None:
         assert candidate.template == "series"
         assert any(str(value).casefold() == "kowabon" for value in candidate.raw["title_variants"])
         assert candidate.image_url and "bx21224" in candidate.image_url
+        assert candidate.source_url == "https://anilist.co/anime/21224"
 
         payload = await provider.fetch("anilist:21224", template="series")
         assert payload.provider == "anilist"

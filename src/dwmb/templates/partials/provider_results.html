@@ -40,6 +40,10 @@
           <span class="chip">{{ c.provider }}</span>
           {% if c.template %}<span class="chip">{{ TEMPLATE_LABELS.get(c.template, c.template) }}</span>{% endif %}
           <span class="font-monospace">{{ c.external_id }}</span>
+          {% if c.source_url %}
+            · <a href="{{ c.source_url }}" class="candidate-source-link" target="_blank" rel="noopener noreferrer"
+                 title="Открыть карточку на сайте провайдера {{ c.provider }}">Карточка провайдера ↗</a>
+          {% endif %}
         </div>
       </div>
       <form method="post" action="/import/apply" class="candidate-actions"

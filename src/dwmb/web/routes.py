@@ -665,7 +665,7 @@ async def _duration_map(session: AsyncSession, song_ids: list[int]) -> dict[int,
 
 
 SPECIAL_RELATION_TEMPLATES = frozenset({"series", "franchise", "album", "artist", "audiobook"})
-HIDDEN_META_KEYS = frozenset({"preview_url", "preview_video_url"})
+HIDDEN_META_KEYS = frozenset({"preview_url", "preview_video_url", "imdb_id"})
 
 
 async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[str, Any]:

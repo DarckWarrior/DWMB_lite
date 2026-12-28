@@ -82,6 +82,12 @@ async def claim_next_job(session: AsyncSession) -> Job | None:
     return job
 
 
+def _progress_snapshot(result: dict[str, Any]) -> dict[str, Any]:
+    snapshot = {key: value for key, value in result.items() if key != "items"}
+    snapshot["in_progress"] = True
+    return snapshot
+
+
 async def execute_job(session: AsyncSession, settings: Settings, job_id: int) -> Job:
     """Выполняет задание и фиксирует результат в БД."""
     job = await get_job(session, job_id)
@@ -89,10 +95,21 @@ async def execute_job(session: AsyncSession, settings: Settings, job_id: int) ->
 
     job.status = "running"
     job.started_at = job.started_at or func.now()
+    job.result = None
     job.error = None
     await session.commit()
     payload = dict(job.payload or {})
     result: dict[str, Any]
+
+    async def report_progress(snapshot: dict[str, Any]) -> None:
+        try:
+            current = await get_job(session, job_id)
+            current.result = _progress_snapshot(snapshot)
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            logger.exception("Не удалось сохранить прогресс задания id=%s", job_id)
+
     try:
         if job.type == "enrich_batch":
             items = list(payload.get("items") or [])
@@ -147,6 +164,7 @@ async def execute_job(session: AsyncSession, settings: Settings, job_id: int) ->
                 scope=str(payload.get("scope") or "posters"),
                 limit=int(payload.get("limit") or 25),
                 retry_failed=bool(payload.get("retry_failed", False)),
+                progress_callback=report_progress,
             )
         elif job.type == "check_collections":
             result = await check_collections(
@@ -154,6 +172,7 @@ async def execute_job(session: AsyncSession, settings: Settings, job_id: int) ->
                 settings,
                 limit=int(payload.get("limit") or 25),
                 retry_failed=bool(payload.get("retry_failed", False)),
+                progress_callback=report_progress,
             )
         else:
             raise DomainError(f"Неизвестный тип задания: {job.type}")
@@ -162,6 +181,7 @@ async def execute_job(session: AsyncSession, settings: Settings, job_id: int) ->
         logger.exception("Задание id=%s завершилось с ошибкой", job_id)
         job = await get_job(session, job_id)
         job.status = "failed"
+        job.result = None
         job.error = (exc.detail if isinstance(exc, DomainError) else str(exc))[:2000]
         job.finished_at = func.now()
         await session.commit()

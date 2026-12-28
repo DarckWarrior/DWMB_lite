@@ -238,6 +238,7 @@ class AniListProvider(Provider):
             title = _display_title(item)
             cover = item.get("coverImage") or {}
             image_url = _clean_image(cover.get("extraLarge") or cover.get("large"))
+            site_url = str(item.get("siteUrl") or f"{ANILIST_SITE}/anime/{anilist_id}")
             results.append(
                 ProviderCandidate(
                     provider=self.name,
@@ -246,6 +247,7 @@ class AniListProvider(Provider):
                     subtitle=_subtitle(item, title),
                     year=_start_year(item),
                     image_url=image_url,
+                    source_url=site_url,
                     template=_format_template(item.get("format")),
                     score=float(item.get("popularity") or 0.0),
                     raw={

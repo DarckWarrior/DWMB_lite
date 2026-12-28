@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from test_providers import _settings, mock_client, mock_handler
 
 from dwmb.config import get_settings
-from dwmb.db.models import EnrichmentAttempt, Entity, EntityRelation, SourceRecord
+from dwmb.db.models import EnrichmentAttempt, Entity, EntityRelation, ExternalId, SourceRecord
 from dwmb.db.session import get_sessionmaker
 from dwmb.schemas import EntityCreate, ExternalIdInput
 from dwmb.services import collections as collections_service
@@ -446,6 +446,276 @@ async def test_check_collections_skips_repeated_collection_traversal_and_retries
         )
     )
     assert broken_attempt is not None and broken_attempt.status == "error"
+
+
+async def test_check_collections_discovers_collections_via_cache_and_provider(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings()
+    calls = {"collection_10": 0, "movie_777": 0, "collection_77": 0}
+
+    def discovery_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.themoviedb.org":
+            if request.url.path == "/3/collection/10":
+                calls["collection_10"] += 1
+            elif request.url.path == "/3/movie/777":
+                calls["movie_777"] += 1
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": 777,
+                        "title": "Новый фильм",
+                        "belongs_to_collection": {
+                            "id": 77,
+                            "name": "Коллекция 77",
+                            "poster_path": "/c77.jpg",
+                        },
+                    },
+                )
+            elif request.url.path == "/3/collection/77":
+                calls["collection_77"] += 1
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": 77,
+                        "name": "Коллекция 77",
+                        "overview": "Описание коллекции 77.",
+                        "poster_path": "/c77.jpg",
+                        "parts": [
+                            {
+                                "id": 777,
+                                "title": "Новый фильм",
+                                "original_title": "New Film",
+                                "release_date": "2021-05-01",
+                                "poster_path": None,
+                            }
+                        ],
+                    },
+                )
+        return mock_handler(request)
+
+    monkeypatch.setattr(
+        collections_service,
+        "make_http_client",
+        lambda _settings: httpx.AsyncClient(transport=httpx.MockTransport(discovery_handler)),
+    )
+    monkeypatch.setattr(collections_service, "COLLECTION_REQUEST_DELAY", 0)
+    moana = await create_entity(
+        db_session,
+        EntityCreate(
+            category="film",
+            title="Моана",
+            year=2016,
+            external_ids=[ExternalIdInput(provider="tmdb", external_id="movie:1")],
+        ),
+        check_duplicates=False,
+    )
+    moana2 = await create_entity(
+        db_session,
+        EntityCreate(
+            category="film",
+            title="Моана 2",
+            year=2024,
+            external_ids=[ExternalIdInput(provider="tmdb", external_id="movie:2")],
+        ),
+        check_duplicates=False,
+    )
+    new_film = await create_entity(
+        db_session,
+        EntityCreate(
+            category="film",
+            title="Новый фильм",
+            year=2021,
+            external_ids=[ExternalIdInput(provider="tmdb", external_id="movie:777")],
+        ),
+        check_duplicates=False,
+    )
+    db_session.add(
+        SourceRecord(
+            entity_id=moana.id,
+            provider="tmdb",
+            external_id="movie:1",
+            payload={
+                "id": 1,
+                "title": "Моана",
+                "belongs_to_collection": {
+                    "id": 10,
+                    "name": "Моана. Коллекция",
+                    "poster_path": "/moana-collection.jpg",
+                },
+            },
+        )
+    )
+    await db_session.commit()
+    snapshots: list[dict[str, Any]] = []
+
+    async def collect_progress(snapshot: dict[str, Any]) -> None:
+        snapshots.append(snapshot)
+
+    result = await collections_service.check_collections(
+        db_session, settings, limit=10, progress_callback=collect_progress
+    )
+    assert result["processed"] == 3
+    assert result["succeeded"] == 3
+    assert result["unmatched"] == 0
+    assert result["failed"] == 0
+    assert result["errors"] == 0
+    assert result["collections_created"] == 2
+    assert calls == {"collection_10": 1, "movie_777": 1, "collection_77": 1}
+    assert [snapshot["processed"] for snapshot in snapshots][:2] == [0, 0]
+    assert [snapshot["processed"] for snapshot in snapshots if snapshot["processed"]] == [1, 2, 3]
+
+    collection_10 = await db_session.scalar(
+        select(Entity)
+        .join(ExternalId, ExternalId.entity_id == Entity.id)
+        .where(ExternalId.provider == "tmdb", ExternalId.external_id == "collection:10")
+    )
+    collection_77 = await db_session.scalar(
+        select(Entity)
+        .join(ExternalId, ExternalId.entity_id == Entity.id)
+        .where(ExternalId.provider == "tmdb", ExternalId.external_id == "collection:77")
+    )
+    assert collection_10 is not None and collection_77 is not None
+    detail_10 = await get_entity_detail(db_session, collection_10.id)
+    assert _contains_ids(detail_10.model_dump()) == [moana.id, moana2.id]
+    detail_77 = await get_entity_detail(db_session, collection_77.id)
+    assert _contains_ids(detail_77.model_dump()) == [new_film.id]
+    attempts = {
+        (row.entity_id, row.scope): row
+        for row in (
+            await db_session.scalars(
+                select(EnrichmentAttempt).where(
+                    EnrichmentAttempt.entity_id.in_([moana.id, moana2.id, new_film.id])
+                )
+            )
+        ).all()
+    }
+    for entity_id in (moana.id, moana2.id, new_film.id):
+        attempt = attempts[(entity_id, collections_service.COLLECTION_LINK_SCOPE)]
+        assert attempt.status == "matched"
+
+    repeat = await collections_service.check_collections(db_session, settings, limit=10)
+    assert repeat["processed"] == 0
+    assert repeat["collections_created"] == 0
+    assert calls == {"collection_10": 1, "movie_777": 1, "collection_77": 1}
+
+
+async def test_check_collections_rechecks_legacy_unmatched_attempts(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings()
+    monkeypatch.setattr(collections_service, "make_http_client", lambda _settings: mock_client())
+    monkeypatch.setattr(collections_service, "COLLECTION_REQUEST_DELAY", 0)
+    moana = await create_entity(
+        db_session,
+        EntityCreate(
+            category="film",
+            title="Моана",
+            year=2016,
+            external_ids=[ExternalIdInput(provider="tmdb", external_id="movie:1")],
+        ),
+        check_duplicates=False,
+    )
+    db_session.add(
+        SourceRecord(
+            entity_id=moana.id,
+            provider="tmdb",
+            external_id="movie:1",
+            payload={
+                "id": 1,
+                "title": "Моана",
+                "belongs_to_collection": {"id": 10, "name": "Моана. Коллекция"},
+            },
+        )
+    )
+    db_session.add(
+        EnrichmentAttempt(
+            entity_id=moana.id,
+            scope=collections_service.COLLECTION_LINK_SCOPE,
+            status="unmatched",
+            provider="tmdb",
+            message="Не найдено в сохранённых коллекциях",
+        )
+    )
+    await db_session.commit()
+
+    result = await collections_service.check_collections(db_session, settings, limit=10)
+    assert result["processed"] == 1
+    assert result["succeeded"] == 1
+    assert result["collections_created"] == 1
+    attempt = await db_session.scalar(
+        select(EnrichmentAttempt).where(
+            EnrichmentAttempt.entity_id == moana.id,
+            EnrichmentAttempt.scope == collections_service.COLLECTION_LINK_SCOPE,
+        )
+    )
+    assert attempt is not None and attempt.status == "matched"
+    repeat = await collections_service.check_collections(db_session, settings, limit=10)
+    assert repeat["processed"] == 0
+
+
+async def test_check_collections_discovery_provider_failure_cooldown(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings()
+    monkeypatch.setattr(collections_service, "COLLECTION_REQUEST_DELAY", 0)
+    monkeypatch.setattr(collections_service, "PROVIDER_FAILURE_COOLDOWN", 300.0)
+    monkeypatch.setattr(collections_service, "_monotonic", lambda: 1000.0)
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    from dwmb.providers import base as provider_base
+
+    monkeypatch.setattr(provider_base, "_sleep", no_sleep)
+    calls: list[str] = []
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.themoviedb.org" and request.url.path in {
+            "/3/movie/601",
+            "/3/movie/602",
+        }:
+            calls.append(request.url.path)
+            raise httpx.ConnectError("")
+        return httpx.Response(404, json={"status_message": "not found"})
+
+    monkeypatch.setattr(
+        collections_service,
+        "make_http_client",
+        lambda _settings: httpx.AsyncClient(transport=httpx.MockTransport(failing_handler)),
+    )
+    first = await create_entity(
+        db_session,
+        EntityCreate(
+            category="film",
+            title="Фильм 601",
+            year=2021,
+            external_ids=[ExternalIdInput(provider="tmdb", external_id="movie:601")],
+        ),
+        check_duplicates=False,
+    )
+    second = await create_entity(
+        db_session,
+        EntityCreate(
+            category="film",
+            title="Фильм 602",
+            year=2022,
+            external_ids=[ExternalIdInput(provider="tmdb", external_id="movie:602")],
+        ),
+        check_duplicates=False,
+    )
+
+    result = await collections_service.check_collections(db_session, settings, limit=10)
+    assert result["processed"] == 2
+    assert result["succeeded"] == 0
+    assert result["failed"] == 2
+    assert result["errors"] == 2
+    assert calls == ["/3/movie/601"] * 5
+    statuses = {item["entity_id"]: item["status"] for item in result["items"]}
+    assert statuses[first.id] == "error"
+    assert statuses[second.id] == "error"
+    for item in result["items"]:
+        assert item["message"].startswith("tmdb: сетевая ошибка")
 
 
 async def test_collections_api_search_apply_and_background_job(

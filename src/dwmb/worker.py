@@ -60,7 +60,7 @@ async def main() -> None:
 
     async with get_sessionmaker()() as session:
         await session.execute(
-            update(Job).where(Job.status == "running").values(status="queued", started_at=None)
+            update(Job).where(Job.status == "running").values(status="queued", started_at=None, result=None)
         )
         await session.commit()
 

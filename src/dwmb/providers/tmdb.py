@@ -100,6 +100,7 @@ class TmdbProvider(Provider):
                         subtitle=subtitle,
                         year=safe_year(date),
                         image_url=_image_url(item.get("poster_path")),
+                        source_url=f"{TMDB_WEB_BASE}/{kind}/{item['id']}",
                         template=cand_template,
                         score=float(item.get("popularity") or 0.0),
                         raw={
@@ -133,6 +134,7 @@ class TmdbProvider(Provider):
                     subtitle=original if original and original != name else None,
                     year=None,
                     image_url=_image_url(item.get("poster_path")),
+                    source_url=f"{TMDB_WEB_BASE}/collection/{collection_id}",
                     template="franchise",
                     score=float(item.get("popularity") or 0.0)
                     if item.get("popularity") is not None
@@ -146,6 +148,17 @@ class TmdbProvider(Provider):
             )
         results.sort(key=lambda c: c.score or 0.0, reverse=True)
         return results[:limit]
+
+    async def fetch_belongs_to_collection(self, external_id: str) -> dict[str, Any] | None:
+        """Лёгкий запрос карточки фильма TMDB: возвращает belongs_to_collection или None."""
+        kind, raw_id = self._parse_id(external_id, "movie")
+        if kind != "movie":
+            return None
+        data = await self._request(f"/movie/{raw_id}", params={"language": "ru-RU"})
+        btc = data.get("belongs_to_collection") if isinstance(data, dict) else None
+        if isinstance(btc, dict) and btc.get("id"):
+            return btc
+        return None
 
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
         kind, raw_id = self._parse_id(external_id, template)

@@ -49,6 +49,7 @@ class ProviderCandidate:
     subtitle: str | None = None
     year: int | None = None
     image_url: str | None = None
+    source_url: str | None = None
     template: str | None = None
     score: float | None = None
     raw: dict[str, Any] = field(default_factory=dict)

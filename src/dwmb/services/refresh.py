@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from time import monotonic as _monotonic
@@ -50,8 +51,24 @@ WORLD_ART_FORMATS: dict[str, set[str]] = {
     "рекламный ролик": {"MUSIC"},
 }
 REFRESH_REQUEST_DELAY = 1.5
-PROVIDER_FAILURE_COOLDOWN = 30.0
+PROVIDER_FAILURE_COOLDOWN = 300.0
 MAX_REFRESH_LIMIT = 200
+_PROVIDER_FAILURE_TOKENS = ("сетевая ошибка", "таймаут", "http 5", "http 429", "превышен лимит")
+
+ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+def _is_provider_failure(message: str) -> bool:
+    lowered = message.lower()
+    return any(token in lowered for token in _PROVIDER_FAILURE_TOKENS)
+
+
+async def _notify_progress(
+    callback: ProgressCallback | None,
+    result: dict[str, Any],
+) -> None:
+    if callback is not None:
+        await callback(dict(result))
 
 
 @dataclass(frozen=True)
@@ -365,11 +382,7 @@ async def _find_provider_match(
         except ProviderError as exc:
             message = _provider_error_message(provider_name, exc)
             errors.append(message)
-            lowered = message.lower()
-            if any(
-                token in lowered
-                for token in ("сетевая ошибка", "таймаут", "http 5", "http 429", "превышен лимит")
-            ):
+            if _is_provider_failure(message):
                 provider_skip[provider_name] = (message, _monotonic() + PROVIDER_FAILURE_COOLDOWN)
             continue
         compatible: list[ProviderCandidate] = []
@@ -452,6 +465,7 @@ async def refresh_missing(
     scope: str = "posters",
     limit: int = 25,
     retry_failed: bool = False,
+    progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     if scope not in REFRESH_SCOPES:
         raise DomainError(f"Неизвестная область обновления: {scope}")
@@ -530,6 +544,7 @@ async def refresh_missing(
             session, scope, eligible, exclude_attempted=not retry_failed
         )
         return result
+    await _notify_progress(progress_callback, result)
 
     provider_skip: dict[str, tuple[str, float]] = {}
     async with make_http_client(settings) as client:
@@ -566,22 +581,27 @@ async def refresh_missing(
             existing_ext = external_ids_by_entity.get(entity_id, {})
             for provider_name in providers:
                 external_id = existing_ext.get(provider_name)
-                if external_id:
-                    match = _CandidateMatch(
+                if not external_id:
+                    continue
+                skipped = provider_skip.get(provider_name)
+                if skipped is not None and _monotonic() < skipped[1]:
+                    continue
+                provider_skip.pop(provider_name, None)
+                match = _CandidateMatch(
+                    provider=provider_name,
+                    candidate=ProviderCandidate(
                         provider=provider_name,
-                        candidate=ProviderCandidate(
-                            provider=provider_name,
-                            external_id=external_id,
-                            title=title,
-                            year=year,
-                            template=target_template,
-                        ),
-                        score=1.0,
-                        query=title,
-                        strategy="external_id",
-                    )
-                    status = "matched"
-                    break
+                        external_id=external_id,
+                        title=title,
+                        year=year,
+                        template=target_template,
+                    ),
+                    score=1.0,
+                    query=title,
+                    strategy="external_id",
+                )
+                status = "matched"
+                break
             if match is None:
                 match, status, message = await _find_provider_match(
                     session,
@@ -614,6 +634,7 @@ async def refresh_missing(
                     result["errors"] += 1
                 result["failed"] += 1
                 result["items"].append(item_result)
+                await _notify_progress(progress_callback, result)
                 if index + 1 < len(rows):
                     await asyncio.sleep(REFRESH_REQUEST_DELAY)
                 continue
@@ -670,6 +691,11 @@ async def refresh_missing(
             except Exception as exc:
                 await session.rollback()
                 detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+                if _is_provider_failure(detail):
+                    provider_skip[match.provider] = (
+                        detail,
+                        _monotonic() + PROVIDER_FAILURE_COOLDOWN,
+                    )
                 await _record_attempt(
                     session,
                     entity_id,
@@ -684,6 +710,7 @@ async def refresh_missing(
                 result["errors"] += 1
                 result["failed"] += 1
             result["items"].append(item_result)
+            await _notify_progress(progress_callback, result)
             if index + 1 < len(rows):
                 await asyncio.sleep(REFRESH_REQUEST_DELAY)
 

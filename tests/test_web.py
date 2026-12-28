@@ -1022,6 +1022,8 @@ async def test_web_import_and_jobs(client: AsyncClient, monkeypatch: pytest.Monk
     assert 'action="/import/apply"' in found.text
     assert "обложка" in found.text
     assert "Фильм" in found.text
+    assert 'href="https://www.themoviedb.org/movie/27205"' in found.text
+    assert "Карточка провайдера" in found.text
 
     empty_query = await _post(client, "/import/search", {"provider": "tmdb", "query": ""})
     assert empty_query.status_code == 200
@@ -1080,6 +1082,11 @@ async def test_web_import_and_jobs(client: AsyncClient, monkeypatch: pytest.Monk
     assert "Написан сценаристом" in film_relations
     assert re.search(r'<img src="/media/[^"]+" class="poster-img poster-lg"', film_html)
     assert "8.4" in film_html  # внешний рейтинг TMDB
+    # IMDb ID показывается только в блоке внешних ID, без дублирующей строки характеристик.
+    assert "<th>IMDb ID</th>" not in film_html
+    assert "https://www.imdb.com/title/tt1375666/" in film_html
+    film_detail = (await client.get(f"/api/v1/entities/{film_entity_id}")).json()
+    assert film_detail["meta"]["imdb_id"] == "tt1375666"
 
     missing_apply = await _post(client, "/import/apply", {"provider": "tmdb", "external_id": ""})
     missing_location = _location(missing_apply)
@@ -1174,6 +1181,7 @@ async def test_web_import_and_jobs(client: AsyncClient, monkeypatch: pytest.Monk
     assert "Начало" in resolved.text
     assert "movie:27205" in resolved.text
     assert "рекомендуется" in resolved.text
+    assert 'href="https://www.themoviedb.org/movie/27205"' in resolved.text
     assert "Проблемы в строках" in resolved.text
     assert "год указан не цифрами" in resolved.text
     assert "пустое название" in resolved.text

@@ -555,6 +555,25 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                     "releases": [{"id": "rel-1", "title": "Random Access Memories"}],
                 }
             )
+        if path == "/ws/2/recording":
+            return _json(
+                {
+                    "recordings": [
+                        {
+                            "id": "rec-1",
+                            "title": "Give Life Back to Music",
+                            "length": 265000,
+                            "artist-credit": [
+                                {
+                                    "name": "Daft Punk",
+                                    "artist": {"id": "artist-1", "name": "Daft Punk"},
+                                }
+                            ],
+                            "releases": [{"id": "rel-1", "title": "Random Access Memories"}],
+                        }
+                    ]
+                }
+            )
         if path == "/ws/2/artist":
             return _json(
                 {
@@ -724,6 +743,20 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
             )
         return _json({"error": "unexpected"}, status=404)
     if host == "openlibrary.org":
+        if path == "/search.json":
+            return _json(
+                {
+                    "docs": [
+                        {
+                            "key": "/works/OL123W",
+                            "title": "1984",
+                            "author_name": ["Джордж Оруэлл"],
+                            "first_publish_year": 1949,
+                            "cover_i": 42,
+                        }
+                    ]
+                }
+            )
         if path == "/works/OL123W.json":
             return _json(
                 {
@@ -744,6 +777,24 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
     if host in {"covers.openlibrary.org", "books.google.com"}:
         return _image()
     if host == "www.googleapis.com":
+        if path == "/books/v1/volumes":
+            return _json(
+                {
+                    "items": [
+                        {
+                            "id": "gb1",
+                            "volumeInfo": {
+                                "title": "1984",
+                                "authors": ["George Orwell"],
+                                "publishedDate": "1949-06-08",
+                                "imageLinks": {
+                                    "thumbnail": "http://books.google.com/books/content?id=gb1&img=1&zoom=1"
+                                },
+                            },
+                        }
+                    ]
+                }
+            )
         if path == "/books/v1/volumes/gb1":
             return _json(
                 {
@@ -792,6 +843,9 @@ async def test_tmdb_provider_mapping() -> None:
         assert [c.external_id for c in candidates] == ["movie:27205"]
         assert candidates[0].title == "Начало"
         assert candidates[0].year == 2010
+        assert candidates[0].source_url == "https://www.themoviedb.org/movie/27205"
+        tv_candidates = await provider.search("Во все тяжкие", template="series", limit=5)
+        assert tv_candidates[0].source_url == "https://www.themoviedb.org/tv/1396"
 
         movie = await provider.fetch("movie:27205")
         assert movie.template == "movie"
@@ -924,6 +978,7 @@ async def test_tmdb_collection_franchise_and_artist_releases(
         assert candidates[0].title == "Моана. Коллекция"
         assert candidates[0].template == "franchise"
         assert candidates[0].image_url and candidates[0].image_url.endswith("/moana-collection.jpg")
+        assert candidates[0].source_url == "https://www.themoviedb.org/collection/10"
 
         payload = await provider.fetch("collection:10", template="franchise")
         assert payload.template == "franchise"
@@ -1150,6 +1205,8 @@ async def test_openlibrary_and_googlebooks_providers_mapping() -> None:
     settings = _settings()
     async with mock_client() as client:
         ol = OpenLibraryProvider(settings, client)
+        ol_candidates = await ol.search("1984", template="book")
+        assert ol_candidates[0].source_url == "https://openlibrary.org/works/OL123W"
         book = await ol.fetch("OL123W")
         assert book.title == "1984"
         assert book.year == 1949
@@ -1159,6 +1216,8 @@ async def test_openlibrary_and_googlebooks_providers_mapping() -> None:
         assert book.related[0].relation_type == "authored_by"
 
         gb = GoogleBooksProvider(settings, client)
+        gb_candidates = await gb.search("1984", template="book")
+        assert gb_candidates[0].source_url == "https://books.google.com/books?id=gb1"
         gb_book = await gb.fetch("gb1")
         assert gb_book.title == "1984"
         assert gb_book.year == 1949
@@ -1172,6 +1231,12 @@ async def test_musicbrainz_provider_mapping() -> None:
     settings = _settings()
     async with mock_client() as client:
         mb = MusicBrainzProvider(settings, client)
+        artist_candidates = await mb.search("Daft Punk", template="artist")
+        assert artist_candidates[0].source_url == "https://musicbrainz.org/artist/artist-1"
+        album_candidates = await mb.search("Daft Punk", template="album")
+        assert album_candidates[0].source_url.startswith("https://musicbrainz.org/release/rel-")
+        song_candidates = await mb.search("Daft Punk", template="song")
+        assert song_candidates[0].source_url == "https://musicbrainz.org/recording/rec-1"
         album = await mb.fetch("rel-1", template="album")
         assert album.template == "album"
         assert album.title == "Random Access Memories"
@@ -1213,6 +1278,7 @@ async def test_itunes_clip_provider_and_apply(db_session: AsyncSession) -> None:
         assert candidate.year == 2020
         assert candidate.template == "clip"
         assert candidate.image_url and "600x600bb" in candidate.image_url
+        assert candidate.source_url == "https://music.apple.com/ru/video/1516825825"
 
         payload = await itunes.fetch("clip:1516825825")
         assert payload.template == "clip"
@@ -1437,6 +1503,7 @@ async def test_provider_search_api_and_apply_endpoint(
     data = search.json()
     assert data["errors"] == []
     assert [c["external_id"] for c in data["candidates"]] == ["movie:27205"]
+    assert data["candidates"][0]["source_url"] == "https://www.themoviedb.org/movie/27205"
 
     applied = await client.post(
         "/api/v1/providers/apply",

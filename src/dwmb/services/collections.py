@@ -3,13 +3,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from time import monotonic as _monotonic
 from typing import Any
 
 import httpx
-from sqlalchemy import case, exists, func, select
+from sqlalchemy import and_, case, exists, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -32,7 +34,7 @@ from dwmb.providers import (
     provider_configured,
 )
 from dwmb.providers.base import safe_year
-from dwmb.providers.tmdb import TMDB_IMAGE_BASE, TmdbProvider
+from dwmb.providers.tmdb import TMDB_IMAGE_BASE, TMDB_WEB_BASE, TmdbProvider
 from dwmb.schemas import CollectionCandidate, CollectionSearchResponse
 from dwmb.services import relation_types as relation_types_service
 from dwmb.services.enrichment import apply_provider_item
@@ -52,10 +54,28 @@ COLLECTION_DONE_STATUSES = ("matched", "unmatched", "ambiguous")
 COLLECTION_MEMBER_TEMPLATES = frozenset({"movie", "series", "clip", "book", "audiobook", "episode"})
 COLLECTION_SEARCHABLE_TEMPLATES = frozenset({"movie", "series", "clip", "franchise"})
 COLLECTION_REQUEST_DELAY = 1.5
-PROVIDER_FAILURE_COOLDOWN = 30.0
+PROVIDER_FAILURE_COOLDOWN = 300.0
 MAX_COLLECTIONS_LIMIT = 200
+# Старый текст отметки «unmatched» до появления поиска коллекций в TMDB:
+# такие записи перепроверяются автоматически один раз после обновления.
+LEGACY_UNMATCHED_MESSAGE = "Не найдено в сохранённых коллекциях"
 
 _PROVIDER_FAILURE_TOKENS = ("сетевая ошибка", "таймаут", "http 5", "http 429", "превышен лимит")
+
+ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+def _is_provider_failure(message: str) -> bool:
+    lowered = message.lower()
+    return any(token in lowered for token in _PROVIDER_FAILURE_TOKENS)
+
+
+async def _notify_progress(
+    callback: ProgressCallback | None,
+    result: dict[str, Any],
+) -> None:
+    if callback is not None:
+        await callback(dict(result))
 
 
 @dataclass
@@ -275,6 +295,7 @@ async def collection_search(
                 external_id=external,
                 title=str(btc.get("name") or "").strip() or f"Коллекция {collection_id}",
                 image_url=image_url,
+                source_url=f"{TMDB_WEB_BASE}/collection/{collection_id}",
                 template=COLLECTION_TEMPLATE,
                 raw={"belongs_to_collection": True},
             )
@@ -332,6 +353,12 @@ async def collection_search(
                 title=candidate.title.strip() or f"Коллекция {external}",
                 subtitle=candidate.subtitle,
                 image_url=candidate.image_url,
+                source_url=candidate.source_url
+                or (
+                    f"{TMDB_WEB_BASE}/collection/{parsed_collection_id}"
+                    if parsed_collection_id is not None
+                    else None
+                ),
                 description=description,
                 template=candidate.template or COLLECTION_TEMPLATE,
                 score=candidate.score,
@@ -588,6 +615,10 @@ def _link_attempt_condition() -> Any:
             EnrichmentAttempt.entity_id == Entity.id,
             EnrichmentAttempt.scope == COLLECTION_LINK_SCOPE,
             EnrichmentAttempt.status.in_(COLLECTION_DONE_STATUSES),
+            ~and_(
+                EnrichmentAttempt.status == "unmatched",
+                EnrichmentAttempt.message == LEGACY_UNMATCHED_MESSAGE,
+            ),
         )
     )
 
@@ -823,6 +854,7 @@ async def _refresh_pending_collections(
     *,
     retry_failed: bool,
     limit: int,
+    progress_callback: ProgressCallback | None = None,
 ) -> None:
     collection_rows = (
         await session.execute(
@@ -919,13 +951,13 @@ async def _refresh_pending_collections(
                 )
                 result["collections_failed"] += 1
                 result["errors"] += 1
-                lowered = detail.lower()
-                if any(token in lowered for token in _PROVIDER_FAILURE_TOKENS):
+                if _is_provider_failure(detail):
                     cooldown_until = _monotonic() + PROVIDER_FAILURE_COOLDOWN
                     cooldown_message = detail
                     result["warnings"].append(
                         f"Ошибка провайдера по коллекции «{title}»: {cooldown_message[:200]}"
                     )
+                await _notify_progress(progress_callback, result)
                 continue
             await _record_attempt(
                 session,
@@ -939,8 +971,141 @@ async def _refresh_pending_collections(
             result["collections_processed"] += 1
             result["collections_related_created"] += int(report.get("related_entities_created") or 0)
             result["collections_existing_relations"] += int(report.get("relations_existing") or 0)
+            await _notify_progress(progress_callback, result)
             if index + 1 < len(pending_with_provider):
                 await asyncio.sleep(COLLECTION_REQUEST_DELAY)
+
+
+async def _cached_collection_map(session: AsyncSession, entity_ids: list[int]) -> dict[int, int]:
+    if not entity_ids:
+        return {}
+    rows = await session.execute(
+        select(SourceRecord.entity_id, SourceRecord.payload).where(
+            SourceRecord.entity_id.in_(entity_ids),
+            SourceRecord.provider == COLLECTION_PROVIDER,
+        )
+    )
+    result: dict[int, int] = {}
+    for entity_id, payload in rows.all():
+        collections: dict[int, dict[str, Any]] = {}
+        _btc_records(payload, collections)
+        if collections and int(entity_id) not in result:
+            result[int(entity_id)] = min(collections)
+    return result
+
+
+async def _discover_entity_collection(
+    entity: Entity,
+    *,
+    cached_collection_id: int | None,
+    tmdb_provider: TmdbProvider | None,
+    provider_skip: dict[str, tuple[str, float]],
+) -> tuple[int | None, str | None, bool]:
+    """Определяет коллекцию TMDB для записи: кэш belongs_to_collection или лёгкий запрос фильма."""
+    if cached_collection_id is not None:
+        return cached_collection_id, None, True
+    if tmdb_provider is None or entity.category.template != "movie":
+        return None, None, False
+    external_id = next(
+        (
+            row.external_id.strip()
+            for row in (entity.external_ids or [])
+            if (row.provider or "").strip().lower() == COLLECTION_PROVIDER
+            and row.external_id.strip().startswith("movie:")
+        ),
+        None,
+    )
+    if not external_id:
+        return None, None, False
+    skipped = provider_skip.get(COLLECTION_PROVIDER)
+    if skipped is not None and _monotonic() < skipped[1]:
+        return None, skipped[0], True
+    provider_skip.pop(COLLECTION_PROVIDER, None)
+    try:
+        btc = await tmdb_provider.fetch_belongs_to_collection(external_id)
+    except ProviderError as exc:
+        message = str(exc)
+        if _is_provider_failure(message):
+            provider_skip[COLLECTION_PROVIDER] = (message, _monotonic() + PROVIDER_FAILURE_COOLDOWN)
+        await asyncio.sleep(COLLECTION_REQUEST_DELAY)
+        return None, message, True
+    except Exception as exc:
+        logger.exception("Не удалось проверить коллекцию TMDB для сущности id=%s", entity.id)
+        await asyncio.sleep(COLLECTION_REQUEST_DELAY)
+        return None, f"{COLLECTION_PROVIDER}: ошибка проверки коллекции ({exc})", True
+    await asyncio.sleep(COLLECTION_REQUEST_DELAY)
+    if not isinstance(btc, dict) or not btc.get("id"):
+        return None, None, True
+    try:
+        return int(btc["id"]), None, True
+    except (TypeError, ValueError):
+        return None, None, True
+
+
+async def _link_entity_to_collection(
+    session: AsyncSession,
+    entity: Entity,
+    collection_id: int,
+    collection_title: str,
+    definitions: dict[str, Any],
+    *,
+    external_id: str | None,
+) -> tuple[bool, str]:
+    if not validate_relation_templates(
+        "contains",
+        COLLECTION_TEMPLATE,
+        entity.category.template,
+        definitions,
+    ):
+        message = "Связь contains для этой категории недопустима"
+        await _record_attempt(
+            session,
+            entity.id,
+            COLLECTION_LINK_SCOPE,
+            "unmatched",
+            provider=COLLECTION_PROVIDER,
+            external_id=external_id,
+            message=message,
+        )
+        return False, message
+    existing_edge = await session.scalar(
+        select(EntityRelation.id).where(
+            EntityRelation.from_entity_id == collection_id,
+            EntityRelation.to_entity_id == entity.id,
+            EntityRelation.relation_type == "contains",
+        )
+    )
+    if existing_edge is None:
+        position = await _next_contains_position(session, collection_id)
+        session.add(
+            EntityRelation(
+                from_entity_id=collection_id,
+                to_entity_id=entity.id,
+                relation_type="contains",
+                position=position,
+                attributes={},
+            )
+        )
+        await session.flush()
+        await refresh_search_document(session, collection_id)
+        await refresh_search_document(session, entity.id)
+    message = (
+        f"Добавлено в коллекции: «{collection_title}»"
+        if existing_edge is None
+        else "Подходящие коллекции уже содержат запись"
+    )
+    await _record_attempt(
+        session,
+        entity.id,
+        COLLECTION_LINK_SCOPE,
+        "matched",
+        provider=COLLECTION_PROVIDER,
+        external_id=external_id,
+        message=message,
+        commit=False,
+    )
+    await session.commit()
+    return existing_edge is None, message
 
 
 async def check_collections(
@@ -949,6 +1114,7 @@ async def check_collections(
     *,
     limit: int = 25,
     retry_failed: bool = False,
+    progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """Проверяет несвязанные сущности на вхождение в сохранённые коллекции.
 
@@ -969,6 +1135,7 @@ async def check_collections(
         "linked_relations": 0,
         "collections_total": 0,
         "collections_processed": 0,
+        "collections_created": 0,
         "collections_skipped": 0,
         "collections_failed": 0,
         "collections_related_created": 0,
@@ -977,8 +1144,14 @@ async def check_collections(
         "items": [],
         "warnings": [],
     }
+    await _notify_progress(progress_callback, result)
     await _refresh_pending_collections(
-        session, settings, result, retry_failed=retry_failed, limit=batch_limit
+        session,
+        settings,
+        result,
+        retry_failed=retry_failed,
+        limit=batch_limit,
+        progress_callback=progress_callback,
     )
 
     snapshot = await _load_collection_snapshot(session)
@@ -994,6 +1167,7 @@ async def check_collections(
         or 0
     )
     result["total"] = total_before
+    await _notify_progress(progress_callback, result)
     order_terms: list[Any] = [Entity.id]
     if retry_failed:
         has_attempt = exists(
@@ -1017,146 +1191,300 @@ async def check_collections(
         result["remaining"] = await _count_unlinked(session, exclude_attempted=not retry_failed)
         return result
 
-    entities = {
-        entity.id: entity
-        for entity in (
-            await session.scalars(
+    definitions = await relation_types_service.get_relation_type_map(session)
+    cached_collections = await _cached_collection_map(session, entity_ids)
+    tmdb_configured = provider_configured(COLLECTION_PROVIDER, settings)
+    saved_collections: dict[str, tuple[int, str]] = {
+        external: (
+            collection_id,
+            snapshot.collections.get(collection_id, f"Коллекция {collection_id}"),
+        )
+        for collection_id, external in snapshot.collection_external.items()
+    }
+    provider_skip: dict[str, tuple[str, float]] = {}
+
+    async with AsyncExitStack() as stack:
+        tmdb_client: httpx.AsyncClient | None = None
+        tmdb_provider: TmdbProvider | None = None
+        if tmdb_configured:
+            tmdb_client = await stack.enter_async_context(make_http_client(settings))
+            tmdb_provider = TmdbProvider(settings, tmdb_client)
+
+        for raw_entity_id in entity_ids:
+            entity = await session.scalar(
                 select(Entity)
-                .where(Entity.id.in_(entity_ids))
+                .where(Entity.id == raw_entity_id)
                 .options(selectinload(Entity.titles), selectinload(Entity.external_ids))
             )
-        ).all()
-    }
-    definitions = await relation_types_service.get_relation_type_map(session)
-
-    for raw_entity_id in entity_ids:
-        entity = entities.get(raw_entity_id)
-        if entity is None:
-            continue
-        item_result: dict[str, Any] = {
-            "entity_id": entity.id,
-            "title": entity.title,
-            "year": entity.year,
-            "template": entity.category.template,
-            "status": "unmatched",
-            "collections": [],
-            "relations_created": 0,
-            "message": None,
-        }
-        matched_parts = _matching_parts(entity, snapshot, by_external, by_title)
-        compatible = [
-            part
-            for part in matched_parts
-            if validate_relation_templates(
-                "contains",
-                COLLECTION_TEMPLATE,
-                entity.category.template,
-                definitions,
-            )
-        ]
-        result["processed"] += 1
-        if not compatible:
-            message = "Не найдено в сохранённых коллекциях"
-            await _record_attempt(
-                session,
-                entity.id,
-                COLLECTION_LINK_SCOPE,
-                "unmatched",
-                provider=COLLECTION_PROVIDER,
-                message=message,
-            )
-            result["unmatched"] += 1
-            item_result["message"] = message
+            if entity is None:
+                continue
+            item_result: dict[str, Any] = {
+                "entity_id": entity.id,
+                "title": entity.title,
+                "year": entity.year,
+                "template": entity.category.template,
+                "status": "unmatched",
+                "collections": [],
+                "relations_created": 0,
+                "message": None,
+            }
+            matched_parts = _matching_parts(entity, snapshot, by_external, by_title)
+            compatible = [
+                part
+                for part in matched_parts
+                if validate_relation_templates(
+                    "contains",
+                    COLLECTION_TEMPLATE,
+                    entity.category.template,
+                    definitions,
+                )
+            ]
+            result["processed"] += 1
+            if not compatible:
+                discovered_id: int | None = None
+                discovery_error: str | None = None
+                discovery_checked = False
+                if tmdb_provider is not None:
+                    (
+                        discovered_id,
+                        discovery_error,
+                        discovery_checked,
+                    ) = await _discover_entity_collection(
+                        entity,
+                        cached_collection_id=cached_collections.get(entity.id),
+                        tmdb_provider=tmdb_provider,
+                        provider_skip=provider_skip,
+                    )
+                if discovery_error:
+                    await _record_attempt(
+                        session,
+                        entity.id,
+                        COLLECTION_LINK_SCOPE,
+                        "error",
+                        provider=COLLECTION_PROVIDER,
+                        message=discovery_error[:1000],
+                    )
+                    result["errors"] += 1
+                    result["failed"] += 1
+                    item_result["status"] = "error"
+                    item_result["message"] = discovery_error
+                    result["items"].append(item_result)
+                    await _notify_progress(progress_callback, result)
+                    continue
+                if discovered_id is not None:
+                    external = f"collection:{discovered_id}"
+                    if external in saved_collections:
+                        collection_id, collection_title = saved_collections[external]
+                        created, message = await _link_entity_to_collection(
+                            session,
+                            entity,
+                            collection_id,
+                            collection_title,
+                            definitions,
+                            external_id=external,
+                        )
+                        item_result["collections"] = [{"id": collection_id, "title": collection_title}]
+                        item_result["relations_created"] = 1 if created else 0
+                        item_result["message"] = message
+                        if message.startswith("Связь contains"):
+                            result["unmatched"] += 1
+                        else:
+                            result["succeeded"] += 1
+                            if created:
+                                result["linked_relations"] += 1
+                            item_result["status"] = "linked"
+                        result["items"].append(item_result)
+                        await _notify_progress(progress_callback, result)
+                        continue
+                    assert tmdb_client is not None
+                    try:
+                        _, collection_entity, report = await collection_apply(
+                            session,
+                            settings,
+                            raw_entity_id,
+                            external_id=external,
+                            download_media=False,
+                            client=tmdb_client,
+                        )
+                    except Exception as exc:
+                        await session.rollback()
+                        detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+                        if _is_provider_failure(detail):
+                            provider_skip[COLLECTION_PROVIDER] = (
+                                detail,
+                                _monotonic() + PROVIDER_FAILURE_COOLDOWN,
+                            )
+                        await _record_attempt(
+                            session,
+                            raw_entity_id,
+                            COLLECTION_LINK_SCOPE,
+                            "error",
+                            provider=COLLECTION_PROVIDER,
+                            external_id=external,
+                            message=detail[:1000],
+                        )
+                        result["failed"] += 1
+                        result["errors"] += 1
+                        item_result["status"] = "error"
+                        item_result["message"] = detail
+                        await asyncio.sleep(COLLECTION_REQUEST_DELAY)
+                        result["items"].append(item_result)
+                        await _notify_progress(progress_callback, result)
+                        continue
+                    await asyncio.sleep(COLLECTION_REQUEST_DELAY)
+                    saved_collections[external] = (collection_entity.id, collection_entity.title)
+                    if report.get("collection_created"):
+                        result["collections_created"] += 1
+                    snapshot = await _load_collection_snapshot(session)
+                    by_external, by_title = _build_part_indexes(snapshot.parts)
+                    result["collections_total"] = len(snapshot.collections)
+                    for cid, ext in snapshot.collection_external.items():
+                        saved_collections[ext] = (
+                            cid,
+                            snapshot.collections.get(cid, f"Коллекция {cid}"),
+                        )
+                    item_result["collections"] = [
+                        {"id": collection_entity.id, "title": collection_entity.title}
+                    ]
+                    if report.get("linked_current"):
+                        relations_created = int(report.get("relations_created") or 0)
+                        message = (
+                            f"Добавлено в коллекции: «{collection_entity.title}»"
+                            if relations_created
+                            else "Подходящие коллекции уже содержат запись"
+                        )
+                        result["succeeded"] += 1
+                        result["linked_relations"] += relations_created
+                        item_result["status"] = "linked"
+                        item_result["relations_created"] = relations_created
+                        item_result["message"] = message
+                    else:
+                        message = (
+                            f"Коллекция «{collection_entity.title}» сохранена, "
+                            "но запись не входит в её состав"
+                        )
+                        await _record_attempt(
+                            session,
+                            raw_entity_id,
+                            COLLECTION_LINK_SCOPE,
+                            "unmatched",
+                            provider=COLLECTION_PROVIDER,
+                            external_id=external,
+                            message=message,
+                        )
+                        result["unmatched"] += 1
+                        item_result["status"] = "unmatched"
+                        item_result["message"] = message
+                    result["items"].append(item_result)
+                    await _notify_progress(progress_callback, result)
+                    continue
+                message = (
+                    "Не найдено ни в сохранённых коллекциях, ни в TMDB"
+                    if discovery_checked
+                    else "Не найдено в сохранённых коллекциях (без проверки TMDB)"
+                )
+                await _record_attempt(
+                    session,
+                    entity.id,
+                    COLLECTION_LINK_SCOPE,
+                    "unmatched",
+                    provider=COLLECTION_PROVIDER,
+                    message=message,
+                )
+                result["unmatched"] += 1
+                item_result["message"] = message
+                result["items"].append(item_result)
+                await _notify_progress(progress_callback, result)
+                continue
+            created_edges = 0
+            collection_refs: list[dict[str, Any]] = []
+            try:
+                for part in compatible:
+                    collection_id = part.collection_id
+                    if collection_id not in snapshot.collections:
+                        continue
+                    existing_edge = await session.scalar(
+                        select(EntityRelation.id).where(
+                            EntityRelation.from_entity_id == collection_id,
+                            EntityRelation.to_entity_id == entity.id,
+                            EntityRelation.relation_type == "contains",
+                        )
+                    )
+                    if existing_edge is not None:
+                        continue
+                    snapshot.max_position[collection_id] += 1
+                    session.add(
+                        EntityRelation(
+                            from_entity_id=collection_id,
+                            to_entity_id=entity.id,
+                            relation_type="contains",
+                            position=snapshot.max_position[collection_id],
+                            attributes={},
+                        )
+                    )
+                    created_edges += 1
+                    collection_refs.append(
+                        {
+                            "id": collection_id,
+                            "title": snapshot.collections[collection_id],
+                        }
+                    )
+                if created_edges:
+                    await session.flush()
+                    for ref in collection_refs:
+                        await refresh_search_document(session, int(ref["id"]))
+                    await refresh_search_document(session, entity.id)
+                    message = "Добавлено в коллекции: " + ", ".join(
+                        f"«{ref['title']}»" for ref in collection_refs
+                    )
+                    first_collection_id = int(collection_refs[0]["id"])
+                    await _record_attempt(
+                        session,
+                        entity.id,
+                        COLLECTION_LINK_SCOPE,
+                        "matched",
+                        provider=COLLECTION_PROVIDER,
+                        external_id=snapshot.collection_external.get(first_collection_id),
+                        message=message,
+                        commit=False,
+                    )
+                    await session.commit()
+                    result["succeeded"] += 1
+                    result["linked_relations"] += created_edges
+                    item_result["status"] = "linked"
+                    item_result["collections"] = collection_refs
+                    item_result["relations_created"] = created_edges
+                    item_result["message"] = message
+                else:
+                    message = "Подходящие коллекции уже содержат запись"
+                    await _record_attempt(
+                        session,
+                        entity.id,
+                        COLLECTION_LINK_SCOPE,
+                        "matched",
+                        provider=COLLECTION_PROVIDER,
+                        message=message,
+                    )
+                    result["succeeded"] += 1
+                    item_result["status"] = "linked"
+                    item_result["message"] = message
+            except Exception as exc:
+                await session.rollback()
+                detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+                await _record_attempt(
+                    session,
+                    raw_entity_id,
+                    COLLECTION_LINK_SCOPE,
+                    "error",
+                    provider=COLLECTION_PROVIDER,
+                    message=detail[:1000],
+                )
+                result["failed"] += 1
+                result["errors"] += 1
+                item_result["status"] = "error"
+                item_result["message"] = detail
             result["items"].append(item_result)
-            continue
-        created_edges = 0
-        collection_refs: list[dict[str, Any]] = []
-        try:
-            for part in compatible:
-                collection_id = part.collection_id
-                if collection_id not in snapshot.collections:
-                    continue
-                existing_edge = await session.scalar(
-                    select(EntityRelation.id).where(
-                        EntityRelation.from_entity_id == collection_id,
-                        EntityRelation.to_entity_id == entity.id,
-                        EntityRelation.relation_type == "contains",
-                    )
-                )
-                if existing_edge is not None:
-                    continue
-                snapshot.max_position[collection_id] += 1
-                session.add(
-                    EntityRelation(
-                        from_entity_id=collection_id,
-                        to_entity_id=entity.id,
-                        relation_type="contains",
-                        position=snapshot.max_position[collection_id],
-                        attributes={},
-                    )
-                )
-                created_edges += 1
-                collection_refs.append(
-                    {
-                        "id": collection_id,
-                        "title": snapshot.collections[collection_id],
-                    }
-                )
-            if created_edges:
-                await session.flush()
-                for ref in collection_refs:
-                    await refresh_search_document(session, int(ref["id"]))
-                await refresh_search_document(session, entity.id)
-                message = "Добавлено в коллекции: " + ", ".join(
-                    f"«{ref['title']}»" for ref in collection_refs
-                )
-                first_collection_id = int(collection_refs[0]["id"])
-                await _record_attempt(
-                    session,
-                    entity.id,
-                    COLLECTION_LINK_SCOPE,
-                    "matched",
-                    provider=COLLECTION_PROVIDER,
-                    external_id=snapshot.collection_external.get(first_collection_id),
-                    message=message,
-                    commit=False,
-                )
-                await session.commit()
-                result["succeeded"] += 1
-                result["linked_relations"] += created_edges
-                item_result["status"] = "linked"
-                item_result["collections"] = collection_refs
-                item_result["relations_created"] = created_edges
-                item_result["message"] = message
-            else:
-                message = "Подходящие коллекции уже содержат запись"
-                await _record_attempt(
-                    session,
-                    entity.id,
-                    COLLECTION_LINK_SCOPE,
-                    "matched",
-                    provider=COLLECTION_PROVIDER,
-                    message=message,
-                )
-                result["succeeded"] += 1
-                item_result["status"] = "linked"
-                item_result["message"] = message
-        except Exception as exc:
-            await session.rollback()
-            detail = exc.detail if isinstance(exc, DomainError) else str(exc)
-            await _record_attempt(
-                session,
-                entity.id,
-                COLLECTION_LINK_SCOPE,
-                "error",
-                provider=COLLECTION_PROVIDER,
-                message=detail[:1000],
-            )
-            result["failed"] += 1
-            result["errors"] += 1
-            item_result["status"] = "error"
-            item_result["message"] = detail
-        result["items"].append(item_result)
+            await _notify_progress(progress_callback, result)
 
     result["remaining"] = await _count_unlinked(session, exclude_attempted=not retry_failed)
     return result

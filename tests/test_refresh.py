@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -11,9 +12,10 @@ from PIL import Image
 from sqlalchemy import func, select
 
 from dwmb.config import get_settings
-from dwmb.db.models import EnrichmentAttempt, EntityRelation, ExternalId
+from dwmb.db.models import EnrichmentAttempt, EntityRelation, ExternalId, Job
 from dwmb.db.session import get_sessionmaker
 from dwmb.providers import base as provider_base
+from dwmb.services import jobs as jobs_service
 from dwmb.services import refresh as refresh_service
 from dwmb.services.jobs import claim_next_job, execute_job
 
@@ -489,6 +491,131 @@ async def test_refresh_retries_provider_after_cooldown_without_duplicate_prefix(
     queries = [value for kind, value in state["tmdb_calls"] if kind == "search"]
     assert queries == ["Первый фильм"] * 5 + ["Третий фильм"]
     assert ("fetch", "703") in state["tmdb_calls"]
+
+
+async def test_refresh_missing_applies_cooldown_after_apply_failure_and_reports_progress(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(refresh_service, "REFRESH_REQUEST_DELAY", 0)
+    monkeypatch.setattr(refresh_service, "PROVIDER_FAILURE_COOLDOWN", 300.0)
+    monkeypatch.setattr(refresh_service, "_monotonic", lambda: 1000.0)
+    monkeypatch.setattr(provider_base, "_sleep", lambda _delay: asyncio.sleep(0))
+
+    state: dict[str, list[str]] = {"calls": []}
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        parsed = urlparse(str(request.url))
+        if parsed.hostname == "api.themoviedb.org" and parsed.path in {"/3/movie/501", "/3/movie/502"}:
+            state["calls"].append(parsed.path)
+            raise httpx.ConnectError("")
+        return httpx.Response(404, json={"status_message": "not found"})
+
+    monkeypatch.setattr(
+        refresh_service,
+        "make_http_client",
+        lambda _settings: httpx.AsyncClient(transport=httpx.MockTransport(failing_handler)),
+    )
+    first = await _create(
+        client,
+        category="film",
+        title="Фильм 501",
+        year=2001,
+        external_ids=[{"provider": "tmdb", "external_id": "movie:501"}],
+    )
+    second = await _create(
+        client,
+        category="film",
+        title="Фильм 502",
+        year=2002,
+        external_ids=[{"provider": "tmdb", "external_id": "movie:502"}],
+    )
+    snapshots: list[dict[str, Any]] = []
+
+    async def collect_progress(snapshot: dict[str, Any]) -> None:
+        snapshots.append(snapshot)
+
+    async with get_sessionmaker()() as worker_session:
+        result = await refresh_service.refresh_missing(
+            worker_session,
+            settings,
+            scope="tags",
+            limit=10,
+            progress_callback=collect_progress,
+        )
+    assert result["processed"] == 2
+    assert result["succeeded"] == 0
+    assert result["failed"] == 2
+    assert result["errors"] == 2
+    items = {item["entity_id"]: item for item in result["items"]}
+    for entity_id in (first["id"], second["id"]):
+        assert items[entity_id]["status"] == "error"
+        message = items[entity_id]["message"]
+        assert message.startswith("tmdb: сетевая ошибка")
+        assert not message.startswith("tmdb: tmdb:")
+    # Вторая запись не повторяет запросы к провайдеру после сбоя в рамках cooldown.
+    assert state["calls"] == ["/3/movie/501"] * 5
+    assert [snapshot["processed"] for snapshot in snapshots] == [0, 1, 2]
+    assert [snapshot["errors"] for snapshot in snapshots] == [0, 1, 2]
+
+
+async def test_execute_job_persists_intermediate_progress(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def fake_refresh(
+        session: Any,
+        settings_arg: Any,
+        *,
+        scope: str,
+        limit: int,
+        retry_failed: bool,
+        progress_callback: Any = None,
+    ) -> dict[str, Any]:
+        assert progress_callback is not None
+        await progress_callback(
+            {
+                "scope": scope,
+                "total": 2,
+                "processed": 1,
+                "succeeded": 1,
+                "failed": 0,
+                "items": [{"entity_id": 1}],
+            }
+        )
+        async with get_sessionmaker()() as check_session:
+            row = await check_session.get(Job, job_id)
+            assert row is not None
+            seen["status"] = row.status
+            seen["result"] = dict(row.result or {})
+        return {
+            "scope": scope,
+            "total": 2,
+            "processed": 2,
+            "succeeded": 2,
+            "failed": 0,
+            "items": [{"entity_id": 1}, {"entity_id": 2}],
+            "remaining": 0,
+        }
+
+    monkeypatch.setattr(jobs_service, "refresh_missing", fake_refresh)
+    created = await client.post(
+        "/api/v1/admin/refresh-missing",
+        json={"scope": "tags", "limit": 2},
+    )
+    assert created.status_code == 202, created.text
+    job_id = created.json()["id"]
+    job = await _execute_job(client, job_id)
+    assert seen["status"] == "running"
+    assert seen["result"]["in_progress"] is True
+    assert seen["result"]["processed"] == 1
+    assert "items" not in seen["result"]
+    assert job["status"] == "succeeded", job
+    assert job["result"]["processed"] == 2
+    assert "in_progress" not in job["result"]
+    assert job["updated_at"]
 
 
 async def test_refresh_missing_skips_ambiguous_candidates(

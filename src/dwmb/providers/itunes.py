@@ -83,6 +83,8 @@ class ItunesProvider(Provider):
                     subtitle=(item.get("artistName") or "").strip() or None,
                     year=safe_year(item.get("releaseDate")),
                     image_url=_artwork(item.get("artworkUrl100") or item.get("artworkUrl60")),
+                    source_url=item.get("trackViewUrl")
+                    or f"https://music.apple.com/ru/music-video/{track_id}",
                     template="clip",
                     score=None,
                     raw={

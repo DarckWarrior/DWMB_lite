@@ -672,6 +672,7 @@ async def test_rescan_search_statuses_scores_and_provider_request(
                     external_id="movie:222",
                     title="Начало",
                     year=2010,
+                    source_url="https://www.themoviedb.org/movie/222",
                     template="movie",
                 ),
                 ProviderCandidate(
@@ -707,6 +708,7 @@ async def test_rescan_search_statuses_scores_and_provider_request(
     assert by_id["movie:111"].existing_entity_title == "Начало"
     assert by_id["movie:111"].match_score == 1.12
     assert by_id["movie:222"].match_status == "new"
+    assert by_id["movie:222"].source_url == "https://www.themoviedb.org/movie/222"
     assert by_id["movie:999"].match_status == "conflict"
     assert by_id["movie:999"].existing_entity_id == owner.id
     assert by_id["movie:999"].existing_entity_title == "Другой владелец"
@@ -763,6 +765,7 @@ async def test_rescan_api_search_apply_and_conflict(
     assert candidate["recommended"] is True
     assert candidate["match_score"] >= 0.9
     assert candidate["template"] == "movie"
+    assert candidate["source_url"] == "https://www.themoviedb.org/movie/27205"
 
     applied = await client.post(
         "/api/v1/providers/apply",
@@ -913,6 +916,8 @@ async def test_rescan_web_panel_search_apply_and_fallbacks(
     assert "movie:27205" in found.text
     assert "ещё не в базе" in found.text
     assert "рекомендуется" in found.text
+    assert 'href="https://www.themoviedb.org/movie/27205"' in found.text
+    assert "Карточка провайдера" in found.text
     assert f'action="/entity/{entity_id}/rescan/apply"' in found.text
     assert 'value="replace"' in found.text
     assert "Заменить запись" in found.text

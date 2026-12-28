@@ -50,6 +50,7 @@ class OpenLibraryProvider(Provider):
                     subtitle=", ".join(authors[:3]) if authors else None,
                     year=safe_year(doc.get("first_publish_year")),
                     image_url=f"https://covers.openlibrary.org/b/id/{cover_id}-M.jpg" if cover_id else None,
+                    source_url=f"{OL_WEB}/works/{work_id}",
                     template="book",
                     raw={
                         "authors": authors[:5],
@@ -198,6 +199,7 @@ class GoogleBooksProvider(Provider):
                     subtitle=" — ".join(subtitle_parts) if subtitle_parts else None,
                     year=safe_year(info.get("publishedDate")),
                     image_url=self._upgrade_image(image),
+                    source_url=f"https://books.google.com/books?id={volume_id}",
                     template="book",
                     raw={
                         "authors": (info.get("authors") or [])[:5],

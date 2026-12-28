@@ -233,46 +233,99 @@
   {% endif %}
 
   {% if entity.template == "franchise" %}
-  <section class="related-section">
-    <h2 class="section-heading">Состав <span class="muted small fw-normal">{{ contained|length }}</span></h2>
-    {% if contained %}
-    <div class="related-list">
-      {% for row in contained %}
-      <div class="related-item">
-        <a href="/entity/{{ row.entity.id }}" class="related-main">
-          <span class="related-poster">{{ poster(row.entity, 'poster-xs') }}</span>
-          <span class="related-text">
-            <span class="related-title">{{ row.entity.title }}</span>
-            <span class="muted small">{{ row.entity.category_name }}{% if row.entity.year %} · {{ row.entity.year }}{% endif %}</span>
-          </span>
-        </a>
-        <form method="post" action="/relations/{{ row.relation_id }}/delete"
-              onsubmit="return confirm('Убрать произведение из коллекции?')">
-          <input type="hidden" name="next" value="/entity/{{ entity.id }}">
-          <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Удалить из состава">×</button>
-        </form>
+  <section class="related-section composition-section" id="composition">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <h2 class="section-heading mb-0">Состав <span class="muted small fw-normal">{{ contained|length }}</span></h2>
+      {% if not edit_watch_order and contained %}
+      <div class="composition-toolbar ms-auto d-flex flex-wrap align-items-center gap-2">
+        <div class="btn-group btn-group-sm" role="group" aria-label="Сортировка состава">
+          <a href="/entity/{{ entity.id }}?sort=release"
+             class="btn btn-sm {% if composition_sort == 'release' %}btn-accent{% else %}btn-outline-light{% endif %}"
+             {% if composition_sort == 'release' %}aria-current="true"{% endif %}>По дате выхода</a>
+          <a href="/entity/{{ entity.id }}?sort=watch"
+             class="btn btn-sm {% if composition_sort == 'watch' %}btn-accent{% else %}btn-outline-light{% endif %}"
+             {% if composition_sort == 'watch' %}aria-current="true"{% endif %}>Порядок просмотра</a>
+        </div>
+        <a href="/entity/{{ entity.id }}?sort=watch&amp;edit=1" class="btn btn-sm btn-outline-light">Отредактировать порядок просмотра</a>
       </div>
-      {% endfor %}
+      {% endif %}
     </div>
-    {% else %}
-      <p class="muted">В состав коллекции пока ничего не добавлено.</p>
-    {% endif %}
-    <form method="post" action="/entity/{{ entity.id }}/relations" class="composition-add-form row g-2 mt-2">
-      <input type="hidden" name="relation_type" value="contains">
-      <input type="hidden" name="next" value="/entity/{{ entity.id }}">
-      <div class="col-md-7">
-        <label class="form-label small">Добавить существующую сущность в состав</label>
-        <input name="to_entity_ref" list="entity-options" class="form-control form-control-sm"
-               placeholder="Начните вводить название или укажите #ID" required autocomplete="off">
-      </div>
-      <div class="col-md-2">
-        <label class="form-label small">Позиция</label>
-        <input name="position" type="number" class="form-control form-control-sm" placeholder="—">
-      </div>
-      <div class="col-md-3 d-flex align-items-end">
-        <button type="submit" class="btn btn-sm btn-accent w-100">Добавить в коллекцию</button>
+    {% if edit_watch_order %}
+    <p class="muted small mb-2">
+      Перетащите строки за маркер ⋮⋮ или используйте стрелки ↑/↓, затем сохраните порядок.
+      Порядок просмотра хранится отдельно от сортировки по дате выхода.
+    </p>
+    <form method="post" action="/entity/{{ entity.id }}/composition/order" class="composition-order-form">
+      <input type="hidden" name="next" value="/entity/{{ entity.id }}?sort=watch">
+      <ol class="related-list composition-edit-list" data-composition-order-list>
+        {% for row in contained %}
+        <li class="related-item composition-row" data-relation-id="{{ row.relation_id }}">
+          <input type="hidden" name="order" value="{{ row.relation_id }}">
+          <span class="composition-handle" data-drag-handle draggable="true"
+                title="Перетащите, чтобы изменить порядок" aria-label="Перетащить">⋮⋮</span>
+          <span class="composition-number muted small" data-order-number>{{ row.order_number }}</span>
+          <span class="related-main">
+            <span class="related-poster">{{ poster(row.entity, 'poster-xs') }}</span>
+            <span class="related-text">
+              <span class="related-title">{{ row.entity.title }}</span>
+              <span class="muted small">{{ row.entity.category_name }}{% if row.release_label %} · {{ row.release_label }}{% endif %}</span>
+            </span>
+          </span>
+          <span class="composition-move-buttons">
+            <button type="button" class="btn btn-sm btn-outline-light composition-move" data-move="up"
+                    title="Переместить выше" aria-label="Переместить выше">↑</button>
+            <button type="button" class="btn btn-sm btn-outline-light composition-move" data-move="down"
+                    title="Переместить ниже" aria-label="Переместить ниже">↓</button>
+          </span>
+        </li>
+        {% endfor %}
+      </ol>
+      <div class="d-flex flex-wrap gap-2 mt-2">
+        <button type="submit" class="btn btn-sm btn-accent">Сохранить порядок</button>
+        <a href="/entity/{{ entity.id }}?sort=watch" class="btn btn-sm btn-outline-light">Отмена</a>
       </div>
     </form>
+    {% else %}
+      {% if contained %}
+      <div class="related-list">
+        {% for row in contained %}
+        <div class="related-item">
+          <span class="composition-number muted small">{{ row.order_number }}</span>
+          <a href="/entity/{{ row.entity.id }}" class="related-main">
+            <span class="related-poster">{{ poster(row.entity, 'poster-xs') }}</span>
+            <span class="related-text">
+              <span class="related-title">{{ row.entity.title }}</span>
+              <span class="muted small">{{ row.entity.category_name }}{% if row.release_label %} · {{ row.release_label }}{% endif %}</span>
+            </span>
+          </a>
+          <form method="post" action="/relations/{{ row.relation_id }}/delete"
+                onsubmit="return confirm('Убрать произведение из коллекции?')">
+            <input type="hidden" name="next" value="/entity/{{ entity.id }}{% if composition_sort == 'watch' %}?sort=watch{% endif %}">
+            <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Удалить из состава">×</button>
+          </form>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+        <p class="muted">В состав коллекции пока ничего не добавлено.</p>
+      {% endif %}
+      <form method="post" action="/entity/{{ entity.id }}/relations" class="composition-add-form row g-2 mt-2">
+        <input type="hidden" name="relation_type" value="contains">
+        <input type="hidden" name="next" value="/entity/{{ entity.id }}{% if composition_sort == 'watch' %}?sort=watch{% endif %}">
+        <div class="col-md-7">
+          <label class="form-label small">Добавить существующую сущность в состав</label>
+          <input name="to_entity_ref" list="entity-options" class="form-control form-control-sm"
+                 placeholder="Начните вводить название или укажите #ID" required autocomplete="off">
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small">Позиция</label>
+          <input name="position" type="number" class="form-control form-control-sm" placeholder="—">
+        </div>
+        <div class="col-md-3 d-flex align-items-end">
+          <button type="submit" class="btn btn-sm btn-accent w-100">Добавить в коллекцию</button>
+        </div>
+      </form>
+    {% endif %}
   </section>
   {% endif %}
 
@@ -510,4 +563,76 @@
     </details>
   </section>
 </div>
+{% if entity.template == "franchise" %}
+<script>
+  (function () {
+    function renumber(list) {
+      list.querySelectorAll("[data-order-number]").forEach(function (el, index) {
+        el.textContent = String(index + 1);
+      });
+    }
+    function setupCompositionOrder(list) {
+      var dragging = null;
+      list.addEventListener("dragstart", function (event) {
+        var handle = event.target.closest("[data-drag-handle]");
+        if (!handle) {
+          event.preventDefault();
+          return;
+        }
+        dragging = handle.closest("[data-relation-id]");
+        if (!dragging) {
+          event.preventDefault();
+          return;
+        }
+        dragging.classList.add("is-dragging");
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", dragging.dataset.relationId || "");
+      });
+      list.addEventListener("dragend", function () {
+        if (dragging) dragging.classList.remove("is-dragging");
+        dragging = null;
+        renumber(list);
+      });
+      list.addEventListener("dragover", function (event) {
+        if (!dragging) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        var items = Array.from(list.querySelectorAll("[data-relation-id]:not(.is-dragging)"));
+        var after = null;
+        for (var i = 0; i < items.length; i += 1) {
+          var rect = items[i].getBoundingClientRect();
+          if (event.clientY < rect.top + rect.height / 2) {
+            after = items[i];
+            break;
+          }
+        }
+        if (after === null) {
+          list.appendChild(dragging);
+        } else if (after !== dragging) {
+          list.insertBefore(dragging, after);
+        }
+        renumber(list);
+      });
+      list.addEventListener("drop", function (event) {
+        if (dragging) event.preventDefault();
+      });
+      list.addEventListener("click", function (event) {
+        var button = event.target.closest("[data-move]");
+        if (!button) return;
+        var item = button.closest("[data-relation-id]");
+        if (!item) return;
+        if (button.dataset.move === "up") {
+          var previous = item.previousElementSibling;
+          if (previous) list.insertBefore(item, previous);
+        } else if (button.dataset.move === "down") {
+          var next = item.nextElementSibling;
+          if (next) list.insertBefore(next, item);
+        }
+        renumber(list);
+      });
+    }
+    document.querySelectorAll("[data-composition-order-list]").forEach(setupCompositionOrder);
+  })();
+</script>
+{% endif %}
 {% endblock %}

@@ -886,9 +886,13 @@ async def test_web_series_franchise_audiobook_cards(client: AsyncClient) -> None
     assert "Состав" in franchise_html
     assert "Матрица" in franchise_html
     assert "Матрица: Книга" in franchise_html
-    assert franchise_html.index('href="/entity/' + str(film["id"])) < franchise_html.index(
-        'href="/entity/' + str(book["id"])
+    # По умолчанию состав отсортирован по дате выхода: книга (1990) раньше фильма (1999).
+    assert franchise_html.index('href="/entity/' + str(book["id"])) < franchise_html.index(
+        'href="/entity/' + str(film["id"])
     )
+    assert "По дате выхода" in franchise_html
+    assert "Порядок просмотра" in franchise_html
+    assert "Отредактировать порядок просмотра" in franchise_html
     # В «Составе» есть форма добавления существующей сущности.
     assert "Добавить в коллекцию" in franchise_html
     assert f'action="/entity/{franchise["id"]}/relations"' in franchise_html
@@ -992,6 +996,188 @@ async def test_web_series_franchise_audiobook_cards(client: AsyncClient) -> None
     assert "Оригинальное описание книги." not in own_card.text
     assert "из книги-первоисточника" not in own_card.text
     assert "Матрица: Книга" in own_card.text  # блок «Вариант книги» остался
+
+
+async def test_collection_composition_release_sort_and_watch_order(client: AsyncClient) -> None:
+    franchise = await _create(client, category="franchise", title="Коллекция сортировки")
+    late = await _create(
+        client, category="film", title="Поздний фильм", year=2020, meta={"release_date": "2020-05-01"}
+    )
+    early = await _create(
+        client, category="film", title="Ранний фильм", year=2020, meta={"release_date": "2020-02-10"}
+    )
+    old = await _create(
+        client, category="film", title="Старый фильм", year=2019, meta={"release_date": "2019-12-31"}
+    )
+    year_only = await _create(
+        client, category="film", title="Только год", year=2020, meta={"release_date": "2020"}
+    )
+    no_date = await _create(client, category="film", title="Без даты")
+    same_day = await _create(
+        client, category="film", title="Тот же день", year=2020, meta={"release_date": "2020-02-10"}
+    )
+    positions = {
+        late["id"]: "1",
+        early["id"]: "2",
+        old["id"]: "5",
+        year_only["id"]: "4",
+        no_date["id"]: "3",
+        same_day["id"]: "6",
+    }
+    for entity_id, position in positions.items():
+        added = await _post(
+            client,
+            f"/entity/{franchise['id']}/relations",
+            {
+                "next": f"/entity/{franchise['id']}",
+                "relation_type": "contains",
+                "to_entity_ref": f"#{entity_id}",
+                "position": position,
+            },
+        )
+        assert _query(_location(added)).get("notice") == "Связь добавлена"
+    detail = await _detail(client, franchise["id"])
+    edges = {
+        rel["entity"]["id"]: rel
+        for rel in detail["relations"]
+        if rel["relation_type"] == "contains" and rel["direction"] == "out"
+    }
+    assert all(rel["watch_position"] is None for rel in edges.values())
+
+    def assert_order(html: str, entity_ids: list[int]) -> None:
+        indexes = [html.index(f'href="/entity/{entity_id}"') for entity_id in entity_ids]
+        assert indexes == sorted(indexes)
+
+    # По умолчанию всегда сортировка по дате выхода; год считается началом года,
+    # записи без даты — в конце, одинаковые даты разрешаются по position.
+    default_html = (await client.get(f"/entity/{franchise['id']}")).text
+    assert "По дате выхода" in default_html
+    assert "Порядок просмотра" in default_html
+    assert "Отредактировать порядок просмотра" in default_html
+    assert "31.12.2019" in default_html
+    assert "10.02.2020" in default_html
+    assert "01.05.2020" in default_html
+    release_order = [old["id"], year_only["id"], early["id"], same_day["id"], late["id"], no_date["id"]]
+    assert_order(default_html, release_order)
+
+    # Без сохранённого порядка просмотра используется исходная позиция (position).
+    watch_html = (await client.get(f"/entity/{franchise['id']}?sort=watch")).text
+    initial_watch_order = [late["id"], early["id"], no_date["id"], year_only["id"], old["id"], same_day["id"]]
+    assert_order(watch_html, initial_watch_order)
+
+    edit_html = (await client.get(f"/entity/{franchise['id']}?sort=watch&edit=1")).text
+    assert f'action="/entity/{franchise["id"]}/composition/order"' in edit_html
+    assert "data-composition-order-list" in edit_html
+    assert 'name="order"' in edit_html
+    assert f'value="{edges[late["id"]]["id"]}"' in edit_html
+    assert "data-drag-handle" in edit_html and 'draggable="true"' in edit_html
+    assert 'data-move="up"' in edit_html and 'data-move="down"' in edit_html
+    assert "Сохранить порядок" in edit_html
+    assert "Отмена" in edit_html
+
+    new_watch_order = [no_date["id"], same_day["id"], late["id"], old["id"], year_only["id"], early["id"]]
+    saved = await _post(
+        client,
+        f"/entity/{franchise['id']}/composition/order",
+        {
+            "next": f"/entity/{franchise['id']}?sort=watch",
+            "order": [str(edges[entity_id]["id"]) for entity_id in new_watch_order],
+        },
+    )
+    saved_query = _query(_location(saved))
+    assert saved_query.get("notice") == "Порядок просмотра сохранён"
+    assert saved_query.get("sort") == "watch"
+    assert_order((await client.get(_location(saved))).text, new_watch_order)
+    # Смена порядка просмотра не влияет на сортировку по дате выхода.
+    assert_order((await client.get(f"/entity/{franchise['id']}")).text, release_order)
+
+    detail_after = await _detail(client, franchise["id"])
+    relations_by_id = {
+        rel["id"]: rel
+        for rel in detail_after["relations"]
+        if rel["relation_type"] == "contains" and rel["direction"] == "out"
+    }
+    for expected_position, entity_id in enumerate(new_watch_order, start=1):
+        relation = relations_by_id[edges[entity_id]["id"]]
+        assert relation["watch_position"] == expected_position
+
+    # Новая запись в коллекции с сохранённым порядком просмотра добавляется в конец.
+    new_film = await _create(
+        client, category="film", title="Новый фильм", year=2015, meta={"release_date": "2015-03-03"}
+    )
+    added_new = await _post(
+        client,
+        f"/entity/{franchise['id']}/relations",
+        {
+            "next": f"/entity/{franchise['id']}?sort=watch",
+            "relation_type": "contains",
+            "to_entity_ref": f"#{new_film['id']}",
+            "position": "0",
+        },
+    )
+    assert _query(_location(added_new)).get("notice") == "Связь добавлена"
+    detail_with_new = await _detail(client, franchise["id"])
+    new_edge = next(
+        rel
+        for rel in detail_with_new["relations"]
+        if rel["relation_type"] == "contains" and rel["entity"]["id"] == new_film["id"]
+    )
+    assert new_edge["watch_position"] == 7
+    assert_order(
+        (await client.get(f"/entity/{franchise['id']}?sort=watch")).text,
+        [*new_watch_order, new_film["id"]],
+    )
+    # По дате выхода новый фильм (2015) первый, записи без даты остаются в конце.
+    assert_order(
+        (await client.get(f"/entity/{franchise['id']}")).text,
+        [new_film["id"], *release_order],
+    )
+
+    # REST API: массовая сортировка и валидация.
+    all_edges = [
+        rel
+        for rel in detail_with_new["relations"]
+        if rel["relation_type"] == "contains" and rel["direction"] == "out"
+    ]
+    by_entity = {rel["entity"]["id"]: rel["id"] for rel in all_edges}
+    api_order = [
+        early["id"],
+        year_only["id"],
+        late["id"],
+        old["id"],
+        same_day["id"],
+        new_film["id"],
+        no_date["id"],
+    ]
+    reordered = await client.put(
+        f"/api/v1/entities/{franchise['id']}/composition/order",
+        json={"relation_ids": [by_entity[entity_id] for entity_id in api_order]},
+    )
+    assert reordered.status_code == 200, reordered.text
+    api_positions = {
+        rel["entity"]["id"]: rel["watch_position"]
+        for rel in reordered.json()["relations"]
+        if rel["relation_type"] == "contains" and rel["direction"] == "out"
+    }
+    assert api_positions == {entity_id: index for index, entity_id in enumerate(api_order, start=1)}
+    assert_order((await client.get(f"/entity/{franchise['id']}?sort=watch")).text, api_order)
+
+    api_ids = [by_entity[entity_id] for entity_id in api_order]
+    duplicate = await client.put(
+        f"/api/v1/entities/{franchise['id']}/composition/order",
+        json={"relation_ids": [api_ids[0], *api_ids]},
+    )
+    assert duplicate.status_code == 422
+    incomplete = await client.put(
+        f"/api/v1/entities/{franchise['id']}/composition/order",
+        json={"relation_ids": api_ids[:-1]},
+    )
+    assert incomplete.status_code == 422
+    not_collection = await client.put(
+        f"/api/v1/entities/{new_film['id']}/composition/order",
+        json={"relation_ids": api_ids},
+    )
+    assert not_collection.status_code == 422
 
 
 async def test_web_import_and_jobs(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:

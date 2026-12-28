@@ -12,6 +12,7 @@ from dwmb.schemas import (
     CategoryCreate,
     CategoryRead,
     CategoryUpdate,
+    CompositionOrderUpdate,
     DedupRequest,
     DedupResponse,
     EntityCreate,
@@ -175,6 +176,20 @@ async def entities_add_relation(
     entity_id: int, data: RelationCreate, session: AsyncSession = Depends(get_db)
 ) -> EntityDetail:
     await entity_service.add_relation(session, entity_id, data)
+    return await _detail(session, entity_id)
+
+
+@router.put(
+    "/entities/{entity_id}/composition/order",
+    response_model=EntityDetail,
+    tags=["relations"],
+)
+async def entities_composition_order(
+    entity_id: int,
+    data: CompositionOrderUpdate,
+    session: AsyncSession = Depends(get_db),
+) -> EntityDetail:
+    await entity_service.reorder_collection(session, entity_id, data.relation_ids)
     return await _detail(session, entity_id)
 
 

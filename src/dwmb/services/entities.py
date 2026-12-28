@@ -565,6 +565,65 @@ async def _would_create_cycle(
     return found is not None
 
 
+async def append_collection_watch_position(
+    session: AsyncSession,
+    relation: EntityRelation,
+    *,
+    from_template: str,
+) -> None:
+    """Добавляет новую связь коллекции в конец уже заданного порядка просмотра."""
+    if relation.relation_type != "contains" or from_template != "franchise":
+        return
+    if relation.watch_position is not None:
+        return
+    max_watch = await session.scalar(
+        select(func.max(EntityRelation.watch_position)).where(
+            EntityRelation.from_entity_id == relation.from_entity_id,
+            EntityRelation.relation_type == "contains",
+            EntityRelation.watch_position.is_not(None),
+        )
+    )
+    if max_watch is None:
+        return
+    relation.watch_position = int(max_watch) + 1
+    await session.flush()
+
+
+async def reorder_collection(
+    session: AsyncSession,
+    collection_id: int,
+    relation_ids: list[int],
+) -> list[EntityRelation]:
+    """Сохраняет новый порядок просмотра состава коллекции."""
+    entity = await get_entity(session, collection_id)
+    if entity.category.template != "franchise":
+        raise ValidationError("Порядок просмотра доступен только для коллекций")
+    relations = list(
+        (
+            await session.scalars(
+                select(EntityRelation)
+                .where(
+                    EntityRelation.from_entity_id == collection_id,
+                    EntityRelation.relation_type == "contains",
+                )
+                .order_by(EntityRelation.id)
+            )
+        ).all()
+    )
+    if not relations:
+        raise ValidationError("В коллекции пока нет произведений")
+    if len(relation_ids) != len(set(relation_ids)):
+        raise ValidationError("В порядке просмотра повторяются элементы")
+    by_id = {relation.id: relation for relation in relations}
+    if set(relation_ids) != set(by_id):
+        raise ValidationError("Состав коллекции изменился — обновите страницу и повторите сортировку")
+    for watch_position, relation_id in enumerate(relation_ids, start=1):
+        by_id[relation_id].watch_position = watch_position
+    await session.flush()
+    await session.commit()
+    return [by_id[relation_id] for relation_id in relation_ids]
+
+
 async def add_relation(
     session: AsyncSession,
     from_entity_id: int,
@@ -617,6 +676,7 @@ async def add_relation(
         )
         session.add(existing)
         await session.flush()
+    await append_collection_watch_position(session, existing, from_template=source.category.template)
     await refresh_search_document(session, from_entity_id)
     await refresh_search_document(session, data.to_entity_id)
     await session.commit()
@@ -689,6 +749,7 @@ async def list_relations(session: AsyncSession, entity_id: int) -> list[Relation
                 label=forward,
                 direction="out",
                 position=relation.position,
+                watch_position=relation.watch_position,
                 attributes=relation.attributes or {},
                 entity=to_mini(neighbor),
             )
@@ -703,6 +764,7 @@ async def list_relations(session: AsyncSession, entity_id: int) -> list[Relation
                 label=reverse,
                 direction="in",
                 position=relation.position,
+                watch_position=relation.watch_position,
                 attributes=relation.attributes or {},
                 entity=to_mini(neighbor),
             )
@@ -763,6 +825,7 @@ async def list_relation_group(
                 label=label,
                 direction=direction,
                 position=relation.position,
+                watch_position=relation.watch_position,
                 attributes=relation.attributes or {},
                 entity=to_mini(neighbor),
             )

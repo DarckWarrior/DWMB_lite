@@ -111,6 +111,7 @@ async def test_collection_search_apply_links_existing_entities_and_is_idempotent
     assert len(collection_detail.media) == 1
     current_detail = await get_entity_detail(db_session, moana.id)
     assert {e.external_id for e in current_detail.external_ids if e.provider == "tmdb"} == {"movie:1"}
+    assert current_detail.meta.get("release_date") == "2016-11-23"
     assert any(
         relation.relation_type == "contains"
         and relation.direction == "in"

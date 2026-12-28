@@ -7,7 +7,7 @@
 1. **Всё — сущность.** Фильм, сериал, эпизод, клип, книга, аудиокнига, исполнитель, альбом, песня, персона, коллекция (шаблон `franchise`) хранятся в `entities`.
 2. **Одна основная категория.** `entities.category_id → categories.id` (`ON DELETE RESTRICT`: категорию с сущностями удалить нельзя).
 3. **Атрибуты — поля, а не рёбра.** Жанры, страны, длительность, номера сезонов и т. п. — `meta` (JSONB).
-4. **Связи — типизированный граф.** Направленные рёбра `entity_relations` с `relation_type`, `position`, `attributes` (JSONB).
+4. **Связи — типизированный граф.** Направленные рёбра `entity_relations` с `relation_type`, `position`, `watch_position` и `attributes` (JSONB).
 5. **Альтернативные названия и внешние ID** — отдельные таблицы; внешний ID глобально уникален для провайдера.
 6. **Нет истории версий.** Оценка одна на сущность; рецензий много; членство в списке одно на пару (список, сущность) с редактируемой датой.
 
@@ -86,7 +86,8 @@
 |---|---|
 | `from_entity_id`, `to_entity_id` | FK → entities `ON DELETE CASCADE` |
 | `relation_type` | text not null, index | код из `relation_types.code` (проверяется приложением) |
-| `position` | integer — порядок в иерархии (состав коллекции, трек) |
+| `position` | integer — исходный порядок в иерархии/составе (TMDB, трек, запасной порядок) |
+| `watch_position` | integer nullable — пользовательский порядок просмотра для ребра `contains` коллекции (`franchise → …`); при `NULL` используется `position`; при сохранении порядка просмотра перенумеровывается 1..N, новая связь добавляется в конец (`max + 1`) |
 | `attributes` | jsonb not null default `{}`: `season_number`, `episode_number`, `disc_number`, `track_number`, `duration_seconds`, `character` и др. |
 | `created_at` | timestamptz |
 
@@ -235,8 +236,8 @@
 
 - `contains` (сериал → эпизод): `{"season_number": int, "episode_number": int}`, `position` необязателен.
 - `contains` (альбом → песня): `{"disc_number": int, "track_number": int, "duration_seconds": int}`, `position` — запасной порядок.
-- `contains` (коллекция → произведение): `position` задаёт порядок в секции «Состав».
-- `contains` (коллекция → клип): `position` — порядок в составе коллекции.
+- `contains` (коллекция → произведение): `position` — исходный/запасной порядок, `watch_position` — пользовательский порядок просмотра; отображение по умолчанию сортируется по дате выхода (`meta.release_date`/`meta.air_date`, затем `year`; год трактуется как начало года, записи без даты — в конце, при равных датах — по `position` и `id`).
+- `contains` (коллекция → клип): `position` — исходный порядок, `watch_position` — порядок просмотра.
 - `member_of` (исполнитель → персона, состав группы): `{"roles": ["lead vocals", "guitar"], "begin": "1993-01-01", "end": null, "ended": false}` — роли из MusicBrainz (`attributes`), годы начала/окончания участия и флаг завершения (необязательны).
 - `clip` (`meta`): `genres` (список), `keywords` (список), `release_date` (`YYYY-MM-DD`), `duration_seconds` (int), `preview_url` (ссылка на видео iTunes).
 - `starring`: `{"character": "имя персонажа"}`.

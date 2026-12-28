@@ -1892,6 +1892,44 @@ main {
   padding: 0.7rem;
 }
 
+.composition-number {
+  min-width: 1.6rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.composition-handle {
+  cursor: grab;
+  user-select: none;
+  color: var(--muted);
+  letter-spacing: -0.15em;
+  padding: 0 0.15rem;
+}
+
+.composition-handle:active {
+  cursor: grabbing;
+}
+
+.composition-edit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.composition-row.is-dragging {
+  opacity: 0.55;
+  border-color: var(--accent);
+}
+
+.composition-row .related-main {
+  flex: 1 1 auto;
+}
+
+.composition-move-buttons {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+
 .relations-admin-list {
   display: flex;
   flex-direction: column;

@@ -526,6 +526,7 @@ class TmdbProvider(Provider):
                         ProviderExternalId("tmdb", f"movie:{part_id}", f"{TMDB_WEB_BASE}/movie/{part_id}")
                     ],
                     titles=titles,
+                    meta={"release_date": release_date} if release_date else {},
                     position=len(related) + 1,
                     image_url=_image_url(part.get("poster_path")),
                 )

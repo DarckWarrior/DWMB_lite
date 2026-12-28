@@ -211,6 +211,12 @@ class RelationUpdate(BaseModel):
     attributes: dict[str, Any] | None = None
 
 
+class CompositionOrderUpdate(BaseModel):
+    """Новый порядок просмотра состава коллекции (список ID связей contains)."""
+
+    relation_ids: list[int] = Field(min_length=1, max_length=1000)
+
+
 class RelationTypeCreate(BaseModel):
     code: str | None = Field(default=None, max_length=64)
     forward_label: str = Field(min_length=1, max_length=200)
@@ -258,6 +264,7 @@ class RelationRead(BaseModel):
     label: str
     direction: Literal["out", "in"]
     position: int | None = None
+    watch_position: int | None = None
     attributes: dict[str, Any] = Field(default_factory=dict)
     entity: EntityMini
 

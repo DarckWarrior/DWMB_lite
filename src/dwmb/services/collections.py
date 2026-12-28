@@ -38,7 +38,11 @@ from dwmb.providers.tmdb import TMDB_IMAGE_BASE, TMDB_WEB_BASE, TmdbProvider
 from dwmb.schemas import CollectionCandidate, CollectionSearchResponse
 from dwmb.services import relation_types as relation_types_service
 from dwmb.services.enrichment import apply_provider_item
-from dwmb.services.entities import find_existing_by_external_id, get_entity
+from dwmb.services.entities import (
+    append_collection_watch_position,
+    find_existing_by_external_id,
+    get_entity,
+)
 from dwmb.services.errors import DomainError, ValidationError
 from dwmb.services.search import refresh_search_document
 
@@ -519,16 +523,18 @@ async def collection_apply(
                         definitions,
                     ):
                         position = await _next_contains_position(session, collection_id)
-                        session.add(
-                            EntityRelation(
-                                from_entity_id=collection_id,
-                                to_entity_id=current.id,
-                                relation_type="contains",
-                                position=position,
-                                attributes={},
-                            )
+                        new_edge = EntityRelation(
+                            from_entity_id=collection_id,
+                            to_entity_id=current.id,
+                            relation_type="contains",
+                            position=position,
+                            attributes={},
                         )
+                        session.add(new_edge)
                         await session.flush()
+                        await append_collection_watch_position(
+                            session, new_edge, from_template=collection_entity.category.template
+                        )
                         await refresh_search_document(session, collection_id)
                         await refresh_search_document(session, current.id)
                         report["relations_created"] = int(report.get("relations_created") or 0) + 1
@@ -1077,16 +1083,16 @@ async def _link_entity_to_collection(
     )
     if existing_edge is None:
         position = await _next_contains_position(session, collection_id)
-        session.add(
-            EntityRelation(
-                from_entity_id=collection_id,
-                to_entity_id=entity.id,
-                relation_type="contains",
-                position=position,
-                attributes={},
-            )
+        new_edge = EntityRelation(
+            from_entity_id=collection_id,
+            to_entity_id=entity.id,
+            relation_type="contains",
+            position=position,
+            attributes={},
         )
+        session.add(new_edge)
         await session.flush()
+        await append_collection_watch_position(session, new_edge, from_template=COLLECTION_TEMPLATE)
         await refresh_search_document(session, collection_id)
         await refresh_search_document(session, entity.id)
     message = (
@@ -1413,14 +1419,17 @@ async def check_collections(
                     if existing_edge is not None:
                         continue
                     snapshot.max_position[collection_id] += 1
-                    session.add(
-                        EntityRelation(
-                            from_entity_id=collection_id,
-                            to_entity_id=entity.id,
-                            relation_type="contains",
-                            position=snapshot.max_position[collection_id],
-                            attributes={},
-                        )
+                    new_edge = EntityRelation(
+                        from_entity_id=collection_id,
+                        to_entity_id=entity.id,
+                        relation_type="contains",
+                        position=snapshot.max_position[collection_id],
+                        attributes={},
+                    )
+                    session.add(new_edge)
+                    await session.flush()
+                    await append_collection_watch_position(
+                        session, new_edge, from_template=COLLECTION_TEMPLATE
                     )
                     created_edges += 1
                     collection_refs.append(

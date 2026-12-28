@@ -536,6 +536,7 @@ def _rel_dict(rel: Any) -> dict[str, Any]:
         "label": rel.label,
         "direction": rel.direction,
         "position": rel.position,
+        "watch_position": getattr(rel, "watch_position", None),
         "attributes": attrs,
         "attributes_json": json.dumps(attrs, ensure_ascii=False) if attrs else "",
         "entity": rel.entity,
@@ -666,9 +667,68 @@ async def _duration_map(session: AsyncSession, song_ids: list[int]) -> dict[int,
 
 SPECIAL_RELATION_TEMPLATES = frozenset({"series", "franchise", "album", "artist", "audiobook"})
 HIDDEN_META_KEYS = frozenset({"preview_url", "preview_video_url", "imdb_id"})
+_RELEASE_DATE_RE = re.compile(r"^\s*(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?")
 
 
-async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[str, Any]:
+def _release_raw_value(meta: Any) -> Any:
+    if not isinstance(meta, dict):
+        return None
+    for key in ("release_date", "air_date", "first_publish_date"):
+        value = meta.get(key)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _release_date_parts(meta: Any, year: int | None) -> tuple[int, int, int] | None:
+    raw = _release_raw_value(meta)
+    if isinstance(raw, str):
+        match = _RELEASE_DATE_RE.match(raw)
+        if match:
+            parsed_year = int(match.group(1))
+            if 1 <= parsed_year <= 3000:
+                month = int(match.group(2)) if match.group(2) else 1
+                day = int(match.group(3)) if match.group(3) else 1
+                if not 1 <= month <= 12:
+                    month = 1
+                if not 1 <= day <= 31:
+                    day = 1
+                return parsed_year, month, day
+    if year is not None:
+        return int(year), 1, 1
+    return None
+
+
+def _release_date_label(meta: Any, year: int | None) -> str:
+    raw = _release_raw_value(meta)
+    if isinstance(raw, str):
+        match = _RELEASE_DATE_RE.match(raw)
+        if match:
+            parsed_year = int(match.group(1))
+            if 1 <= parsed_year <= 3000:
+                month = int(match.group(2)) if match.group(2) else 1
+                day = int(match.group(3)) if match.group(3) else 1
+                if not 1 <= month <= 12:
+                    month = 1
+                if not 1 <= day <= 31:
+                    day = 1
+                if match.group(3):
+                    return f"{day:02d}.{month:02d}.{parsed_year}"
+                if match.group(2):
+                    return f"{month:02d}.{parsed_year}"
+                return str(parsed_year)
+    if year is not None:
+        return str(year)
+    return ""
+
+
+async def _entity_card_context(
+    session: AsyncSession,
+    entity_id: int,
+    *,
+    composition_sort: str = "release",
+    edit_watch_order: bool = False,
+) -> dict[str, Any]:
     settings = get_settings()
     template = await session.scalar(
         select(Category.template)
@@ -677,6 +737,11 @@ async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[st
     )
     if template is None:
         raise NotFoundError(f"Сущность id={entity_id} не найдена")
+    if composition_sort not in {"release", "watch"}:
+        composition_sort = "release"
+    edit_watch_order = bool(edit_watch_order and template == "franchise")
+    if edit_watch_order:
+        composition_sort = "watch"
     detail = await entity_service.get_entity_detail(
         session, entity_id, include_relations=template in SPECIAL_RELATION_TEMPLATES
     )
@@ -743,11 +808,50 @@ async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[st
             if rel.relation_type == "contains" and rel.direction == "out":
                 consumed.add(rel.id)
                 contained.append(
-                    {"relation_id": rel.id, "entity": rel.entity, "position": rel.position, "extra": ""}
+                    {
+                        "relation_id": rel.id,
+                        "entity": rel.entity,
+                        "position": rel.position,
+                        "watch_position": rel.watch_position,
+                        "extra": "",
+                    }
                 )
-        contained.sort(
-            key=lambda row: (row["position"] if row["position"] is not None else 10**6, row["entity"].id)
-        )
+        release_meta: dict[int, tuple[tuple[int, int, int] | None, str]] = {}
+        if contained:
+            contained_ids = [int(row["entity"].id) for row in contained]
+            release_rows = (
+                await session.execute(
+                    select(Entity.id, Entity.year, Entity.meta).where(Entity.id.in_(contained_ids))
+                )
+            ).all()
+            for row_id, row_year, row_meta in release_rows:
+                release_meta[int(row_id)] = (
+                    _release_date_parts(row_meta, row_year),
+                    _release_date_label(row_meta, row_year),
+                )
+        for row in contained:
+            parts, label = release_meta.get(int(row["entity"].id), (None, ""))
+            row["release_parts"] = parts
+            row["release_label"] = label
+        if composition_sort == "watch":
+            contained.sort(
+                key=lambda row: (
+                    row["watch_position"]
+                    if row["watch_position"] is not None
+                    else (row["position"] if row["position"] is not None else 10**6),
+                    row["entity"].id,
+                )
+            )
+        else:
+            contained.sort(
+                key=lambda row: (
+                    (1, 0, 0, 0) if row["release_parts"] is None else (0, *row["release_parts"]),
+                    row["position"] if row["position"] is not None else 10**6,
+                    row["entity"].id,
+                )
+            )
+        for order_number, row in enumerate(contained, start=1):
+            row["order_number"] = order_number
     elif template == "album":
         raw_tracks: list[dict[str, Any]] = []
         for rel in relations:
@@ -894,6 +998,8 @@ async def _entity_card_context(session: AsyncSession, entity_id: int) -> dict[st
         "external_ratings": external_ratings,
         "episode_groups": episode_groups,
         "contained": contained,
+        "composition_sort": composition_sort,
+        "edit_watch_order": edit_watch_order,
         "tracks": tracks,
         "artist_albums": artist_albums,
         "artist_members": artist_members,
@@ -1343,8 +1449,17 @@ async def entity_edit_submit(
 async def entity_card(
     entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
 ) -> HTMLResponse:
+    sort_param = (request.query_params.get("sort") or "release").strip().lower()
+    if sort_param not in {"release", "watch"}:
+        sort_param = "release"
+    edit_order = (request.query_params.get("edit") or "").strip().lower() in {"1", "true", "yes"}
     try:
-        context = await _entity_card_context(session, entity_id)
+        context = await _entity_card_context(
+            session,
+            entity_id,
+            composition_sort=sort_param,
+            edit_watch_order=edit_order,
+        )
     except NotFoundError:
         return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
     return _render(request, "entity.html", context)
@@ -2260,6 +2375,25 @@ async def list_item_remove(
     except DomainError as exc:
         return _redirect(next_path, error=exc.detail)
     return _redirect(next_path, notice="Удалено из списка")
+
+
+@router.post("/entity/{entity_id}/composition/order")
+async def entity_composition_order(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    next_path = _clean_next(_safe_next(form.get("next"), f"/entity/{entity_id}?sort=watch"))
+    relation_ids: list[int] = []
+    try:
+        for raw in form.getlist("order"):
+            try:
+                relation_ids.append(int(str(raw)))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("Некорректный порядок просмотра") from exc
+        await entity_service.reorder_collection(session, entity_id, relation_ids)
+    except DomainError as exc:
+        return _redirect(next_path, error=exc.detail)
+    return _redirect(next_path, notice="Порядок просмотра сохранён")
 
 
 @router.post("/entity/{entity_id}/relations")

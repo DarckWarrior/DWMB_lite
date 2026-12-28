@@ -53,6 +53,7 @@ from dwmb.services import relation_types as relation_types_service
 from dwmb.services.entities import (
     _build_titles,
     _normalize_external_inputs,
+    append_collection_watch_position,
     create_entity,
     find_existing_by_external_id,
     get_entity,
@@ -875,16 +876,16 @@ async def _ensure_relation(
             existing.position = related.position
             existing.attributes = dict(related.attributes or {})
         return "existing"
-    session.add(
-        EntityRelation(
-            from_entity_id=from_entity.id,
-            to_entity_id=to_entity.id,
-            relation_type=related.relation_type,
-            position=related.position,
-            attributes=dict(related.attributes or {}),
-        )
+    new_relation = EntityRelation(
+        from_entity_id=from_entity.id,
+        to_entity_id=to_entity.id,
+        relation_type=related.relation_type,
+        position=related.position,
+        attributes=dict(related.attributes or {}),
     )
+    session.add(new_relation)
     await session.flush()
+    await append_collection_watch_position(session, new_relation, from_template=from_entity.category.template)
     return "created"
 
 

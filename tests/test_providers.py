@@ -988,6 +988,7 @@ async def test_tmdb_collection_franchise_and_artist_releases(
             ("Моана", "movie", "contains"),
             ("Моана 2", "movie", "contains"),
         ]
+        assert [r.meta.get("release_date") for r in payload.related] == ["2016-11-23", "2024-11-27"]
         assert [r.position for r in payload.related] == [1, 2]
         assert all(r.image_url for r in payload.related)
 

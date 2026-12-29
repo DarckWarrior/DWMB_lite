@@ -27,11 +27,12 @@ from dwmb.services.enrichment import apply_provider_item
 from dwmb.services.errors import DomainError
 
 REFRESH_SCOPES = ("posters", "relations", "tags")
-REFRESH_TAGS_TEMPLATES = frozenset({"movie", "series", "clip", "book", "artist", "album", "song"})
-REFRESH_TAGS_KEYWORD_TEMPLATES = frozenset({"movie", "series", "book", "artist", "album", "song"})
+REFRESH_TAGS_TEMPLATES = frozenset({"movie", "series", "season", "clip", "book", "artist", "album", "song"})
+REFRESH_TAGS_KEYWORD_TEMPLATES = frozenset({"movie", "series", "season", "book", "artist", "album", "song"})
 REFRESH_TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
     "movie": ("tmdb", "anilist"),
     "series": ("tmdb", "anilist"),
+    "season": ("tmdb", "anilist"),
     "episode": ("tmdb",),
     "franchise": ("tmdb",),
     "clip": ("itunes", "anilist", "tmdb"),
@@ -96,7 +97,7 @@ def _provider_order(
     settings: Settings,
 ) -> list[str]:
     providers = _providers_for_template(template, settings)
-    if category_slug not in {"anime-film", "anime-series", "clip"}:
+    if category_slug not in {"anime-film", "anime-series", "anime-season", "clip"}:
         return [name for name in providers if name != "anilist"]
     if "anilist" in providers and not _has_cyrillic(title):
         return ["anilist", *[name for name in providers if name != "anilist"]]
@@ -163,6 +164,8 @@ def _template_compatible(target_template: str, candidate: ProviderCandidate) -> 
         return candidate_template in {"movie", "series"}
     if target_template in {"movie", "series"}:
         return candidate_template == target_template
+    if target_template == "season":
+        return candidate_template in {None, "season"}
     if target_template == "clip":
         return candidate_template in {"clip", "movie", "series"}
     if target_template == "book":

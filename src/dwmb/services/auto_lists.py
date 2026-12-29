@@ -20,8 +20,8 @@ AUTO_LIST_DEFS: dict[str, SystemListSeed] = {item.code: item for item in AUTO_LI
 
 # Те же шаблоны, для которых имеет смысл проверять жанры/ключевые слова
 # (см. refresh_missing, scope=tags).
-_TAGS_TEMPLATES = ("movie", "series", "clip", "book", "artist", "album", "song")
-_KEYWORD_TEMPLATES = ("movie", "series", "book", "artist", "album", "song")
+_TAGS_TEMPLATES = ("movie", "series", "season", "clip", "book", "artist", "album", "song")
+_KEYWORD_TEMPLATES = ("movie", "series", "season", "book", "artist", "album", "song")
 
 
 def is_auto_list_code(code: str | None) -> bool:

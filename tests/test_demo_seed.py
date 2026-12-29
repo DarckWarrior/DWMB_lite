@@ -35,7 +35,7 @@ async def test_demo_seed_populates_all_categories_and_is_idempotent(db_session: 
         )
     ).all()
     category_counts = {str(slug): int(count) for slug, count in category_rows}
-    assert len(category_counts) == 18
+    assert len(category_counts) == 20
     assert all(count >= 2 for count in category_counts.values()), category_counts
 
     entity_count = int(await db_session.scalar(select(func.count(Entity.id))) or 0)

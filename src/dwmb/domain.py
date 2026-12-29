@@ -31,6 +31,8 @@ SEARCH_GROUPS: dict[str, dict[str, Any]] = {
     },
     "anime-films": {"label": "Аниме-фильмы", "categories": ("anime-film",), "section": "video"},
     "anime-series": {"label": "Аниме-сериалы", "categories": ("anime-series",), "section": "video"},
+    "seasons": {"label": "Сезоны", "categories": ("season",), "section": "video"},
+    "anime-seasons": {"label": "Сезоны аниме", "categories": ("anime-season",), "section": "video"},
     "video-clips": {"label": "Видео-Клип", "categories": ("clip",), "section": "video"},
     "amv": {"label": "AMV", "categories": ("amv",), "section": "video"},
     "cartoon-clips": {
@@ -58,6 +60,7 @@ class TemplateDef:
 TEMPLATES: tuple[TemplateDef, ...] = (
     TemplateDef("movie", "Фильм", "video"),
     TemplateDef("series", "Сериал", "video"),
+    TemplateDef("season", "Сезон", "video"),
     TemplateDef("episode", "Эпизод", "video"),
     TemplateDef("clip", "Видео-Клип", "video"),
     TemplateDef("book", "Книга", "books"),
@@ -73,9 +76,9 @@ TEMPLATE_CODES: frozenset[str] = frozenset(TEMPLATE_LABELS)
 TEMPLATE_SECTIONS: dict[str, str] = {t.code: t.section or "other" for t in TEMPLATES}
 
 WORK_TEMPLATES: frozenset[str] = frozenset(
-    {"movie", "series", "episode", "clip", "book", "audiobook", "song"}
+    {"movie", "series", "season", "episode", "clip", "book", "audiobook", "song"}
 )
-VIDEO_TEMPLATES: frozenset[str] = frozenset({"movie", "series", "episode", "clip"})
+VIDEO_TEMPLATES: frozenset[str] = frozenset({"movie", "series", "season", "episode", "clip"})
 BOOK_TEMPLATES: frozenset[str] = frozenset({"book", "audiobook"})
 MUSIC_TEMPLATES: frozenset[str] = frozenset({"artist", "album", "song"})
 
@@ -96,6 +99,8 @@ DEFAULT_CATEGORIES: tuple[CategorySeed, ...] = (
     CategorySeed("cartoon-series", "Мультсериал", "video", "series"),
     CategorySeed("anime-film", "Аниме-фильм", "video", "movie"),
     CategorySeed("anime-series", "Аниме-сериал", "video", "series"),
+    CategorySeed("season", "Сезон", "video", "season"),
+    CategorySeed("anime-season", "Сезон аниме", "video", "season"),
     CategorySeed("episode", "Эпизод", "video", "episode"),
     CategorySeed("clip", "Видео-Клип", "video", "clip"),
     CategorySeed("amv", "AMV", "video", "clip"),
@@ -133,7 +138,9 @@ CONTAINS_ALLOWED_PAIRS: frozenset[tuple[str, str]] = frozenset(
         ("franchise", "book"),
         ("franchise", "audiobook"),
         ("franchise", "episode"),
+        ("series", "season"),
         ("series", "episode"),
+        ("season", "episode"),
         ("album", "song"),
     }
 )
@@ -151,11 +158,23 @@ RELATION_TYPES: dict[str, RelationTypeDef] = {
         "содержит",
         "входит в",
         hierarchical=True,
-        allowed_from=frozenset({"franchise", "series", "album"}),
+        allowed_from=frozenset({"franchise", "series", "season", "album"}),
         allowed_to=frozenset(
-            {"franchise", "movie", "series", "clip", "book", "audiobook", "episode", "song"}
+            {
+                "franchise",
+                "movie",
+                "series",
+                "season",
+                "clip",
+                "book",
+                "audiobook",
+                "episode",
+                "song",
+            }
         ),
-        description="Иерархия: коллекция → произведения, сериал → эпизоды, альбом → песни",
+        description=(
+            "Иерархия: коллекция → произведения, сериал → сезоны и эпизоды, сезон → эпизоды, альбом → песни"
+        ),
         allowed_pairs=CONTAINS_ALLOWED_PAIRS,
         sort_order=1,
     ),
@@ -460,6 +479,15 @@ TEMPLATE_FIELDS: dict[str, tuple[TemplateField, ...]] = {
         TemplateField("status", "Статус"),
         TemplateField("network", "Телеканал / платформа"),
         TemplateField("runtime_minutes", "Длительность серии, мин", "number"),
+    ),
+    "season": (
+        TemplateField("genres", "Жанры", "list"),
+        TemplateField("keywords", "Ключевые слова", "list"),
+        TemplateField("season_number", "Номер сезона", "number"),
+        TemplateField("episodes_count", "Эпизодов", "number"),
+        TemplateField("air_date", "Дата эфира"),
+        TemplateField("release_date", "Дата выхода"),
+        TemplateField("runtime_minutes", "Длительность, мин", "number"),
     ),
     "episode": (
         TemplateField("season_number", "Сезон", "number"),

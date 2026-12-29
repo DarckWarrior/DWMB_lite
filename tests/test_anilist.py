@@ -164,6 +164,23 @@ async def test_anilist_provider_search_and_fetch() -> None:
         assert all(cover.external_id == "anilist:21224" for cover in covers)
 
 
+async def test_anilist_provider_season_template() -> None:
+    settings = get_settings()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_anilist_handler)) as http_client:
+        provider = AniListProvider(settings, http_client)
+        candidates = await provider.search("Kowabon", template="season", limit=5)
+        assert len(candidates) == 1
+        assert candidates[0].external_id == "anilist:21224"
+        assert candidates[0].template == "season"
+        payload = await provider.fetch("anilist:21224", template="season")
+        assert payload.template == "season"
+        assert payload.meta["episodes_count"] == 13
+        relations = {(rel.relation_type, rel.title) for rel in payload.related}
+        assert ("directed_by", "Режиссёр AniList") in relations
+        assert ("written_by", "Сценарист AniList") in relations
+        assert ("starring", "Сэйю AniList") in relations
+
+
 async def test_refresh_falls_back_to_anilist_with_exact_year(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

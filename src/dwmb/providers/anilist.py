@@ -210,7 +210,7 @@ class AniListProvider(Provider):
     async def search(
         self, query: str, *, template: str | None = None, limit: int = 10
     ) -> list[ProviderCandidate]:
-        if template not in (None, "movie", "series", "clip"):
+        if template not in (None, "movie", "series", "season", "clip"):
             return []
         text = (query or "").strip()
         if not text:
@@ -248,7 +248,7 @@ class AniListProvider(Provider):
                     year=_start_year(item),
                     image_url=image_url,
                     source_url=site_url,
-                    template=_format_template(item.get("format")),
+                    template="season" if template == "season" else _format_template(item.get("format")),
                     score=float(item.get("popularity") or 0.0),
                     raw={
                         "anilist_format": item.get("format"),
@@ -420,7 +420,7 @@ class AniListProvider(Provider):
         return ProviderPayload(
             provider=self.name,
             external_id=f"anilist:{anime_id}",
-            template=_format_template(media.get("format")),
+            template="season" if template == "season" else _format_template(media.get("format")),
             title=title,
             description=description,
             year=year,

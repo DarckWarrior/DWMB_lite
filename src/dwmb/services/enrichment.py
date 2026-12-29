@@ -73,6 +73,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_CATEGORY_BY_TEMPLATE: dict[str, str] = {
     "movie": "film",
     "series": "series",
+    "season": "season",
     "episode": "episode",
     "book": "book",
     "audiobook": "audiobook",
@@ -83,6 +84,16 @@ DEFAULT_CATEGORY_BY_TEMPLATE: dict[str, str] = {
     "franchise": "franchise",
     "clip": "clip",
 }
+
+
+def _default_category_for_payload(payload: ProviderPayload) -> str:
+    if payload.template == "season" and payload.provider == "anilist":
+        return "anime-season"
+    slug = DEFAULT_CATEGORY_BY_TEMPLATE.get(payload.template)
+    if slug is None:
+        raise DomainError(f"Нет категории по умолчанию для шаблона {payload.template}")
+    return slug
+
 
 _LATER_YEAR_TOLERANCE = 1
 
@@ -677,7 +688,7 @@ async def _clear_replaced_relations(
     # Структурные цепочки series→episodes и album→треки — ручные/пользовательские
     # иерархии, их валидные связи при замене сохраняем. Провайдерские contains
     # (например, коллекция→части франшизы) считаются managed и заменяются.
-    structural_templates = frozenset({"series", "album"})
+    structural_templates = frozenset({"series", "season", "album"})
     managed_contains = (
         "contains" in payload_relation_types
         and old_template not in structural_templates
@@ -1263,9 +1274,7 @@ async def apply_provider_item(
             elif payload.template == existing_target.category.template:
                 replace_category = existing_target.category
             else:
-                slug = DEFAULT_CATEGORY_BY_TEMPLATE.get(payload.template)
-                if slug is None:
-                    raise DomainError(f"Нет категории по умолчанию для шаблона {payload.template}")
+                slug = _default_category_for_payload(payload)
                 replace_category = await resolve_category(session, None, slug)
 
         relation_definitions = await relation_types_service.get_relation_type_map(session)
@@ -1274,9 +1283,7 @@ async def apply_provider_item(
         if target is None:
             new_category = explicit_category
             if new_category is None:
-                slug = DEFAULT_CATEGORY_BY_TEMPLATE.get(payload.template)
-                if slug is None:
-                    raise DomainError(f"Нет категории по умолчанию для шаблона {payload.template}")
+                slug = _default_category_for_payload(payload)
                 new_category = await resolve_category(session, None, slug)
             create_data = EntityCreate(
                 category_id=new_category.id,
@@ -1885,6 +1892,180 @@ async def resolve_import(
     return {"items": items_result}
 
 
+async def _find_parent_series(session: AsyncSession, season_id: int) -> Entity | None:
+    series_id = await session.scalar(
+        select(EntityRelation.from_entity_id)
+        .join(Entity, Entity.id == EntityRelation.from_entity_id)
+        .join(Category, Category.id == Entity.category_id)
+        .where(
+            EntityRelation.to_entity_id == season_id,
+            EntityRelation.relation_type == "contains",
+            Category.template == "series",
+        )
+        .order_by(EntityRelation.id)
+        .limit(1)
+    )
+    if series_id is None:
+        return None
+    return await get_entity(session, int(series_id))
+
+
+async def _find_series_season_entity(
+    session: AsyncSession, series_id: int, season_number: int
+) -> Entity | None:
+    rows = (
+        (
+            await session.execute(
+                select(Entity)
+                .join(EntityRelation, EntityRelation.to_entity_id == Entity.id)
+                .join(Category, Category.id == Entity.category_id)
+                .where(
+                    EntityRelation.from_entity_id == series_id,
+                    EntityRelation.relation_type == "contains",
+                    Category.template == "season",
+                )
+                .order_by(EntityRelation.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        value = (row.meta or {}).get("season_number")
+        if value is not None and str(value) == str(season_number):
+            return await get_entity(session, int(row.id))
+    return None
+
+
+async def _ensure_contains_edge(
+    session: AsyncSession,
+    from_entity_id: int,
+    to_entity_id: int,
+    *,
+    position: int | None,
+    attributes: dict[str, Any] | None = None,
+) -> bool:
+    existing = await session.scalar(
+        select(EntityRelation.id).where(
+            EntityRelation.from_entity_id == from_entity_id,
+            EntityRelation.to_entity_id == to_entity_id,
+            EntityRelation.relation_type == "contains",
+        )
+    )
+    if existing is not None:
+        return False
+    session.add(
+        EntityRelation(
+            from_entity_id=from_entity_id,
+            to_entity_id=to_entity_id,
+            relation_type="contains",
+            position=position,
+            attributes=dict(attributes or {}),
+        )
+    )
+    await session.flush()
+    return True
+
+
+def _tmdb_tv_ref(value: str) -> str | None:
+    raw = value.strip()
+    if raw.isdigit():
+        return f"tv:{raw}"
+    if raw.startswith("tv:") and raw[3:].isdigit():
+        return raw
+    if raw.startswith("season:"):
+        parts = raw.split(":")
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            return f"tv:{parts[1]}"
+    return None
+
+
+def _tmdb_season_number(value: str) -> int | None:
+    raw = value.strip()
+    if raw.startswith("season:"):
+        parts = raw.split(":")
+        if len(parts) == 3 and parts[2].isdigit():
+            return int(parts[2])
+    return None
+
+
+async def _upsert_season_entity(
+    session: AsyncSession,
+    payload: ProviderPayload,
+    *,
+    category_slug: str,
+    existing: Entity | None,
+    relation_definitions: dict[str, RelationTypeDef],
+    warnings: list[str],
+) -> tuple[Entity, bool]:
+    if existing is None:
+        category = await resolve_category(session, None, category_slug)
+        created_entity = await create_entity(
+            session,
+            EntityCreate(
+                category_id=category.id,
+                title=payload.title,
+                description=payload.description,
+                year=payload.year,
+                poster_url=payload.poster_url,
+                meta=dict(payload.meta or {}),
+                titles=[
+                    TitleInput(title=t.title, language_code=t.language_code, title_type=t.title_type)
+                    for t in payload.titles
+                    if t.title and t.title.strip().casefold() != payload.title.strip().casefold()
+                ],
+                external_ids=_payload_external_inputs(payload),
+            ),
+            commit=False,
+            check_duplicates=False,
+        )
+        target = await get_entity(session, created_entity.id)
+        created = True
+    else:
+        target = existing
+        changed = False
+        if payload.description and not target.description:
+            target.description = payload.description
+            changed = True
+        if payload.year is not None and target.year is None:
+            target.year = payload.year
+            changed = True
+        if payload.poster_url and not target.poster_url:
+            target.poster_url = payload.poster_url
+            changed = True
+        if payload.meta:
+            meta = dict(target.meta or {})
+            if _merge_meta(meta, payload.meta, overwrite=False):
+                target.meta = meta
+                changed = True
+        if changed:
+            await session.flush()
+        await _add_missing_titles(
+            session,
+            target,
+            [(t.title, t.language_code, t.title_type) for t in payload.titles],
+        )
+        await _add_missing_external_ids(session, target, _payload_external_inputs(payload), warnings)
+        created = False
+    for related in payload.related:
+        try:
+            related_entity, _ = await find_or_create_related(session, related)
+        except DomainError as exc:
+            warnings.append(f"Связанная сущность «{related.title}» пропущена: {exc.detail}")
+            continue
+        await _ensure_relation(
+            session,
+            target,
+            related_entity,
+            related,
+            overwrite=True,
+            relation_definitions=relation_definitions,
+        )
+    await session.flush()
+    await refresh_search_document(session, target.id)
+    return target, created
+
+
 async def load_series_episodes(
     session: AsyncSession,
     settings: Settings,
@@ -1893,25 +2074,67 @@ async def load_series_episodes(
     season_numbers: list[int] | None = None,
     download_media: bool = False,
 ) -> dict[str, Any]:
-    series = await get_entity(session, entity_id)
-    if series.category.template != "series":
-        raise DomainError("Эпизоды можно загружать только для сущности с шаблоном «Сериал»")
-    tmdb_ext = await session.scalar(
+    entity = await get_entity(session, entity_id)
+    template = entity.category.template
+    if template not in {"series", "season"}:
+        raise DomainError("Эпизоды можно загружать только для сериала или сезона")
+    parent_series: Entity | None = None
+    season_entity_target: Entity | None = None
+    entity_tmdb_ext = await session.scalar(
         select(ExternalId).where(ExternalId.entity_id == entity_id, ExternalId.provider == "tmdb")
     )
-    if tmdb_ext is None:
-        raise DomainError("У сериала нет внешнего ID TMDB")
+    if template == "series":
+        parent_series = entity
+        if entity_tmdb_ext is None or _tmdb_tv_ref(entity_tmdb_ext.external_id) is None:
+            raise DomainError("У сериала нет внешнего ID TMDB")
+        tmdb_tv_id = _tmdb_tv_ref(entity_tmdb_ext.external_id)
+        assert tmdb_tv_id is not None
+        seasons = list(season_numbers or [])
+        if not seasons:
+            season_count = entity.meta.get("seasons_count") if entity.meta else None
+            if not isinstance(season_count, int) or season_count <= 0:
+                raise DomainError("Укажите номера сезонов явно (season_numbers)")
+            seasons = list(range(1, min(season_count, 30) + 1))
+        own_season_number: int | None = None
+    else:
+        season_entity_target = entity
+        parent_series = await _find_parent_series(session, entity.id)
+        parent_ext = None
+        if parent_series is not None:
+            parent_ext = await session.scalar(
+                select(ExternalId).where(
+                    ExternalId.entity_id == parent_series.id,
+                    ExternalId.provider == "tmdb",
+                )
+            )
+        tmdb_tv_id = None
+        if parent_ext is not None:
+            tmdb_tv_id = _tmdb_tv_ref(parent_ext.external_id)
+        if tmdb_tv_id is None and entity_tmdb_ext is not None:
+            tmdb_tv_id = _tmdb_tv_ref(entity_tmdb_ext.external_id)
+        if tmdb_tv_id is None:
+            raise DomainError("У сезона или его сериала нет внешнего ID TMDB")
+        own_season_number = None
+        if entity.meta and entity.meta.get("season_number") is not None:
+            try:
+                own_season_number = int(entity.meta["season_number"])
+            except (TypeError, ValueError):
+                own_season_number = None
+        if own_season_number is None and entity_tmdb_ext is not None:
+            own_season_number = _tmdb_season_number(entity_tmdb_ext.external_id)
+        if own_season_number is None and season_numbers and len(season_numbers) == 1:
+            own_season_number = int(season_numbers[0])
+        if own_season_number is None:
+            raise DomainError("У сезона не указан номер сезона")
+        seasons = [own_season_number]
     if not settings.tmdb_api_key.strip():
         raise DomainError("TMDB_API_KEY не задан")
-    seasons = list(season_numbers or [])
-    if not seasons:
-        season_count = series.meta.get("seasons_count") if series.meta else None
-        if not isinstance(season_count, int) or season_count <= 0:
-            raise DomainError("Укажите номера сезонов явно (season_numbers)")
-        seasons = list(range(1, min(season_count, 30) + 1))
     report: dict[str, Any] = {
         "entity_id": entity_id,
+        "series_id": parent_series.id if parent_series is not None else None,
         "seasons": seasons,
+        "seasons_created": 0,
+        "seasons_existing": 0,
         "created": 0,
         "existing": 0,
         "episodes": [],
@@ -1922,12 +2145,62 @@ async def load_series_episodes(
         if not provider.is_configured():
             raise DomainError("TMDB_API_KEY не задан")
         episode_category = await resolve_category(session, None, "episode")
+        relation_definitions = await relation_types_service.get_relation_type_map(session)
         for season_number in seasons:
             try:
-                _, _, payloads = await provider.fetch_tv_season(tmdb_ext.external_id, season_number)
+                season_payload, payloads = await provider.fetch_tv_season_bundle(tmdb_tv_id, season_number)
             except ProviderError as exc:
                 report["warnings"].append(str(exc))
                 continue
+            season_entity: Entity | None = season_entity_target
+            if season_entity is None:
+                season_entity = await find_existing_by_external_id(
+                    session, "tmdb", season_payload.external_id
+                )
+            if season_entity is None and parent_series is not None:
+                season_entity = await _find_series_season_entity(session, parent_series.id, season_number)
+            if season_entity is None:
+                season_category_slug = (
+                    "anime-season"
+                    if parent_series is not None and parent_series.category.slug == "anime-series"
+                    else "season"
+                )
+            else:
+                season_category_slug = season_entity.category.slug
+            season_entity, season_created = await _upsert_season_entity(
+                session,
+                season_payload,
+                category_slug=season_category_slug,
+                existing=season_entity,
+                relation_definitions=relation_definitions,
+                warnings=report["warnings"],
+            )
+            if season_created:
+                report["seasons_created"] += 1
+            else:
+                report["seasons_existing"] += 1
+            if (
+                download_media
+                and season_payload.image_url
+                and await existing_asset(session, season_entity.id, "poster") is None
+            ):
+                _, warn = await fetch_and_store_image(
+                    session,
+                    season_entity,
+                    client,
+                    season_payload.image_url,
+                    provider="tmdb",
+                )
+                if warn:
+                    report["warnings"].append(warn)
+            if parent_series is not None:
+                await _ensure_contains_edge(
+                    session,
+                    parent_series.id,
+                    season_entity.id,
+                    position=season_number,
+                    attributes={"season_number": season_number},
+                )
             for payload in payloads:
                 existing = await find_existing_by_external_id(session, "tmdb", payload.external_id)
                 if existing is not None:
@@ -1966,27 +2239,29 @@ async def load_series_episodes(
                         if warn:
                             report["warnings"].append(warn)
                 season_no = payload.meta.get("season_number", season_number)
-                episode_no = payload.meta.get("episode_number", 0)
-                edge_exists = await session.scalar(
-                    select(EntityRelation.id).where(
-                        EntityRelation.from_entity_id == series.id,
-                        EntityRelation.to_entity_id == ep_entity.id,
-                        EntityRelation.relation_type == "contains",
-                    )
+                episode_no = int(payload.meta.get("episode_number", 0) or 0)
+                await _ensure_contains_edge(
+                    session,
+                    season_entity.id,
+                    ep_entity.id,
+                    position=episode_no or None,
+                    attributes={
+                        "season_number": int(season_no),
+                        "episode_number": episode_no,
+                    },
                 )
-                if edge_exists is None:
-                    session.add(
-                        EntityRelation(
-                            from_entity_id=series.id,
-                            to_entity_id=ep_entity.id,
-                            relation_type="contains",
-                            position=int(season_no) * 1000 + int(episode_no),
-                            attributes={"season_number": int(season_no), "episode_number": int(episode_no)},
+                if parent_series is not None:
+                    await session.execute(
+                        delete(EntityRelation).where(
+                            EntityRelation.from_entity_id == parent_series.id,
+                            EntityRelation.to_entity_id == ep_entity.id,
+                            EntityRelation.relation_type == "contains",
                         )
                     )
-                    await session.flush()
+            await refresh_search_document(session, season_entity.id)
             await session.commit()
-        await refresh_search_document(session, series.id)
+        if parent_series is not None:
+            await refresh_search_document(session, parent_series.id)
         await session.commit()
     return report
 

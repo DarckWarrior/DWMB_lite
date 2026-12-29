@@ -67,6 +67,9 @@ class TmdbProvider(Provider):
             raise ProviderError("TMDB: не задан TMDB_API_KEY в .env")
         if template == "franchise":
             return await self._search_collections(query, limit)
+        if template == "season":
+            # У TMDB нет поиска сезонов: сезон привязывается по составному ID season:{tv}:{n}.
+            return []
         kinds: list[str]
         if template in _SERIES_TEMPLATES:
             kinds = ["tv"]
@@ -166,6 +169,9 @@ class TmdbProvider(Provider):
             return await self._fetch_collection(raw_id)
         if kind == "movie":
             return await self._fetch_movie(raw_id)
+        if kind == "season":
+            raw_tv_id, season_part = raw_id.split(":", 1)
+            return (await self.fetch_tv_season_bundle(f"tv:{raw_tv_id}", int(season_part)))[0]
         return await self._fetch_tv(raw_id)
 
     async def cover_images(self, external_id: str, *, template: str | None = None) -> list[ProviderCover]:
@@ -210,7 +216,11 @@ class TmdbProvider(Provider):
 
         add(payload.poster_url, source="TMDB · основной постер")
         try:
-            data = await self._request(f"/{kind}/{raw_id}/images")
+            if kind == "season":
+                tv_id, season_number = raw_id.split(":", 1)
+                data = await self._request(f"/tv/{tv_id}/season/{season_number}/images")
+            else:
+                data = await self._request(f"/{kind}/{raw_id}/images")
         except ProviderError:
             data = {}
         posters = data.get("posters") if isinstance(data, dict) else None
@@ -326,11 +336,15 @@ class TmdbProvider(Provider):
     def _parse_id(self, external_id: str, template: str | None) -> tuple[str, str]:
         value = external_id.strip()
         if ":" in value:
-            prefix, rest = value.split(":", 1)
-            if prefix in {"movie", "tv", "collection"} and rest.isdigit():
-                return prefix, rest
+            parts = value.split(":")
+            if len(parts) == 2 and parts[0] in {"movie", "tv", "collection"} and parts[1].isdigit():
+                return parts[0], parts[1]
+            if len(parts) == 3 and parts[0] == "season" and parts[1].isdigit() and parts[2].isdigit():
+                return "season", f"{parts[1]}:{parts[2]}"
         if not value.isdigit():
-            raise ProviderError("TMDB: ожидается ID вида movie:123, tv:456 или collection:789")
+            raise ProviderError("TMDB: ожидается ID вида movie:123, tv:456, collection:789 или season:456:1")
+        if template == "season":
+            raise ProviderError("TMDB: для сезона ожидается ID вида season:tv_id:season_number")
         if template in _SERIES_TEMPLATES:
             return "tv", value
         if template == "franchise":
@@ -606,11 +620,66 @@ class TmdbProvider(Provider):
             add_person(member, "starring", attrs, position=index + 1)
         return related
 
-    async def fetch_tv_season(self, tv_id: str, season_number: int) -> tuple[str, int, list[ProviderPayload]]:
-        kind, raw_tv_id = self._parse_id(tv_id, "series")
-        if kind != "tv":
-            raise ProviderError("TMDB: эпизоды можно загружать только для сериала (tv:ID)")
-        data = await self._request(f"/tv/{raw_tv_id}/season/{season_number}", params={"language": "ru-RU"})
+    async def _fetch_season_data(self, raw_tv_id: str, season_number: int) -> dict[str, Any]:
+        return await self._request(
+            f"/tv/{raw_tv_id}/season/{season_number}",
+            params={
+                "language": "ru-RU",
+                "append_to_response": "credits,external_ids,images",
+            },
+        )
+
+    def _season_payload(
+        self,
+        raw_tv_id: str,
+        season_number: int,
+        data: dict[str, Any],
+    ) -> ProviderPayload:
+        air_date = data.get("air_date") or None
+        episodes = data.get("episodes") or []
+        runtimes = [
+            int(item["runtime"])
+            for item in episodes
+            if isinstance(item, dict) and isinstance(item.get("runtime"), int) and item["runtime"] > 0
+        ]
+        title = (data.get("name") or "").strip() or f"Сезон {season_number}"
+        meta: dict[str, Any] = {
+            "season_number": int(season_number),
+            "episodes_count": len(episodes) if episodes else None,
+            "air_date": air_date,
+            "runtime_minutes": runtimes[0] if runtimes else None,
+            "tmdb_rating": data.get("vote_average"),
+            "tmdb_votes": data.get("vote_count"),
+        }
+        if data.get("vote_average"):
+            meta["external_ratings"] = [
+                f"TMDB: {float(data['vote_average']):.1f}/10 ({int(data.get('vote_count') or 0)} голосов)"
+            ]
+        meta = {key: value for key, value in meta.items() if value not in (None, "", [])}
+        related = self._credits_to_relations(data.get("credits") or {})
+        return ProviderPayload(
+            provider=self.name,
+            external_id=f"season:{raw_tv_id}:{season_number}",
+            template="season",
+            title=title,
+            description=(data.get("overview") or "").strip() or None,
+            year=safe_year(air_date),
+            poster_url=_image_url(data.get("poster_path")),
+            image_url=_image_url(data.get("poster_path")),
+            meta=meta,
+            external_ids=[
+                ProviderExternalId(
+                    "tmdb",
+                    f"season:{raw_tv_id}:{season_number}",
+                    f"{TMDB_WEB_BASE}/tv/{raw_tv_id}/season/{season_number}",
+                )
+            ],
+            related=related,
+            raw=data,
+        )
+
+    @staticmethod
+    def _episode_payloads(raw_tv_id: str, season_number: int, data: dict[str, Any]) -> list[ProviderPayload]:
         episodes: list[ProviderPayload] = []
         for item in data.get("episodes") or []:
             number = item.get("episode_number")
@@ -626,7 +695,7 @@ class TmdbProvider(Provider):
             meta = {k: v for k, v in meta.items() if v is not None}
             episodes.append(
                 ProviderPayload(
-                    provider=self.name,
+                    provider="tmdb",
                     external_id=f"episode:{raw_tv_id}:{season_number}:{number}",
                     template="episode",
                     title=item.get("name") or f"Эпизод {number}",
@@ -641,4 +710,24 @@ class TmdbProvider(Provider):
                     raw=item,
                 )
             )
-        return kind, season_number, episodes
+        return episodes
+
+    async def fetch_tv_season_bundle(
+        self, tv_id: str, season_number: int
+    ) -> tuple[ProviderPayload, list[ProviderPayload]]:
+        """Возвращает payload сезона (с кредитами/внешними ID/обложками) и список эпизодов."""
+        kind, raw_tv_id = self._parse_id(tv_id, "series")
+        if kind != "tv":
+            raise ProviderError("TMDB: эпизоды можно загружать только для сериала (tv:ID)")
+        data = await self._fetch_season_data(raw_tv_id, season_number)
+        return (
+            self._season_payload(raw_tv_id, season_number, data),
+            self._episode_payloads(raw_tv_id, season_number, data),
+        )
+
+    async def fetch_tv_season(self, tv_id: str, season_number: int) -> tuple[str, int, list[ProviderPayload]]:
+        kind, raw_tv_id = self._parse_id(tv_id, "series")
+        if kind != "tv":
+            raise ProviderError("TMDB: эпизоды можно загружать только для сериала (tv:ID)")
+        data = await self._fetch_season_data(raw_tv_id, season_number)
+        return kind, season_number, self._episode_payloads(raw_tv_id, season_number, data)

@@ -273,6 +273,26 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
             return _json(
                 {
                     "name": "Сезон 1",
+                    "overview": "Первый сезон.",
+                    "air_date": "2008-01-20",
+                    "poster_path": "/season1.jpg",
+                    "credits": {
+                        "crew": [
+                            {
+                                "id": 66633,
+                                "name": "Винс Гиллиган",
+                                "department": "Writing",
+                                "job": "Writer",
+                            }
+                        ],
+                        "cast": [
+                            {
+                                "id": 17419,
+                                "name": "Брайан Крэнстон",
+                                "character": "Уолтер Уайт",
+                            }
+                        ],
+                    },
                     "episodes": [
                         {
                             "episode_number": 1,
@@ -876,6 +896,33 @@ async def test_tmdb_provider_mapping() -> None:
         assert [ep.external_id for ep in episodes] == ["episode:1396:1:1", "episode:1396:1:2"]
         assert episodes[0].meta["season_number"] == 1
         assert episodes[0].title == "Пилот"
+
+        season_payload, bundle_episodes = await provider.fetch_tv_season_bundle("tv:1396", 1)
+        assert [ep.external_id for ep in bundle_episodes] == [
+            "episode:1396:1:1",
+            "episode:1396:1:2",
+        ]
+        assert season_payload.template == "season"
+        assert season_payload.external_id == "season:1396:1"
+        assert season_payload.title == "Сезон 1"
+        assert season_payload.description == "Первый сезон."
+        assert season_payload.year == 2008
+        assert season_payload.poster_url and season_payload.poster_url.endswith("/season1.jpg")
+        assert season_payload.meta["season_number"] == 1
+        assert season_payload.meta["episodes_count"] == 2
+        assert season_payload.meta["air_date"] == "2008-01-20"
+        assert any(
+            item.provider == "tmdb" and item.external_id == "season:1396:1"
+            for item in season_payload.external_ids
+        )
+        season_relations = {(rel.relation_type, rel.title) for rel in season_payload.related}
+        assert ("written_by", "Винс Гиллиган") in season_relations
+        assert ("starring", "Брайан Крэнстон") in season_relations
+
+        fetched_season = await provider.fetch("season:1396:1", template="season")
+        assert fetched_season.external_id == "season:1396:1"
+        assert fetched_season.template == "season"
+        assert provider._parse_id("season:1396:1", "season") == ("season", "1396:1")
 
 
 async def test_apply_tmdb_creates_people_media_and_protects_manual(db_session: AsyncSession) -> None:
@@ -1533,9 +1580,34 @@ async def test_provider_search_api_and_apply_endpoint(
     )
     assert episodes_resp.status_code == 200, episodes_resp.text
     assert episodes_resp.json()["created"] == 2
+    assert episodes_resp.json()["seasons_created"] == 1
     series_after = (await client.get(f"/api/v1/entities/{series_id}")).json()
-    contained = sorted(
+    season_edges = sorted(
         [r for r in series_after["relations"] if r["relation_type"] == "contains"],
+        key=lambda r: r["position"],
+    )
+    assert [r["entity"]["title"] for r in season_edges] == ["Сезон 1"]
+    assert season_edges[0]["entity"]["template"] == "season"
+    assert season_edges[0]["attributes"] == {"season_number": 1}
+    season_id = season_edges[0]["entity"]["id"]
+    season_detail = (await client.get(f"/api/v1/entities/{season_id}")).json()
+    assert season_detail["template"] == "season"
+    assert season_detail["description"] == "Первый сезон."
+    assert season_detail["meta"]["season_number"] == 1
+    assert season_detail["meta"]["episodes_count"] == 2
+    assert any(
+        item["provider"] == "tmdb" and item["external_id"] == "season:1396:1"
+        for item in season_detail["external_ids"]
+    )
+    season_relations = {(r["relation_type"], r["entity"]["title"]) for r in season_detail["relations"]}
+    assert ("written_by", "Винс Гиллиган") in season_relations
+    assert ("starring", "Брайан Крэнстон") in season_relations
+    contained = sorted(
+        [
+            r
+            for r in season_detail["relations"]
+            if r["relation_type"] == "contains" and r["direction"] == "out"
+        ],
         key=lambda r: r["position"],
     )
     assert [r["entity"]["title"] for r in contained] == ["Пилот", "Кот в мешке"]
@@ -1544,12 +1616,18 @@ async def test_provider_search_api_and_apply_endpoint(
     assert episode_card["template"] == "episode"
     assert episode_card["meta"]["season_number"] == 1
 
-    # Повторная загрузка эпизодов идемпотентна.
+    # Повторная загрузка эпизодов идемпотентна, в том числе из карточки сезона.
     repeat = await client.post(
         "/api/v1/providers/load-episodes", json={"entity_id": series_id, "season_numbers": [1]}
     )
     assert repeat.json()["created"] == 0
     assert repeat.json()["existing"] == 2
+    assert repeat.json()["seasons_created"] == 0
+    season_repeat = await client.post("/api/v1/providers/load-episodes", json={"entity_id": season_id})
+    assert season_repeat.status_code == 200, season_repeat.text
+    assert season_repeat.json()["created"] == 0
+    assert season_repeat.json()["existing"] == 2
+    assert season_repeat.json()["seasons"] == [1]
 
     # Асинхронная загрузка эпизодов ставит задание load_episodes для worker-а.
     async_resp = await client.post(

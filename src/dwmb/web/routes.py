@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response, Streamin
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, selectinload
 from starlette.datastructures import UploadFile
 
 from dwmb.config import PACKAGE_DIR, Settings, get_settings
@@ -548,6 +548,11 @@ def _is_consumed_edge(template: str, direction: str, relation_type: str, neighbo
     """Связи, которые показываются в специализированных блоках карточки, а не в общем списке."""
     if template in {"series", "franchise", "album"}:
         return relation_type == "contains" and direction == "out"
+    if template == "season":
+        if relation_type == "contains" and direction == "out":
+            return True
+        if relation_type == "contains" and direction == "in" and neighbor_template == "series":
+            return True
     if template == "artist":
         if relation_type == "performed_by" and direction == "in" and neighbor_template == "album":
             return True
@@ -665,7 +670,7 @@ async def _duration_map(session: AsyncSession, song_ids: list[int]) -> dict[int,
     return result
 
 
-SPECIAL_RELATION_TEMPLATES = frozenset({"series", "franchise", "album", "artist", "audiobook"})
+SPECIAL_RELATION_TEMPLATES = frozenset({"series", "season", "franchise", "album", "artist", "audiobook"})
 HIDDEN_META_KEYS = frozenset({"preview_url", "preview_video_url", "imdb_id"})
 _RELEASE_DATE_RE = re.compile(r"^\s*(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?")
 
@@ -776,6 +781,9 @@ async def _entity_card_context(
     contained: list[dict[str, Any]] = []
     tracks: list[dict[str, Any]] = []
     episode_groups: list[dict[str, Any]] = []
+    seasons: list[dict[str, Any]] = []
+    parent_series: dict[str, Any] | None = None
+    season_number: Any = None
     artist_albums: list[dict[str, Any]] = []
     artist_members: list[dict[str, Any]] = []
     variant_parent: dict[str, Any] | None = None
@@ -783,10 +791,23 @@ async def _entity_card_context(
 
     if template == "series":
         season_groups: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        season_rows_raw: list[dict[str, Any]] = []
         for rel in relations:
             if rel.relation_type == "contains" and rel.direction == "out":
                 consumed.add(rel.id)
                 attrs = rel.attributes or {}
+                if rel.entity.template == "season":
+                    season_rows_raw.append(
+                        {
+                            "relation_id": rel.id,
+                            "entity": rel.entity,
+                            "season_number": int(attrs.get("season_number") or 0) or None,
+                            "position": rel.position,
+                            "episodes": [],
+                            "episodes_count": None,
+                        }
+                    )
+                    continue
                 season = int(attrs.get("season_number") or 0)
                 episode_number = int(attrs.get("episode_number") or 0)
                 season_groups[season].append(
@@ -797,12 +818,126 @@ async def _entity_card_context(
                         "position": rel.position,
                     }
                 )
+        if season_rows_raw:
+            season_ids = [int(row["entity"].id) for row in season_rows_raw]
+            season_meta_rows = (
+                await session.execute(
+                    select(Entity.id, Entity.meta, Entity.description).where(Entity.id.in_(season_ids))
+                )
+            ).all()
+            season_meta = {int(row.id): (dict(row.meta or {}), row.description) for row in season_meta_rows}
+            for row in season_rows_raw:
+                meta_row, _description = season_meta.get(int(row["entity"].id), ({}, None))
+                if row["season_number"] is None:
+                    raw_number = meta_row.get("season_number")
+                    try:
+                        row["season_number"] = int(raw_number) if raw_number is not None else None
+                    except (TypeError, ValueError):
+                        row["season_number"] = None
+                raw_count = meta_row.get("episodes_count")
+                if isinstance(raw_count, int):
+                    row["episodes_count"] = raw_count
+            episode_rows = (
+                await session.execute(
+                    select(EntityRelation, Entity)
+                    .join(Entity, Entity.id == EntityRelation.to_entity_id)
+                    .where(
+                        EntityRelation.from_entity_id.in_(season_ids),
+                        EntityRelation.relation_type == "contains",
+                    )
+                    .options(selectinload(Entity.media_assets), selectinload(Entity.rating))
+                    .order_by(EntityRelation.from_entity_id, EntityRelation.position, EntityRelation.id)
+                )
+            ).all()
+            episodes_by_season: dict[int, list[dict[str, Any]]] = defaultdict(list)
+            for ep_relation, ep_entity in episode_rows:
+                attrs = ep_relation.attributes or {}
+                raw_episode_number = attrs.get("episode_number")
+                ep_number: int | None
+                if isinstance(raw_episode_number, int):
+                    ep_number = raw_episode_number
+                else:
+                    raw_ep = (ep_entity.meta or {}).get("episode_number")
+                    try:
+                        ep_number = int(raw_ep) if raw_ep is not None else None
+                    except (TypeError, ValueError):
+                        ep_number = None
+                episodes_by_season[int(ep_relation.from_entity_id)].append(
+                    {
+                        "relation_id": ep_relation.id,
+                        "entity": entity_service.to_mini(ep_entity),
+                        "episode_number": ep_number,
+                        "position": ep_relation.position,
+                    }
+                )
+            for row in season_rows_raw:
+                row["episodes"] = sorted(
+                    episodes_by_season.get(int(row["entity"].id), []),
+                    key=lambda item: (
+                        item["episode_number"] or 10**6,
+                        item["position"] or 0,
+                        item["entity"].id,
+                    ),
+                )
+                if row["episodes_count"] is None and row["episodes"]:
+                    row["episodes_count"] = len(row["episodes"])
+            seasons = sorted(
+                season_rows_raw,
+                key=lambda row: (
+                    row["season_number"] if row["season_number"] is not None else 10**6,
+                    row["position"] if row["position"] is not None else 10**6,
+                    row["entity"].id,
+                ),
+            )
         for season in sorted(season_groups):
             rows = sorted(
                 season_groups[season],
                 key=lambda row: (row["episode_number"] or 10**6, row["position"] or 0, row["entity"].id),
             )
             episode_groups.append({"season": season or None, "rows": rows})
+    elif template == "season":
+        raw_number = meta.get("season_number")
+        try:
+            season_number = int(raw_number) if raw_number is not None else None
+        except (TypeError, ValueError):
+            season_number = None
+        grouped_rows: list[dict[str, Any]] = []
+        for rel in relations:
+            if rel.relation_type != "contains":
+                continue
+            if rel.direction == "out":
+                consumed.add(rel.id)
+                attrs = rel.attributes or {}
+                raw_season_episode = attrs.get("episode_number")
+                season_ep_number: int | None
+                if isinstance(raw_season_episode, int):
+                    season_ep_number = raw_season_episode
+                else:
+                    raw_ep = (getattr(rel.entity, "meta", None) or {}).get("episode_number")
+                    try:
+                        season_ep_number = int(raw_ep) if raw_ep is not None else None
+                    except (TypeError, ValueError):
+                        season_ep_number = None
+                grouped_rows.append(
+                    {
+                        "relation_id": rel.id,
+                        "entity": rel.entity,
+                        "episode_number": season_ep_number,
+                        "position": rel.position,
+                    }
+                )
+            elif rel.direction == "in" and rel.entity.template == "series" and parent_series is None:
+                consumed.add(rel.id)
+                parent_series = _rel_dict(rel)
+        if grouped_rows:
+            grouped_rows.sort(
+                key=lambda row: (
+                    row["episode_number"] or 10**6,
+                    row["position"] or 0,
+                    row["entity"].id,
+                )
+            )
+            episode_groups.append({"season": season_number, "rows": grouped_rows})
     elif template == "franchise":
         for rel in relations:
             if rel.relation_type == "contains" and rel.direction == "out":
@@ -997,6 +1132,9 @@ async def _entity_card_context(
         "extra_fields": extra_fields,
         "external_ratings": external_ratings,
         "episode_groups": episode_groups,
+        "seasons": seasons,
+        "parent_series": parent_series,
+        "season_number": season_number,
         "contained": contained,
         "composition_sort": composition_sort,
         "edit_watch_order": edit_watch_order,
@@ -2079,8 +2217,8 @@ async def entity_load_episodes(
         entity = await entity_service.get_entity(session, entity_id)
     except DomainError as exc:
         return _redirect("/search", error=exc.detail)
-    if entity.category.template != "series":
-        return _redirect(f"/entity/{entity_id}", error="Эпизоды можно загружать только у сериала")
+    if entity.category.template not in {"series", "season"}:
+        return _redirect(f"/entity/{entity_id}", error="Эпизоды можно загружать только у сериала или сезона")
     job = await jobs_service.create_job(
         session,
         "load_episodes",

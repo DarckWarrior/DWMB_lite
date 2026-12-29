@@ -30,12 +30,12 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (78 тестов)
+## Что покрыто (97 тестов)
 
 ### `tests/test_core_api.py` (5)
 
 - `test_health` — `/healthz` (`status=ok`, `version=1.0`).
-- `test_default_categories_and_lists` — 18 системных категорий (включая `clip` → «Видео-Клип», `amv`, `cartoon-clip` и переименованную `franchise` → «Коллекция»), 9 обычных системных списков и 7 автосписков, справочник типов связей (включая `member_of`).
+- `test_default_categories_and_lists` — 20 системных категорий (включая `season` → «Сезон», `anime-season` → «Сезон аниме», `clip` → «Видео-Клип», `amv`, `cartoon-clip` и `franchise` → «Коллекция»), 9 обычных системных списков и 7 автосписков, справочник типов связей (включая `member_of`).
 - `test_create_entity_dedup_and_detail` — создание сущности, альтернативные названия, внешние ID, 409 `possible_duplicate`, `force=true`, `POST /dedup/check`.
 - `test_anime_not_in_film_search` — аниме-фильм не попадает в поиск по категории `film`, но находится по `anime-film` и разделу `video`.
 - `test_database_export_import_and_validation` — JSON-экспорт (`format`, версия, 13 таблиц, даты/`Numeric`, `Content-Disposition`, `Cache-Control: no-store`), импорт снимка после изменения БД: сохраняются `id`, сущности, рейтинг, рецензии, метаданные, связи и списки с флагами; пересобирается поиск; последовательности сбрасываются на `max(id)+1`; ошибки пустого/битого JSON, неверного формата, отсутствующей таблицы и типа поля дают `422`; нарушение CHECK-ограничения откатывает импорт целиком и не ломает базу и `id`.
@@ -100,7 +100,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 ### `tests/test_demo_seed.py` (2)
 
-- `test_demo_seed_populates_all_categories_and_is_idempotent` — демо-набор создаёт 54 сущности во всех 18 категориях (минимум по 2), 50 связей восьми типов, оценки, рецензии, записи списков и поисковые документы для всех сущностей; проверяет открытые произведения и связи (`Прибытие поезда`, «Дракула» → «Носферату»), маркер `app_state`, идемпотентность повторного запуска.
+- `test_demo_seed_populates_all_categories_and_is_idempotent` — демо-набор создаёт 58 сущностей во всех 20 категориях (минимум по 2), 54 связи, оценки, рецензии, записи списков и поисковые документы для всех сущностей; проверяет открытые произведения и связи (`Прибытие поезда`, «Дракула» → «Носферату»), маркер `app_state`, идемпотентность повторного запуска.
 - `test_demo_seed_skips_non_empty_database_and_does_not_reseed_after_clear` — непустая БД не дополняется демо-данными (ставится маркер `seeded=false`), а после ручной очистки повторное заполнение не происходит.
 
 ### `tests/test_covers.py` (8)
@@ -142,9 +142,10 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_execute_job_persists_intermediate_progress` — `execute_job` сохраняет в `jobs.result` промежуточный срез с `in_progress: true` без `items` во время выполнения, а после завершения заменяет его полным результатом; `JobRead` содержит `updated_at`.
 - `test_refresh_missing_skips_ambiguous_candidates` — при двух равнозначных кандидатах сущность не изменяется (нет обложки/связей/внешних ID), попытка помечается `ambiguous`.
 
-### `tests/test_anilist.py` (2)
+### `tests/test_anilist.py` (3)
 
 - `test_anilist_provider_search_and_fetch` — поиск и загрузка AniList через GraphQL-мок: варианты названий и синонимы, `TV_SHORT` → `series`, обложка, описание с очисткой HTML, жанры и ключевые слова из `tags` (без спойлеров и дублей жанров, по убыванию ранга), staff (`directed_by`/`written_by` только для значимых ролей), озвучка (`starring`), внешние ID и метаданные; `cover_images` возвращает `extraLarge`, `large` и `bannerImage`.
+- `test_anilist_provider_season_template` — поиск и загрузка с шаблоном `season`: кандидат и payload получают шаблон `season`, сохраняются эпизоды, staff и озвучка.
 - `test_refresh_falls_back_to_anilist_with_exact_year` — при ошибке TMDB задание переходит к AniList, принимает единственного кандидата с точным годом при кросс-языковом названии (`match_strategy=exact_year`), сохраняет обложку, связи и внешний ID AniList.
 
 ### `tests/test_rescan.py` (13)
@@ -154,6 +155,12 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_replace_uses_explicit_category` — явно переданная категория (`anime-film`) применяется и отражается в `category_changed`.
 - `test_replace_conflict_raises_before_any_mutations` — занятый внешний ID даёт `ConflictError` с `existing_entity_id`/`existing_entity_title`; поля, медиа, связи, `source_records` и поисковый документ не изменяются, новые сущности не создаются.
 - `test_replace_preserves_series_episode_contains` — валидная структурная связь `series → episode` с атрибутами сезона/эпизода сохраняется после смены данных сериала.
+
+### `tests/test_seasons.py` (3)
+
+- `test_season_categories_and_relations` — системные категории `season`/`anime-season`, пары `contains` (`series → season`, `season → episode`, совместимость `series → episode`), кредиты сезона `directed_by`/`written_by`/`starring`, запрет добавления сезона в коллекцию.
+- `test_web_season_card_and_series_seasons` — карточка сериала показывает сезон и вложенные эпизоды, карточка сезона — родительский сериал, эпизоды, форму загрузки и группу кредитов.
+- `test_tmdb_season_apply_credits_and_replace_preserves_episodes` — применение TMDB `season:1396:1` создаёт сезон категории `anime-season` с описанием, метаданными, внешним ID и кредитами; `replace` сохраняет структурную связь `season → episode`.
 - `test_replace_preserves_album_tracks_and_reuses_song` — `replace` альбома сохраняет/обновляет связи `contains` на треки, переиспользует существующую песню по внешнему ID, создаёт новую и не дублирует старую.
 - `test_replace_removes_stale_poster_when_provider_has_no_image` — при отсутствии `image_url` старый локальный постер и превью удаляются, `poster_url` очищается (`media_action="removed"`).
 - `test_replace_without_download_media_keeps_local_poster` — при `download_media=False` существующее медиа не затрагивается.
@@ -189,7 +196,7 @@ docker compose -p dwmb-smoke logs migrate
 docker compose -p dwmb-smoke down -v
 ```
 
-Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `c4e8a1f2b6d9`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB lite","version":"1.0"}`; на чистом томе создаются демо-данные (54 сущности во всех 18 категориях, 50 связей).
+Ожидаемо: `web` — `healthy`, `migrate` — `exited (0)` с применённой ревизией `c6f8a2b4d1e3`, `worker` запущен; `/healthz` → `{"status":"ok","app":"DWMB lite","version":"1.0"}`; на чистом томе создаются демо-данные (58 сущностей во всех 20 категориях, 54 связи).
 
 ## Нагрузочный тест
 

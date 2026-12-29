@@ -4,7 +4,7 @@
 
 ## Принципы
 
-1. **Всё — сущность.** Фильм, сериал, эпизод, клип, книга, аудиокнига, исполнитель, альбом, песня, персона, коллекция (шаблон `franchise`) хранятся в `entities`.
+1. **Всё — сущность.** Фильм, сериал, сезон, эпизод, клип, книга, аудиокнига, исполнитель, альбом, песня, персона, коллекция (шаблон `franchise`) хранятся в `entities`.
 2. **Одна основная категория.** `entities.category_id → categories.id` (`ON DELETE RESTRICT`: категорию с сущностями удалить нельзя).
 3. **Атрибуты — поля, а не рёбра.** Жанры, страны, длительность, номера сезонов и т. п. — `meta` (JSONB).
 4. **Связи — типизированный граф.** Направленные рёбра `entity_relations` с `relation_type`, `position`, `watch_position` и `attributes` (JSONB).
@@ -21,7 +21,7 @@
 | `slug` | text unique not null | используется в API (`category=film`) и URL |
 | `name` | text unique not null | |
 | `section` | text not null, index | `video`, `books`, `music`, `people`, `groups`, `other` |
-| `template` | text not null, index | один из 10 шаблонов карточки |
+| `template` | text not null, index | один из 12 шаблонов карточки (включая `season`) |
 | `description` | text | |
 | `is_system` | bool not null default false | системные нельзя удалить |
 | `created_at` | timestamptz not null | |

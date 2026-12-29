@@ -46,16 +46,16 @@ PROVIDER_INFO: dict[str, ProviderInfo] = {
     "tmdb": ProviderInfo(
         code="tmdb",
         label="TMDB",
-        description="Фильмы, сериалы, коллекции, мультфильмы, аниме (основной источник для видео)",
+        description="Фильмы, сериалы, сезоны, коллекции, мультфильмы, аниме (основной источник для видео)",
         env_var="TMDB_API_KEY",
-        templates=("movie", "series", "episode", "franchise"),
+        templates=("movie", "series", "season", "episode", "franchise"),
     ),
     "anilist": ProviderInfo(
         code="anilist",
         label="AniList",
-        description="Аниме: фильмы, сериалы, OVA/ONA, постеры, staff и озвучка (без ключа, GraphQL)",
+        description="Аниме: фильмы, сериалы, сезоны, OVA/ONA, постеры, staff и озвучка (без ключа, GraphQL)",
         env_var="",
-        templates=("movie", "series", "clip"),
+        templates=("movie", "series", "season", "clip"),
     ),
     "openlibrary": ProviderInfo(
         code="openlibrary",
@@ -100,6 +100,7 @@ PROVIDER_INFO: dict[str, ProviderInfo] = {
 TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
     "movie": ("tmdb", "anilist"),
     "series": ("tmdb", "anilist"),
+    "season": ("tmdb", "anilist"),
     "episode": ("tmdb",),
     "book": ("openlibrary", "googlebooks"),
     "audiobook": ("openlibrary", "googlebooks"),

@@ -496,6 +496,7 @@ async def collection_apply(
 
         linked_current = False
         link_created = False
+        attached_manually = False
         if current.id == collection_id:
             linked_current = True
         else:
@@ -514,40 +515,37 @@ async def collection_apply(
                     (part for part in parts if _entities_match(current, part)),
                     None,
                 )
-                if matched_part is not None:
-                    definitions = await relation_types_service.get_relation_type_map(session)
-                    if validate_relation_templates(
-                        "contains",
-                        collection_entity.category.template,
-                        current.category.template,
-                        definitions,
-                    ):
-                        position = await _next_contains_position(session, collection_id)
-                        new_edge = EntityRelation(
-                            from_entity_id=collection_id,
-                            to_entity_id=current.id,
-                            relation_type="contains",
-                            position=position,
-                            attributes={},
-                        )
-                        session.add(new_edge)
-                        await session.flush()
-                        await append_collection_watch_position(
-                            session, new_edge, from_template=collection_entity.category.template
-                        )
-                        await refresh_search_document(session, collection_id)
-                        await refresh_search_document(session, current.id)
-                        report["relations_created"] = int(report.get("relations_created") or 0) + 1
-                        linked_current = True
-                        link_created = True
-                    else:
-                        report["warnings"].append(
-                            "Связь contains для текущей сущности недопустима по шаблонам"
-                        )
+                definitions = await relation_types_service.get_relation_type_map(session)
+                if validate_relation_templates(
+                    "contains",
+                    collection_entity.category.template,
+                    current.category.template,
+                    definitions,
+                ):
+                    position = await _next_contains_position(session, collection_id)
+                    new_edge = EntityRelation(
+                        from_entity_id=collection_id,
+                        to_entity_id=current.id,
+                        relation_type="contains",
+                        position=position,
+                        attributes={},
+                    )
+                    session.add(new_edge)
+                    await session.flush()
+                    await append_collection_watch_position(
+                        session, new_edge, from_template=collection_entity.category.template
+                    )
+                    await refresh_search_document(session, collection_id)
+                    await refresh_search_document(session, current.id)
+                    report["relations_created"] = int(report.get("relations_created") or 0) + 1
+                    linked_current = True
+                    link_created = True
+                    attached_manually = matched_part is None
                 else:
-                    report["warnings"].append("Текущая запись не входит в состав коллекции")
+                    report["warnings"].append("Связь contains для текущей сущности недопустима по шаблонам")
         report["linked_current"] = linked_current
         report["link_created"] = link_created
+        report["attached_manually"] = attached_manually
 
         await _record_attempt(
             session,

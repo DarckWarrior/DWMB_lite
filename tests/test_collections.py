@@ -164,6 +164,56 @@ async def test_collection_search_apply_links_existing_entities_and_is_idempotent
     assert edge_count == 2
 
 
+async def test_collection_apply_links_series_not_in_tmdb_parts_manually(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(collections_service, "make_http_client", lambda _settings: mock_client())
+    series = await _create(client, category="series", title="Созданный в Бездне", year=2017)
+    applied = await client.post(
+        f"/entity/{series['id']}/collections/apply",
+        data={"provider": "tmdb", "external_id": "collection:10", "download_media": ""},
+        headers={"HX-Request": "true"},
+    )
+    assert applied.status_code == 200
+    assert "добавлена в состав вручную" in applied.text
+    match = re.search(r'href="/entity/(\d+)"', applied.text)
+    assert match
+    collection_id = int(match.group(1))
+    collection = await _detail(client, collection_id)
+    assert any(
+        rel["relation_type"] == "contains" and rel["entity"]["id"] == series["id"]
+        for rel in collection["relations"]
+    )
+    series_detail = await _detail(client, series["id"])
+    assert any(
+        rel["relation_type"] == "contains"
+        and rel["direction"] == "in"
+        and rel["entity"]["id"] == collection_id
+        for rel in series_detail["relations"]
+    )
+
+    second = await _create(client, category="series", title="Второй сериал", year=2018)
+    response = await client.post(
+        f"/api/v1/entities/{second['id']}/collections/apply",
+        json={"external_id": "collection:10", "download_media": False},
+    )
+    assert response.status_code == 200, response.text
+    report = response.json()["report"]
+    assert report["linked_current"] is True
+    assert report["link_created"] is True
+    assert report["attached_manually"] is True
+    assert report["warnings"] == []
+    again = await client.post(
+        f"/api/v1/entities/{second['id']}/collections/apply",
+        json={"external_id": "collection:10", "download_media": False},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["report"]["link_created"] is False
+    assert again.json()["report"]["attached_manually"] is False
+
+
 async def test_collection_search_validation_unconfigured_and_belongs_to_collection(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

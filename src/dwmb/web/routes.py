@@ -1790,7 +1790,10 @@ def _collection_report_notice(report: dict[str, Any]) -> str:
     if report.get("collection_created"):
         parts.append("создана")
     if report.get("linked_current"):
-        parts.append("текущая запись входит в состав")
+        if report.get("attached_manually"):
+            parts.append("текущая запись добавлена в состав вручную (в составе TMDB её нет)")
+        else:
+            parts.append("текущая запись входит в состав")
     else:
         parts.append("текущая запись не входит в состав")
     related_created = int(report.get("related_entities_created") or 0)

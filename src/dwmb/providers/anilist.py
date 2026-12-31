@@ -352,7 +352,7 @@ class AniListProvider(Provider):
                 main_studios.append(studio_name)
             else:
                 other_studios.append(studio_name)
-        studios = dedupe_strings([*main_studios, *other_studios])
+        studios = dedupe_strings(main_studios or other_studios)
         if studios:
             meta["studio"] = ", ".join(studios)
         episodes = media.get("episodes")

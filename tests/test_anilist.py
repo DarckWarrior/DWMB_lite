@@ -150,7 +150,7 @@ async def test_anilist_provider_search_and_fetch() -> None:
         assert payload.meta["anilist_format"] == "TV_SHORT"
         assert payload.meta["genres"] == ["Horror"]
         assert payload.meta["keywords"] == ["Supernatural", "Short"]
-        assert payload.meta["studio"] == "GONZO, Funimation"
+        assert payload.meta["studio"] == "GONZO"
         assert payload.meta["episodes_count"] == 13
         assert payload.meta["external_ratings"] == ["AniList: 70/100"]
         relations = {(rel.relation_type, rel.title) for rel in payload.related}

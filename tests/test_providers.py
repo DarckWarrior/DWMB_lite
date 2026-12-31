@@ -129,6 +129,22 @@ TV = {
         "crew": [],
         "cast": [{"id": 17419, "name": "Брайан Крэнстон", "character": "Уолтер Уайт", "order": 0}],
     },
+    "seasons": [
+        {
+            "season_number": 1,
+            "name": "Сезон 1",
+            "air_date": "2008-01-20",
+            "poster_path": "/season1.jpg",
+            "episode_count": 7,
+        },
+        {
+            "season_number": 2,
+            "name": "Сезон 2",
+            "air_date": "2009-03-08",
+            "poster_path": "/season2.jpg",
+            "episode_count": 13,
+        },
+    ],
 }
 
 
@@ -890,6 +906,24 @@ async def test_tmdb_provider_mapping() -> None:
         assert tv.meta["network"] == "AMC"
         assert tv.meta["keywords"] == ["drug dealer", "cancer"]
         assert any(rel.relation_type == "written_by" and rel.title == "Винс Гиллиган" for rel in tv.related)
+
+        season_candidates = await provider.search("Во все тяжкие 2", template="season", limit=5)
+        assert [candidate.external_id for candidate in season_candidates] == [
+            "season:1396:2",
+            "season:1396:1",
+        ]
+        assert all(candidate.template == "season" for candidate in season_candidates)
+        assert season_candidates[0].title == "Во все тяжкие — Сезон 2"
+        assert season_candidates[0].year == 2009
+        assert season_candidates[0].image_url and season_candidates[0].image_url.endswith("/season2.jpg")
+        assert season_candidates[0].source_url == "https://www.themoviedb.org/tv/1396/season/2"
+        assert season_candidates[0].raw["parent_tv_id"] == 1396
+        assert season_candidates[0].raw["season_number"] == 2
+        generic_seasons = await provider.search("Во все тяжкие", template="season", limit=5)
+        assert [candidate.external_id for candidate in generic_seasons] == [
+            "season:1396:1",
+            "season:1396:2",
+        ]
 
         _, season, episodes = await provider.fetch_tv_season("tv:1396", 1)
         assert season == 1

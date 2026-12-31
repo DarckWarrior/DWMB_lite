@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from test_providers import _settings, mock_client
 
+from dwmb.config import get_settings
 from dwmb.schemas import EntityCreate, RelationCreate
 from dwmb.services import enrichment
 from dwmb.services.entities import add_relation, create_entity, get_entity_detail
@@ -168,6 +170,39 @@ async def test_web_season_card_and_series_seasons(client: AsyncClient) -> None:
     assert "1x01" in season_page.text
     assert f'action="/entity/{season["id"]}/episodes"' in season_page.text
     assert "Снят режиссёром" in season_page.text
+
+
+async def test_rescan_season_category_finds_tmdb_seasons(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    categories = {item["slug"]: item for item in (await client.get("/api/v1/categories")).json()}
+    assert categories["anime-season"]["template"] == "season"
+    entity = await _create(client, category="anime-series", title="Во все тяжкие 2", year=2009)
+    response = await client.post(
+        f"/api/v1/entities/{entity['id']}/rescan/search",
+        json={
+            "query": "Во все тяжкие 2",
+            "category": "anime-season",
+            "provider": "tmdb",
+            "limit": 5,
+        },
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["errors"] == []
+    assert [candidate["external_id"] for candidate in data["candidates"]] == [
+        "season:1396:2",
+        "season:1396:1",
+    ]
+    assert all(candidate["template"] == "season" for candidate in data["candidates"])
+    top = data["candidates"][0]
+    assert top["title"] == "Во все тяжкие — Сезон 2"
+    assert top["source_url"] == "https://www.themoviedb.org/tv/1396/season/2"
+    assert top["match_status"] == "new"
+    assert top["recommended"] is True
 
 
 async def test_tmdb_season_apply_credits_and_replace_preserves_episodes(

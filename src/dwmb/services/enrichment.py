@@ -86,8 +86,12 @@ DEFAULT_CATEGORY_BY_TEMPLATE: dict[str, str] = {
 }
 
 
-def _default_category_for_payload(payload: ProviderPayload) -> str:
-    if payload.template == "season" and payload.provider == "anilist":
+def _default_category_for_payload(
+    payload: ProviderPayload, *, target_category_slug: str | None = None
+) -> str:
+    if payload.template == "season" and (
+        payload.provider == "anilist" or target_category_slug in {"anime-series", "anime-season"}
+    ):
         return "anime-season"
     slug = DEFAULT_CATEGORY_BY_TEMPLATE.get(payload.template)
     if slug is None:
@@ -1274,7 +1278,9 @@ async def apply_provider_item(
             elif payload.template == existing_target.category.template:
                 replace_category = existing_target.category
             else:
-                slug = _default_category_for_payload(payload)
+                slug = _default_category_for_payload(
+                    payload, target_category_slug=existing_target.category.slug
+                )
                 replace_category = await resolve_category(session, None, slug)
 
         relation_definitions = await relation_types_service.get_relation_type_map(session)

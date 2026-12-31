@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import re
 from typing import Any
 
 from dwmb.providers.base import (
@@ -19,10 +21,50 @@ TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
 TMDB_WEB_BASE = "https://www.themoviedb.org"
 _MOVIE_TEMPLATES = {"movie", "episode"}
 _SERIES_TEMPLATES = {"series"}
+_SEASON_QUERY_RE = re.compile(r"(?i)(?:^|\s)(?:(?:сезон|season)\s+)?(\d{1,2})\s*$")
+_SEASON_QUERY_REVERSED_RE = re.compile(r"(?i)(?:^|\s)(\d{1,2})\s*(?:сезон|season)\s*$")
+_SEASON_SEARCH_TV_LIMIT = 5
+_SEASON_SEARCH_DELAY = 0.05
 
 
 def _image_url(path: str | None) -> str | None:
     return f"{TMDB_IMAGE_BASE}{path}" if path else None
+
+
+def _season_hint(query: str) -> int | None:
+    text = query.strip()
+    for pattern in (_SEASON_QUERY_REVERSED_RE, _SEASON_QUERY_RE):
+        match = pattern.search(text)
+        if match:
+            number = int(match.group(1))
+            if number >= 1:
+                return number
+    return None
+
+
+def _strip_season_hint(query: str) -> str:
+    text = query.strip()
+    for pattern in (_SEASON_QUERY_REVERSED_RE, _SEASON_QUERY_RE):
+        candidate = pattern.sub("", text).strip(" :-–—")
+        if candidate and candidate.casefold() != text.casefold():
+            return candidate
+    return text
+
+
+def _is_generic_season_name(name: str, season_number: int) -> bool:
+    normalized = name.strip().casefold()
+    return normalized in {
+        "",
+        str(season_number),
+        f"сезон {season_number}",
+        f"season {season_number}",
+    }
+
+
+def _season_candidate_title(tv_title: str, season_number: int, season_name: str) -> str:
+    if _is_generic_season_name(season_name, season_number):
+        return f"{tv_title} — Сезон {season_number}"
+    return f"{tv_title} — {season_name.strip()}"
 
 
 def _keywords(data: dict[str, Any], limit: int = 20) -> list[str]:
@@ -68,8 +110,7 @@ class TmdbProvider(Provider):
         if template == "franchise":
             return await self._search_collections(query, limit)
         if template == "season":
-            # У TMDB нет поиска сезонов: сезон привязывается по составному ID season:{tv}:{n}.
-            return []
+            return await self._search_seasons(query, limit)
         kinds: list[str]
         if template in _SERIES_TEMPLATES:
             kinds = ["tv"]
@@ -151,6 +192,117 @@ class TmdbProvider(Provider):
             )
         results.sort(key=lambda c: c.score or 0.0, reverse=True)
         return results[:limit]
+
+    async def _search_seasons(self, query: str, limit: int) -> list[ProviderCandidate]:
+        """Ищет сезоны через поиск сериалов TMDB и список сезонов в карточке TV."""
+        text = (query or "").strip()
+        if not text:
+            return []
+        hint = _season_hint(text)
+        search_queries = [text]
+        stripped = _strip_season_hint(text)
+        if stripped.casefold() != text.casefold():
+            search_queries.append(stripped)
+        tv_items: list[dict[str, Any]] = []
+        for search_query in search_queries:
+            data = await self._request(
+                "/search/tv",
+                params={
+                    "query": search_query,
+                    "language": "ru-RU",
+                    "include_adult": "false",
+                    "page": 1,
+                },
+            )
+            tv_items = [
+                item for item in (data.get("results") or []) if isinstance(item, dict) and item.get("id")
+            ]
+            if tv_items:
+                break
+        max_tv = min(len(tv_items), max(1, _SEASON_SEARCH_TV_LIMIT))
+        results: list[ProviderCandidate] = []
+        for index, item in enumerate(tv_items[:max_tv]):
+            tv_id = item["id"]
+            try:
+                details = await self._request(f"/tv/{tv_id}", params={"language": "ru-RU"})
+            except ProviderError:
+                details = {}
+            finally:
+                if index + 1 < max_tv:
+                    await asyncio.sleep(_SEASON_SEARCH_DELAY)
+            if not isinstance(details, dict):
+                details = {}
+            tv_name = (
+                details.get("name") or item.get("name") or details.get("original_name") or ""
+            ).strip() or f"TMDB {tv_id}"
+            original_name = (details.get("original_name") or item.get("original_name") or "").strip() or None
+            popularity = float(item.get("popularity") or details.get("popularity") or 0.0)
+            seasons_value = details.get("seasons")
+            if isinstance(seasons_value, list):
+                seasons: list[Any] = seasons_value
+            else:
+                fallback_seasons = item.get("seasons")
+                seasons = fallback_seasons if isinstance(fallback_seasons, list) else []
+            for season in seasons:
+                if not isinstance(season, dict):
+                    continue
+                season_number = season.get("season_number")
+                if not isinstance(season_number, int) or season_number < 1:
+                    continue
+                season_name = str(season.get("name") or "").strip()
+                air_date = season.get("air_date")
+                candidate_title = _season_candidate_title(tv_name, season_number, season_name)
+                subtitle: str | None
+                if not _is_generic_season_name(season_name, season_number):
+                    subtitle = f"Сезон {season_number}"
+                elif original_name and original_name.casefold() != tv_name.casefold():
+                    subtitle = original_name
+                else:
+                    subtitle = None
+                variants: list[str] = [tv_name, candidate_title, season_name]
+                if original_name:
+                    variants.append(original_name)
+                for base in (tv_name, original_name):
+                    if not base:
+                        continue
+                    variants.extend(
+                        [
+                            f"{base} сезон {season_number}",
+                            f"{base} season {season_number}",
+                            f"{base} {season_number}",
+                        ]
+                    )
+                score = popularity + (1000.0 if hint == season_number else 0.0)
+                results.append(
+                    ProviderCandidate(
+                        provider=self.name,
+                        external_id=f"season:{tv_id}:{season_number}",
+                        title=candidate_title,
+                        subtitle=subtitle,
+                        year=safe_year(air_date),
+                        image_url=_image_url(season.get("poster_path")),
+                        source_url=f"{TMDB_WEB_BASE}/tv/{tv_id}/season/{season_number}",
+                        template="season",
+                        score=score,
+                        raw={
+                            "overview": (season.get("overview") or "").strip() or None,
+                            "season_number": season_number,
+                            "air_date": air_date,
+                            "episode_count": season.get("episode_count"),
+                            "parent_tv_id": tv_id,
+                            "parent_title": tv_name,
+                            "title_variants": dedupe_strings(variants),
+                        },
+                    )
+                )
+        results.sort(
+            key=lambda candidate: (
+                -(candidate.score or 0.0),
+                int(candidate.raw.get("season_number") or 0),
+                candidate.external_id,
+            )
+        )
+        return results[: max(1, limit)]
 
     async def fetch_belongs_to_collection(self, external_id: str) -> dict[str, Any] | None:
         """Лёгкий запрос карточки фильма TMDB: возвращает belongs_to_collection или None."""

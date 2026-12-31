@@ -234,6 +234,8 @@ class AniListProvider(Provider):
             anilist_id = item.get("id")
             if not anilist_id:
                 continue
+            if template == "season" and _format_template(item.get("format")) != "series":
+                continue
             variants = _title_variants(item)
             title = _display_title(item)
             cover = item.get("coverImage") or {}

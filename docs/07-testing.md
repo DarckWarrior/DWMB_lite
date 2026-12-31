@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (97 тестов)
+## Что покрыто (98 тестов)
 
 ### `tests/test_core_api.py` (5)
 
@@ -156,10 +156,11 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_replace_conflict_raises_before_any_mutations` — занятый внешний ID даёт `ConflictError` с `existing_entity_id`/`existing_entity_title`; поля, медиа, связи, `source_records` и поисковый документ не изменяются, новые сущности не создаются.
 - `test_replace_preserves_series_episode_contains` — валидная структурная связь `series → episode` с атрибутами сезона/эпизода сохраняется после смены данных сериала.
 
-### `tests/test_seasons.py` (3)
+### `tests/test_seasons.py` (4)
 
 - `test_season_categories_and_relations` — системные категории `season`/`anime-season`, пары `contains` (`series → season`, `season → episode`, совместимость `series → episode`), кредиты сезона `directed_by`/`written_by`/`starring`, запрет добавления сезона в коллекцию.
 - `test_web_season_card_and_series_seasons` — карточка сериала показывает сезон и вложенные эпизоды, карточка сезона — родительский сериал, эпизоды, форму загрузки и группу кредитов.
+- `test_rescan_season_category_finds_tmdb_seasons` — пересканирование с категорией `anime-season` и провайдером TMDB находит отдельные сезонные кандидаты `season:{tv}:{n}` с отдельными названиями, датами, постерами и приоритетом сезона по номеру в запросе.
 - `test_tmdb_season_apply_credits_and_replace_preserves_episodes` — применение TMDB `season:1396:1` создаёт сезон категории `anime-season` с описанием, метаданными, внешним ID и кредитами; `replace` сохраняет структурную связь `season → episode`.
 - `test_replace_preserves_album_tracks_and_reuses_song` — `replace` альбома сохраняет/обновляет связи `contains` на треки, переиспользует существующую песню по внешнему ID, создаёт новую и не дублирует старую.
 - `test_replace_removes_stale_poster_when_provider_has_no_image` — при отсутствии `image_url` старый локальный постер и превью удаляются, `poster_url` очищается (`media_action="removed"`).

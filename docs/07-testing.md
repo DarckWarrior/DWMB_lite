@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (99 тестов)
+## Что покрыто (101 тест)
 
 ### `tests/test_core_api.py` (5)
 
@@ -156,9 +156,10 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_replace_conflict_raises_before_any_mutations` — занятый внешний ID даёт `ConflictError` с `existing_entity_id`/`existing_entity_title`; поля, медиа, связи, `source_records` и поисковый документ не изменяются, новые сущности не создаются.
 - `test_replace_preserves_series_episode_contains` — валидная структурная связь `series → episode` с атрибутами сезона/эпизода сохраняется после смены данных сериала.
 
-### `tests/test_seasons.py` (6)
+### `tests/test_seasons.py` (7)
 
 - `test_season_categories_and_relations` — системные категории `season`/`anime-season`, пары `contains` (`series → season`, `season → episode`, совместимость `series → episode`), кредиты сезона `directed_by`/`written_by`/`starring`, запрет добавления сезона в коллекцию.
+- `test_entity_breadcrumbs_for_series_season_and_episode` — хлебные крошки для сериала, сезона, эпизода и простой сущности: ссылки на раздел `/search?section=video` и категорию `/search?category=...`, родительские сущности `/entity/{id}`, кнопка «Назад», текущая сущность без ссылки с `aria-current="page"`; для сезона/эпизода используется категория сериала и цепочка `сериал → сезон → эпизод`.
 - `test_web_season_card_and_series_seasons` — карточка сериала показывает сезон под спойлером `season-spoiler` и вложенные эпизоды, формы загрузки сезонов и эпизодов; карточка сезона — родительский сериал, эпизоды, форму загрузки и группу кредитов.
 - `test_rescan_season_category_finds_tmdb_seasons` — пересканирование с категорией `anime-season` и провайдером TMDB находит отдельные сезонные кандидаты `season:{tv}:{n}` с отдельными названиями, датами, постерами и приоритетом сезона по номеру в запросе.
 - `test_season_load_episodes_auto_creates_parent_series` — загрузка эпизодов из сезона без родителя автоматически создаёт материнский сериал `tv:1396`, связывает его с сезоном и создаёт эпизоды.

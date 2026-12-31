@@ -728,6 +728,203 @@ def _release_date_label(meta: Any, year: int | None) -> str:
     return ""
 
 
+_CATEGORY_GROUP_BY_SLUG: dict[str, str] = {}
+for _group_code, _group_def in SEARCH_GROUPS.items():
+    _group_categories = tuple(_group_def.get("categories") or ())
+    if len(_group_categories) == 1:
+        _CATEGORY_GROUP_BY_SLUG.setdefault(str(_group_categories[0]), _group_code)
+
+
+def _category_crumb(slug: str, name: str) -> dict[str, Any]:
+    group_code = _CATEGORY_GROUP_BY_SLUG.get(slug)
+    if group_code is not None:
+        return {
+            "label": str(SEARCH_GROUPS[group_code]["label"]),
+            "url": f"/search?{urlencode({'group': group_code})}",
+        }
+    return {
+        "label": name,
+        "url": f"/search?{urlencode({'category': slug})}",
+    }
+
+
+async def _find_contains_parent(
+    session: AsyncSession, entity_id: int, parent_templates: tuple[str, ...]
+) -> dict[str, Any] | None:
+    row = (
+        await session.execute(
+            select(
+                Entity.id,
+                Entity.title,
+                Entity.meta,
+                Category.slug,
+                Category.name,
+                Category.section,
+                Category.template,
+            )
+            .join(EntityRelation, EntityRelation.from_entity_id == Entity.id)
+            .join(Category, Category.id == Entity.category_id)
+            .where(
+                EntityRelation.to_entity_id == entity_id,
+                EntityRelation.relation_type == "contains",
+                Category.template.in_(parent_templates),
+            )
+            .order_by(EntityRelation.id)
+            .limit(1)
+        )
+    ).first()
+    if row is None:
+        return None
+    return {
+        "id": int(row.id),
+        "title": str(row.title),
+        "meta": dict(row.meta or {}),
+        "category_slug": str(row.slug),
+        "category_name": str(row.name),
+        "category_section": str(row.section),
+        "category_template": str(row.template),
+    }
+
+
+async def _find_variant_parent_book(session: AsyncSession, entity_id: int) -> dict[str, Any] | None:
+    row = (
+        await session.execute(
+            select(Entity.id, Entity.title)
+            .join(EntityRelation, EntityRelation.to_entity_id == Entity.id)
+            .join(Category, Category.id == Entity.category_id)
+            .where(
+                EntityRelation.from_entity_id == entity_id,
+                EntityRelation.relation_type == "variant_of",
+                Category.template == "book",
+            )
+            .order_by(EntityRelation.id)
+            .limit(1)
+        )
+    ).first()
+    if row is None:
+        return None
+    return {"id": int(row.id), "title": str(row.title)}
+
+
+def _season_breadcrumb_label(title: str, meta: dict[str, Any], parent_title: str | None = None) -> str:
+    number = _to_int(meta.get("season_number"))
+    clean_title = (title or "").strip()
+    if number is None:
+        return clean_title or "Сезон"
+    base = f"Сезон {number}"
+    generic = {str(number), f"сезон {number}", f"season {number}", ""}
+    if (
+        not clean_title
+        or clean_title.casefold() in generic
+        or (parent_title and clean_title.casefold() == parent_title.casefold())
+    ):
+        return base
+    return f"{base} · {clean_title}"
+
+
+def _episode_breadcrumb_label(title: str, meta: dict[str, Any]) -> str:
+    season = _to_int(meta.get("season_number"))
+    episode = _to_int(meta.get("episode_number"))
+    clean_title = (title or "").strip()
+    if season is not None and episode is not None:
+        return f"{season}x{episode:02d} · {clean_title}"
+    if episode is not None:
+        return f"Эпизод {episode} · {clean_title}"
+    return clean_title or "Эпизод"
+
+
+async def _entity_breadcrumbs(session: AsyncSession, detail: Any) -> dict[str, Any]:
+    template = detail.template
+    meta = dict(detail.meta or {})
+    ancestors: list[dict[str, Any]] = []
+    root_category = {
+        "slug": detail.category.slug,
+        "name": detail.category.name,
+        "section": detail.section,
+        "template": template,
+    }
+    current_label = detail.title
+    if template == "season":
+        parent_series = await _find_contains_parent(session, detail.id, ("series",))
+        if parent_series is not None:
+            root_category = {
+                "slug": parent_series["category_slug"],
+                "name": parent_series["category_name"],
+                "section": parent_series["category_section"],
+                "template": parent_series["category_template"],
+            }
+            ancestors.append({"id": parent_series["id"], "title": parent_series["title"]})
+            current_label = _season_breadcrumb_label(detail.title, meta, parent_series["title"])
+        else:
+            current_label = _season_breadcrumb_label(detail.title, meta)
+    elif template == "episode":
+        parent_series = await _find_contains_parent(session, detail.id, ("series",))
+        parent_season = await _find_contains_parent(session, detail.id, ("season",))
+        if parent_season is not None:
+            season_series = await _find_contains_parent(session, parent_season["id"], ("series",))
+            if season_series is not None:
+                parent_series = season_series
+                root_category = {
+                    "slug": season_series["category_slug"],
+                    "name": season_series["category_name"],
+                    "section": season_series["category_section"],
+                    "template": season_series["category_template"],
+                }
+            else:
+                root_category = {
+                    "slug": parent_season["category_slug"],
+                    "name": parent_season["category_name"],
+                    "section": parent_season["category_section"],
+                    "template": parent_season["category_template"],
+                }
+            if parent_series is not None:
+                ancestors.append({"id": parent_series["id"], "title": parent_series["title"]})
+            ancestors.append(
+                {
+                    "id": parent_season["id"],
+                    "title": _season_breadcrumb_label(
+                        parent_season["title"],
+                        parent_season["meta"],
+                        parent_series["title"] if parent_series is not None else None,
+                    ),
+                }
+            )
+        elif parent_series is not None:
+            root_category = {
+                "slug": parent_series["category_slug"],
+                "name": parent_series["category_name"],
+                "section": parent_series["category_section"],
+                "template": parent_series["category_template"],
+            }
+            ancestors.append({"id": parent_series["id"], "title": parent_series["title"]})
+        current_label = _episode_breadcrumb_label(detail.title, meta)
+    elif template == "audiobook":
+        parent_book = await _find_variant_parent_book(session, detail.id)
+        if parent_book is not None:
+            ancestors.append({"id": parent_book["id"], "title": parent_book["title"]})
+    section = str(root_category["section"] or detail.section)
+    category_template = str(root_category["template"] or template)
+    category_item = _category_crumb(str(root_category["slug"]), str(root_category["name"]))
+    items: list[dict[str, Any]] = [
+        {
+            "label": SECTION_LABELS.get(section, section),
+            "url": f"/search?{urlencode({'section': section})}",
+            "kind": "section",
+        },
+        {
+            "label": category_item["label"],
+            "url": category_item["url"],
+            "kind": "category",
+            "title": f"Шаблон: {TEMPLATE_LABELS.get(category_template, category_template)}",
+        },
+    ]
+    for ancestor in ancestors:
+        items.append({"label": ancestor["title"], "url": f"/entity/{ancestor['id']}"})
+    items.append({"label": current_label, "url": None})
+    back_url = f"/entity/{ancestors[-1]['id']}" if ancestors else str(items[1]["url"])
+    return {"items": items, "back_url": back_url}
+
+
 async def _entity_card_context(
     session: AsyncSession,
     entity_id: int,
@@ -1126,9 +1323,11 @@ async def _entity_card_context(
 
     provider_names = providers_for_template(template)
     can_enrich = any(provider_configured(name, settings) for name in provider_names)
+    breadcrumbs = await _entity_breadcrumbs(session, detail)
 
     return {
         "entity": detail,
+        "breadcrumbs": breadcrumbs,
         "fields": fields,
         "extra_fields": extra_fields,
         "external_ratings": external_ratings,

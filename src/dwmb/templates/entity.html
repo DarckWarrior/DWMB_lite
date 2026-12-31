@@ -39,10 +39,26 @@
     </div>
 
     <div class="entity-info-col">
-      <div class="entity-topline">
-        <a href="/search?category={{ entity.category.slug }}" class="badge category-badge">{{ entity.category.name }}</a>
-        <span class="muted small">{{ SECTION_LABELS.get(entity.section, entity.section) }} · {{ TEMPLATE_LABELS.get(entity.template, entity.template) }}</span>
-      </div>
+      <nav class="entity-breadcrumbs" aria-label="Навигация по карточке">
+        <a href="{{ breadcrumbs.back_url }}" class="entity-breadcrumbs-back" title="Назад" aria-label="Назад"
+           onclick="if (window.history.length > 1) { window.history.back(); return false; }">←</a>
+        <ol class="entity-breadcrumbs-list">
+          {% for crumb in breadcrumbs['items'] %}
+          <li class="entity-breadcrumbs-item">
+            {% if not loop.first %}<span class="entity-breadcrumbs-sep" aria-hidden="true">·</span>{% endif %}
+            {% if crumb.url and not loop.last %}
+              {% if crumb.kind == "category" %}
+                <a href="{{ crumb.url }}" class="badge category-badge"{% if crumb.title %} title="{{ crumb.title }}"{% endif %}>{{ crumb.label }}</a>
+              {% else %}
+                <a href="{{ crumb.url }}" class="entity-breadcrumbs-link">{{ crumb.label }}</a>
+              {% endif %}
+            {% else %}
+              <span class="entity-breadcrumbs-current"{% if loop.last %} aria-current="page"{% endif %}>{{ crumb.label }}</span>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ol>
+      </nav>
       <h1 class="entity-title">{{ entity.title }}</h1>
       {% if entity.year %}
         <div class="entity-years">

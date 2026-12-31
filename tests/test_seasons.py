@@ -178,6 +178,71 @@ async def test_web_season_card_and_series_seasons(client: AsyncClient) -> None:
     assert "Снят режиссёром" in season_page.text
 
 
+async def test_entity_breadcrumbs_for_series_season_and_episode(client: AsyncClient) -> None:
+    series = await _create(client, category="anime-series", title="Сериал-цепочка")
+    season = await _create(
+        client,
+        category="anime-season",
+        title="Сезон 1",
+        meta={"season_number": 1},
+    )
+    episode = await _create(
+        client,
+        category="episode",
+        title="Пилот",
+        meta={"season_number": 1, "episode_number": 1},
+    )
+    film = await _create(client, category="film", title="Отдельный фильм")
+    assert (
+        await _rel(
+            client,
+            series["id"],
+            relation_type="contains",
+            to_entity_id=season["id"],
+            position=1,
+            attributes={"season_number": 1},
+        )
+    ).status_code == 200
+    assert (
+        await _rel(
+            client,
+            season["id"],
+            relation_type="contains",
+            to_entity_id=episode["id"],
+            position=1,
+            attributes={"season_number": 1, "episode_number": 1},
+        )
+    ).status_code == 200
+
+    series_html = (await client.get(f"/entity/{series['id']}")).text
+    assert 'class="entity-breadcrumbs"' in series_html
+    assert 'class="entity-breadcrumbs-back"' in series_html
+    assert 'href="/search?section=video"' in series_html
+    assert 'href="/search?group=anime-series"' in series_html
+    assert "Фильмы и клипы" in series_html
+    assert "Аниме-сериалы" in series_html
+    assert '<span class="entity-breadcrumbs-current" aria-current="page">Сериал-цепочка</span>' in series_html
+
+    season_html = (await client.get(f"/entity/{season['id']}")).text
+    assert f'href="/entity/{series["id"]}"' in season_html
+    assert 'href="/search?section=video"' in season_html
+    assert 'href="/search?group=anime-series"' in season_html
+    assert '<span class="entity-breadcrumbs-current" aria-current="page">Сезон 1</span>' in season_html
+    assert '<span class="entity-breadcrumbs-current" aria-current="page">Сезон</span>' not in season_html
+
+    episode_html = (await client.get(f"/entity/{episode['id']}")).text
+    assert f'href="/entity/{series["id"]}"' in episode_html
+    assert f'href="/entity/{season["id"]}"' in episode_html
+    assert 'href="/search?group=anime-series"' in episode_html
+    assert '<span class="entity-breadcrumbs-current" aria-current="page">1x01 · Пилот</span>' in episode_html
+
+    film_html = (await client.get(f"/entity/{film['id']}")).text
+    assert 'href="/search?section=video"' in film_html
+    assert 'href="/search?group=films"' in film_html
+    assert "Фильмы" in film_html
+    assert '<span class="entity-breadcrumbs-current" aria-current="page">Отдельный фильм</span>' in film_html
+
+
 async def test_rescan_season_category_finds_tmdb_seasons(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

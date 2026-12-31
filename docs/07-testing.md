@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (106 тестов)
+## Что покрыто (107 тестов)
 
 ### `tests/test_core_api.py` (5)
 
@@ -148,7 +148,9 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_anilist_provider_season_template` — поиск и загрузка с шаблоном `season`: кандидат и payload получают шаблон `season`, сохраняются эпизоды, staff и озвучка.
 - `test_refresh_falls_back_to_anilist_with_exact_year` — при ошибке TMDB задание переходит к AniList, принимает единственного кандидата с точным годом при кросс-языковом названии (`match_strategy=exact_year`), сохраняет обложку, связи и внешний ID AniList.
 
-### `tests/test_rescan.py` (13)
+### `tests/test_rescan.py` (14)
+
+- `test_rescan_reference_web_and_api` — поле `reference` в панели пересканирования, поиск кандидата по TMDB-ссылке и по URL, вставленному в поле запроса, REST `rescan/search` с `reference` (`tmdb movie:27205`), кнопки «Сравнить поля»/«Добавить источник», ошибка нераспознанной ссылки.
 
 - `test_replace_replaces_fields_media_ids_relations_and_source` — `replace` у существующей сущности: смена названия/категории/описания/годов/`meta`, замена названий, внешних ID, обложки (старые файлы удаляются), managed- и несовместимых связей, `source_records`; поисковые документы сущности и соседа пересобираются.
 - `test_replace_keeps_current_category_when_template_matches` — при совпадении шаблона провайдера текущая категория сохраняется (`cartoon` остаётся `cartoon` при шаблоне `movie`).

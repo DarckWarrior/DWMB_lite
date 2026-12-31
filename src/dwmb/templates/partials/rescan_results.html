@@ -57,6 +57,19 @@
               Эта запись уже связана с текущей карточкой — её можно обновить или заменить.
             </div>
           {% endif %}
+          {% if c.match_status != "conflict" %}
+          <div class="d-flex flex-wrap gap-2 mt-2">
+            <a class="btn btn-sm btn-outline-light"
+               href="/entity/{{ entity_id }}/enrich/preview?provider={{ c.provider|urlencode }}&amp;external_id={{ c.external_id|urlencode }}&amp;template={{ (c.template or '')|urlencode }}&amp;source_url={{ (c.source_url or '')|urlencode }}">Сравнить поля</a>
+            <form method="post" action="/entity/{{ entity_id }}/enrich/add-source">
+              <input type="hidden" name="provider" value="{{ c.provider }}">
+              <input type="hidden" name="external_id" value="{{ c.external_id }}">
+              <input type="hidden" name="url" value="{{ c.source_url or '' }}">
+              <button type="submit" class="btn btn-sm btn-outline-light"
+                      title="Добавить только внешний ID к текущей карточке">Добавить источник</button>
+            </form>
+          </div>
+          {% endif %}
         </div>
         {% if c.match_status != "conflict" %}
         <form method="post" action="/entity/{{ entity_id }}/rescan/apply" class="candidate-actions"

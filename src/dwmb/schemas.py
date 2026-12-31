@@ -523,6 +523,7 @@ class RescanCandidate(ProviderCandidate):
 
 class RescanSearchRequest(BaseModel):
     query: str | None = None
+    reference: str | None = None
     provider: str | None = None
     category_id: int | None = None
     category: str | None = None

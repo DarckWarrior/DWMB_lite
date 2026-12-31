@@ -8,15 +8,31 @@
   <p class="muted small mb-3">
     Найдите запись заново и примените её к текущей карточке: «Заполнить пустое» сохранит ручные данные,
     «Заменить запись» исправит ошибочное определение — название, категорию, внешние ID, обложку, описание и связи.
+    Если поиск по названию не находит запись, можно вставить ссылку или внешний ID провайдера — он будет разобран автоматически.
   </p>
   <form method="post" action="/entity/{{ entity_id }}/rescan"
         hx-post="/entity/{{ entity_id }}/rescan" hx-target="#rescan-results" hx-swap="innerHTML"
         hx-indicator="#rescan-spinner" class="row g-2 align-items-end">
-    <div class="col-md-3">
+    <div class="col-md-4">
       <label class="form-label small" for="rescan-query">Запрос (название)</label>
-      <input id="rescan-query" name="query" class="form-control form-control-sm" value="{{ query }}" required>
+      <input id="rescan-query" name="query" class="form-control form-control-sm" value="{{ query }}"
+             placeholder="Название для поиска">
     </div>
-    <div class="col-md-3">
+    <div class="col-md-5">
+      <label class="form-label small" for="rescan-reference">Или ссылка / ID провайдера</label>
+      <input id="rescan-reference" name="reference" class="form-control form-control-sm" value="{{ reference }}"
+             placeholder="https://www.themoviedb.org/tv/57406-… или tmdb tv:57406">
+    </div>
+    <div class="col-md-1 col-4">
+      <label class="form-label small" for="rescan-limit">Лимит</label>
+      <input id="rescan-limit" name="limit" type="number" min="1" max="50" value="{{ limit }}" class="form-control form-control-sm">
+    </div>
+    <div class="col-md-2 col-8 d-grid">
+      <button type="submit" class="btn btn-sm btn-accent">Найти кандидатов
+        <span id="rescan-spinner" class="htmx-indicator spinner-border spinner-border-sm ms-1" role="status" aria-hidden="true"></span>
+      </button>
+    </div>
+    <div class="col-md-6">
       <label class="form-label small" for="rescan-provider">Провайдер</label>
       <select id="rescan-provider" name="provider" class="form-select form-select-sm">
         <option value="">Все подходящие</option>
@@ -27,7 +43,7 @@
         {% endfor %}
       </select>
     </div>
-    <div class="col-md-3">
+    <div class="col-md-6">
       <label class="form-label small" for="rescan-category">Категория (уточняет шаблон поиска)</label>
       <select id="rescan-category" name="category_id" class="form-select form-select-sm">
         <option value="">Как у сущности / по шаблону провайдера</option>
@@ -41,15 +57,6 @@
           </optgroup>
         {% endfor %}
       </select>
-    </div>
-    <div class="col-md-1 col-4">
-      <label class="form-label small" for="rescan-limit">Лимит</label>
-      <input id="rescan-limit" name="limit" type="number" min="1" max="50" value="{{ limit }}" class="form-control form-control-sm">
-    </div>
-    <div class="col-md-2 col-8 d-grid">
-      <button type="submit" class="btn btn-sm btn-accent">Найти кандидатов
-        <span id="rescan-spinner" class="htmx-indicator spinner-border spinner-border-sm ms-1" role="status" aria-hidden="true"></span>
-      </button>
     </div>
   </form>
   <div id="rescan-results" class="mt-3">

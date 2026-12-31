@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dwmb.config import Settings
 from dwmb.db.models import Entity, ExternalId
 from dwmb.normalize import normalize_title
+from dwmb.providers import PROVIDER_INFO, ProviderError, build_provider
 from dwmb.schemas import (
     ProviderCandidate,
     ProviderSearchRequest,
@@ -17,7 +18,8 @@ from dwmb.schemas import (
 )
 from dwmb.services import enrichment
 from dwmb.services.entities import get_entity, resolve_category
-from dwmb.services.errors import ValidationError
+from dwmb.services.errors import DomainError, ValidationError
+from dwmb.services.import_reference import parse_provider_reference
 
 
 def _candidate_title_variants(candidate: ProviderCandidate) -> list[str]:
@@ -185,4 +187,112 @@ async def rescan_search(
     )
 
 
-__all__ = ["rescan_search"]
+async def rescan_reference(
+    session: AsyncSession,
+    settings: Settings,
+    entity_id: int,
+    *,
+    reference: str,
+    provider: str | None = None,
+    category_id: int | None = None,
+    category: str | None = None,
+    template: str | None = None,
+) -> RescanSearchResponse:
+    """Находит кандидата по прямой ссылке или внешнему ID провайдера."""
+    entity = await get_entity(session, entity_id)
+    text = (reference or "").strip()
+    if not text:
+        raise ValidationError("Укажите ссылку или внешний ID")
+    selected_category = None
+    if category_id is not None or category:
+        selected_category = await resolve_category(session, category_id, category)
+    template_hint = (
+        selected_category.template
+        if selected_category is not None
+        else (template or entity.category.template)
+    )
+    provider_hint = (provider or "").strip() or None
+    parsed = parse_provider_reference(
+        text,
+        provider_hint=provider_hint,
+        template_hint=template_hint,
+    )
+    if parsed.provider not in PROVIDER_INFO:
+        raise DomainError(f"Неизвестный провайдер: {parsed.provider}")
+    async with enrichment.make_http_client(settings) as client:
+        provider_obj = build_provider(parsed.provider, settings, client)
+        if not provider_obj.is_configured():
+            info = PROVIDER_INFO.get(parsed.provider)
+            env_hint = info.env_var if info else ""
+            raise DomainError(f"Провайдер {parsed.provider} не настроен ({env_hint})")
+        try:
+            payload = await provider_obj.fetch(
+                parsed.external_id,
+                template=parsed.template or template_hint,
+            )
+        except ProviderError as exc:
+            raise DomainError(str(exc)) from exc
+    source_url = next(
+        (
+            item.url
+            for item in payload.external_ids
+            if item.provider == parsed.provider and item.external_id == payload.external_id and item.url
+        ),
+        None,
+    )
+    subtitle = next(
+        (item.title.strip() for item in payload.titles if item.title and item.title.strip()),
+        None,
+    )
+    candidate = ProviderCandidate(
+        provider=parsed.provider,
+        external_id=payload.external_id,
+        title=payload.title,
+        subtitle=subtitle,
+        year=payload.year,
+        image_url=payload.image_url,
+        source_url=source_url,
+        template=payload.template,
+        score=1.0,
+        raw={
+            "overview": payload.description,
+            "title_variants": [
+                payload.title,
+                *(item.title for item in payload.titles if item.title),
+            ],
+        },
+    )
+    owner_map = await _owner_map(
+        session,
+        [(candidate.provider.strip().lower(), candidate.external_id.strip())],
+    )
+    owner = owner_map.get((candidate.provider.strip().lower(), candidate.external_id.strip()))
+    if owner is None:
+        match_status: Literal["new", "current", "conflict"] = "new"
+        existing_id: int | None = None
+        existing_title: str | None = None
+    elif owner[0] == entity.id:
+        match_status = "current"
+        existing_id = owner[0]
+        existing_title = owner[1]
+    else:
+        match_status = "conflict"
+        existing_id = owner[0]
+        existing_title = owner[1]
+    rescan_candidate = RescanCandidate(
+        **candidate.model_dump(),
+        existing_entity_id=existing_id,
+        existing_entity_title=existing_title,
+        match_status=match_status,
+        match_score=1.0,
+        recommended=match_status != "conflict",
+    )
+    return RescanSearchResponse(
+        entity_id=entity.id,
+        query=text,
+        candidates=[rescan_candidate],
+        errors=[],
+    )
+
+
+__all__ = ["rescan_reference", "rescan_search"]

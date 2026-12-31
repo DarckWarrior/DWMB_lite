@@ -321,6 +321,34 @@ def _parse_entity_ref(raw: str) -> int:
     raise ValidationError("Выберите сущность из подсказок списка или укажите её #ID")
 
 
+def _looks_like_provider_reference(value: str) -> bool:
+    text = (value or "").strip()
+    if not text:
+        return False
+    lowered = text.casefold()
+    if "://" in lowered:
+        return True
+    if any(
+        host in lowered
+        for host in (
+            "themoviedb.org/",
+            "anilist.co/",
+            "openlibrary.org/",
+            "musicbrainz.org/",
+            "books.google.",
+            "music.apple.com/",
+            "itunes.apple.com/",
+        )
+    ):
+        return True
+    if re.match(
+        r"^(?:tmdb|anilist|openlibrary|googlebooks|musicbrainz|itunes)\s*[:\s]",
+        lowered,
+    ):
+        return True
+    return bool(re.match(r"^(?:movie|tv|collection|season|anilist|clip):", lowered))
+
+
 async def _resolve_entity_by_ref(session: AsyncSession, raw: str) -> Any:
     text = raw.strip()
     if not text:
@@ -2522,6 +2550,7 @@ def _rescan_panel_context(
     provider: str,
     category_id: int | None,
     limit: int,
+    reference: str = "",
     search_result: Any | None = None,
     search_error: str | None = None,
 ) -> dict[str, Any]:
@@ -2542,6 +2571,7 @@ def _rescan_panel_context(
         "categories": categories,
         "providers": providers,
         "query": query,
+        "reference": reference,
         "selected_provider": provider,
         "selected_category_id": category_id,
         "limit": limit,
@@ -2597,6 +2627,7 @@ async def entity_rescan_panel(
         provider="",
         category_id=None,
         limit=10,
+        reference="",
     )
     if _is_htmx(request):
         return _render(request, "partials/rescan_panel.html", context)
@@ -2611,6 +2642,9 @@ async def entity_rescan_search(
     settings = get_settings()
     form = await request.form()
     query = _form_text(form, "query")
+    reference = _form_text(form, "reference")
+    if not reference and query and _looks_like_provider_reference(query):
+        reference = query
     provider = _form_text(form, "provider")
     category_id = _to_int(_form_text(form, "category_id"))
     limit = _to_int(_form_text(form, "limit")) or 10
@@ -2624,7 +2658,19 @@ async def entity_rescan_search(
     categories = await entity_service.list_categories(session)
     search_result = None
     search_error: str | None = None
-    if not query:
+    if reference:
+        try:
+            search_result = await rescan_service.rescan_reference(
+                session,
+                settings,
+                entity_id,
+                reference=reference,
+                provider=provider or None,
+                category_id=category_id,
+            )
+        except DomainError as exc:
+            search_error = exc.detail
+    elif not query:
         search_error = "Введите запрос для поиска"
     else:
         try:
@@ -2644,6 +2690,7 @@ async def entity_rescan_search(
         categories,
         settings,
         query=query,
+        reference=reference,
         provider=provider,
         category_id=category_id,
         limit=limit,

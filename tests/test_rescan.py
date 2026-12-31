@@ -1016,6 +1016,72 @@ async def test_rescan_web_panel_search_apply_and_fallbacks(
     assert "notice" in _query(location)
 
 
+async def test_rescan_reference_web_and_api(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    target = await _create(client, category="film", title="Старое название")
+    hx = {"HX-Request": "true"}
+
+    panel = await client.get(f"/entity/{target['id']}/rescan", headers=hx)
+    assert panel.status_code == 200
+    assert 'name="reference"' in panel.text
+    assert "Или ссылка / ID провайдера" in panel.text
+
+    found = await _post(
+        client,
+        f"/entity/{target['id']}/rescan",
+        {
+            "reference": "https://www.themoviedb.org/movie/27205-inception",
+            "provider": "tmdb",
+            "limit": "5",
+        },
+        headers=hx,
+    )
+    assert found.status_code == 200
+    assert "<!doctype" not in found.text.lower()
+    assert "movie:27205" in found.text
+    assert "ещё не в базе" in found.text
+    assert "рекомендуется" in found.text
+    assert "Сравнить поля" in found.text
+    assert "/enrich/add-source" in found.text
+    assert f'action="/entity/{target["id"]}/rescan/apply"' in found.text
+
+    # Ссылку можно вставить и в основное поле запроса.
+    pasted = await _post(
+        client,
+        f"/entity/{target['id']}/rescan",
+        {"query": "https://www.themoviedb.org/movie/27205-inception", "provider": "tmdb"},
+        headers=hx,
+    )
+    assert pasted.status_code == 200
+    assert "movie:27205" in pasted.text
+
+    api = await client.post(
+        f"/api/v1/entities/{target['id']}/rescan/search",
+        json={"reference": "tmdb movie:27205", "provider": "tmdb"},
+    )
+    assert api.status_code == 200, api.text
+    data = api.json()
+    assert len(data["candidates"]) == 1
+    candidate = data["candidates"][0]
+    assert candidate["external_id"] == "movie:27205"
+    assert candidate["provider"] == "tmdb"
+    assert candidate["template"] == "movie"
+    assert candidate["match_status"] == "new"
+    assert candidate["recommended"] is True
+    assert candidate["source_url"] == "https://www.themoviedb.org/movie/27205"
+
+    bad = await _post(
+        client,
+        f"/entity/{target['id']}/rescan",
+        {"reference": "https://example.com/unknown/1"},
+        headers=hx,
+    )
+    assert bad.status_code == 200
+    assert "Не удалось распознать ссылку" in bad.text
+
+
 async def test_import_apply_with_entity_id_and_replace_mode(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

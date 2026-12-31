@@ -181,6 +181,11 @@ def parse_provider_reference(
             "Не удалось определить провайдера. Вставьте ссылку или укажите ID вида "
             "«tmdb tv:57406», «tmdb movie:27205», «anilist:2205»"
         )
+    for separator in (":", " "):
+        prefix = f"{provider}{separator}"
+        if text.casefold().startswith(prefix):
+            text = text[len(prefix) :].strip()
+            break
     if provider == "tmdb":
         return _parse_tmdb(text, template_hint)
     if provider == "anilist":
@@ -204,9 +209,9 @@ def parse_provider_reference(
 
 def _parse_tmdb(text: str, template_hint: str | None) -> ProviderReference:
     value = text.strip()
+    value = value.replace(" ", ":") if " " in value else value
     if value.casefold().startswith("tmdb:"):
         value = value.split(":", 1)[1].strip()
-    value = value.replace(" ", ":") if " " in value else value
     if ":" in value:
         parts = value.split(":")
         prefix = parts[0].casefold()

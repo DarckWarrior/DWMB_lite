@@ -96,6 +96,17 @@ async def entity_rescan_search(
     session: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> RescanSearchResponse:
+    if data.reference and data.reference.strip():
+        return await rescan_service.rescan_reference(
+            session,
+            settings,
+            entity_id,
+            reference=data.reference,
+            provider=data.provider,
+            category_id=data.category_id,
+            category=data.category,
+            template=data.template,
+        )
     return await rescan_service.rescan_search(
         session,
         settings,

@@ -1,0 +1,54 @@
+{% if error %}
+  <div class="alert alert-danger py-2 px-3 small mb-0" role="alert">
+    {{ error }}
+    {% if parsed %}
+      <div class="mt-1">Разобрано: <span class="font-monospace">{{ parsed.provider }}: {{ parsed.external_id }}</span></div>
+    {% endif %}
+  </div>
+{% elif dry_run and plan %}
+  <div class="alert alert-info py-2 px-3 small mb-2">
+    <strong>Проверка без записи (dry-run).</strong>
+    Источник: <span class="font-monospace">{{ parsed.provider }}: {{ parsed.external_id }}</span>.
+  </div>
+  <div class="card-panel p-2">
+    <div class="d-flex flex-wrap align-items-center gap-2">
+      <strong>{{ plan.title }}</strong>
+      {% if plan.year %}<span class="muted small">{{ plan.year }}</span>{% endif %}
+      <span class="chip">{{ TEMPLATE_LABELS.get(plan.template, plan.template) }}</span>
+      {% if plan.action == "create" %}
+        <span class="job-status queued">создать</span>
+      {% else %}
+        <span class="job-status running">обновить</span>
+      {% endif %}
+      {% if plan.existing_entity_id %}
+        <a href="/entity/{{ plan.existing_entity_id }}" class="small">Существующая карточка #{{ plan.existing_entity_id }} ↗</a>
+      {% endif %}
+    </div>
+    <div class="muted small mt-1">
+      Внешние ID:
+      {% for ext in plan.external_ids %}<span class="chip me-1">{{ ext }}</span>{% endfor %}
+    </div>
+    <div class="muted small mt-1">
+      Связей: {{ plan.relations }}
+      {% if plan.related_by_template %}
+        · {% for tpl, count in plan.related_by_template.items() %}{{ TEMPLATE_LABELS.get(tpl, tpl) }}: {{ count }}{% if not loop.last %}, {% endif %}{% endfor %}
+      {% endif %}
+      {% if plan.meta_fields %} · meta: {{ plan.meta_fields|join(", ") }}{% endif %}
+    </div>
+  </div>
+{% elif notice %}
+  <div class="alert alert-success py-2 px-3 small mb-0" role="alert">
+    {{ notice }}
+    {% if entity %}
+      <a href="/entity/{{ entity.id }}" target="_blank" rel="noopener noreferrer" class="alert-link ms-1">Открыть карточку ↗</a>
+    {% endif %}
+  </div>
+  {% if warnings %}
+    <div class="alert alert-warning py-2 px-3 small mt-2 mb-0" role="alert">
+      <strong>Предупреждения:</strong>
+      <ul class="mb-0 mt-1">
+        {% for warning in warnings %}<li>{{ warning }}</li>{% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+{% endif %}

@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (103 теста)
+## Что покрыто (106 тестов)
 
 ### `tests/test_core_api.py` (5)
 
@@ -155,6 +155,12 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_replace_uses_explicit_category` — явно переданная категория (`anime-film`) применяется и отражается в `category_changed`.
 - `test_replace_conflict_raises_before_any_mutations` — занятый внешний ID даёт `ConflictError` с `existing_entity_id`/`existing_entity_title`; поля, медиа, связи, `source_records` и поисковый документ не изменяются, новые сущности не создаются.
 - `test_replace_preserves_series_episode_contains` — валидная структурная связь `series → episode` с атрибутами сезона/эпизода сохраняется после смены данных сериала.
+
+### `tests/test_import_reference.py` (3)
+
+- `test_parse_provider_reference_urls_and_ids` — разбор ссылок TMDB (фильм, сериал со slug, сезон, коллекция), AniList, Open Library, Google Books, MusicBrainz, iTunes/Apple Music и внешних ID (`tmdb tv:57406`, `anilist:2205`, raw ID с подсказкой шаблона).
+- `test_parse_provider_reference_errors` — пустая ссылка, неизвестный домен, неоднозначный числовой ID/MBID, неподдерживаемая ссылка TMDB person.
+- `test_import_by_id_web_dry_run_and_create` — страница `/import` с формой импорта по ID/ссылке, dry-run план `tv:1396`, создание сериала в категории `anime-series` по `tmdb tv:1396`, идемпотентное обновление по TMDB-ссылке и ошибка нераспознанной ссылки.
 
 ### `tests/test_enrichment_review.py` (2)
 

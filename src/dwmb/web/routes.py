@@ -66,6 +66,7 @@ from dwmb.services import relation_types as relation_types_service
 from dwmb.services import rescan as rescan_service
 from dwmb.services import search as search_service
 from dwmb.services.errors import DomainError, DuplicateEntityError, NotFoundError, ValidationError
+from dwmb.services.import_reference import ProviderReference, parse_provider_reference
 from dwmb.services.stats import get_stats
 
 router = APIRouter(include_in_schema=False)
@@ -4102,6 +4103,100 @@ def _parse_batch_lines(raw: str) -> tuple[list[dict[str, Any]], list[str]]:
             item["category"] = parts[2]
         rows.append(item)
     return rows, problems
+
+
+@router.post("/import/by-id", response_class=HTMLResponse)
+async def import_by_id_partial(request: Request, session: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    settings = get_settings()
+    form = await request.form()
+    reference = _form_text(form, "reference")
+    provider = _form_text(form, "provider") or None
+    category_id = _to_int(_form_text(form, "category_id"))
+    mode = _parse_apply_mode(_form_text(form, "mode"))
+    download_media = bool(form.get("download_media"))
+    dry_run = bool(form.get("dry_run"))
+
+    def render_result(context: dict[str, Any]) -> HTMLResponse:
+        return _render(request, "partials/import_by_id_result.html", context)
+
+    parsed: ProviderReference | None = None
+    try:
+        category = None
+        if category_id is not None:
+            category = await entity_service.resolve_category(session, category_id, None)
+        parsed = parse_provider_reference(
+            reference,
+            provider_hint=provider,
+            template_hint=category.template if category is not None else None,
+        )
+    except (DomainError, ValidationError) as exc:
+        detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+        return render_result({"error": detail, "reference": reference})
+    item: dict[str, Any] = {
+        "provider": parsed.provider,
+        "external_id": parsed.external_id,
+    }
+    if parsed.template:
+        item["template"] = parsed.template
+    if category_id is not None:
+        item["category_id"] = category_id
+    try:
+        report = await enrichment.import_batch(
+            session,
+            settings,
+            ImportBatchRequest(
+                items=[item],
+                mode=mode,
+                download_media=download_media,
+                dry_run=dry_run,
+            ),
+        )
+    except (DomainError, ValidationError) as exc:
+        detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+        return render_result({"error": detail, "parsed": parsed})
+    if report["errors"]:
+        detail = str(report["errors"][0].get("error") or "Ошибка импорта")
+        return render_result({"error": detail, "parsed": parsed, "reference": reference})
+    item_report = report["items"][0] if report["items"] else None
+    if dry_run:
+        return render_result(
+            {
+                "dry_run": True,
+                "plan": item_report,
+                "parsed": parsed,
+            }
+        )
+    entity_id = item_report.get("entity_id") if item_report else None
+    entity = None
+    if entity_id is not None:
+        try:
+            entity = await entity_service.get_entity(session, int(entity_id))
+        except DomainError:
+            entity = None
+    action = "создана" if item_report and item_report.get("action") == "created" else "обновлена"
+    title = (
+        str(item_report.get("title"))
+        if item_report and item_report.get("title")
+        else (entity.title if entity is not None else parsed.external_id)
+    )
+    notice = f"Сущность «{title}» {action} из {parsed.provider}: {parsed.external_id}"
+    if item_report is not None:
+        notice += (
+            f"; связанных сущностей создано: {item_report.get('related_entities_created', 0)}, "
+            f"связей: {item_report.get('relations_created', 0)}"
+        )
+    warnings = list(item_report.get("warnings") or []) if item_report is not None else []
+    return render_result(
+        {
+            "dry_run": False,
+            "entity": entity,
+            "entity_id": entity.id if entity is not None else None,
+            "notice": notice,
+            "warnings": warnings,
+            "report": item_report,
+            "parsed": parsed,
+        }
+    )
 
 
 @router.post("/import/batch", response_class=HTMLResponse)

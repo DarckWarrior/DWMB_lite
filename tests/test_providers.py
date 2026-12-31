@@ -924,6 +924,7 @@ async def test_tmdb_provider_mapping() -> None:
             "season:1396:1",
             "season:1396:2",
         ]
+        assert await provider.list_tv_seasons("tv:1396") == [1, 2]
 
         _, season, episodes = await provider.fetch_tv_season("tv:1396", 1)
         assert season == 1

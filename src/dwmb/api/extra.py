@@ -239,6 +239,43 @@ async def providers_enrich(
     return job
 
 
+@router.post("/providers/load-seasons", tags=["providers"])
+async def providers_load_seasons(
+    data: LoadEpisodesRequest,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    return await enrichment_service.load_series_seasons(
+        session,
+        settings,
+        entity_id=data.entity_id,
+        season_numbers=data.season_numbers,
+        download_media=data.download_media,
+    )
+
+
+@router.post(
+    "/providers/load-seasons/async",
+    response_model=JobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["jobs"],
+)
+async def providers_load_seasons_async(
+    data: LoadEpisodesRequest,
+    session: AsyncSession = Depends(get_db),
+) -> Any:
+    job = await jobs_service.create_job(
+        session,
+        "load_seasons",
+        {
+            "entity_id": data.entity_id,
+            "season_numbers": data.season_numbers or [],
+            "download_media": data.download_media,
+        },
+    )
+    return job
+
+
 @router.post("/providers/load-episodes", tags=["providers"])
 async def providers_load_episodes(
     data: LoadEpisodesRequest,

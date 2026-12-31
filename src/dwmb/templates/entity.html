@@ -189,60 +189,88 @@
 
   {% if entity.template == "series" %}
   <section class="related-section">
-    <h2 class="section-heading">Эпизоды</h2>
+    <h2 class="section-heading">Сезоны и эпизоды</h2>
     {% if seasons %}
       {% for row in seasons %}
-      <div class="season-block">
-        <h3 class="season-title">
-          <a href="/entity/{{ row.entity.id }}">Сезон {{ row.season_number if row.season_number else loop.index }}</a>
+      <details class="card-panel season-spoiler">
+        <summary>
+          <span class="season-title mb-0">Сезон {{ row.season_number if row.season_number else loop.index }}</span>
           {% set season_title = "Сезон " ~ row.season_number if row.season_number else "" %}
           {% if row.entity.title and row.entity.title != season_title %}<span class="muted">· {{ row.entity.title }}</span>{% endif %}
           {% if row.entity.year %}<span class="muted small">{{ row.entity.year }}</span>{% endif %}
-          {% if row.episodes_count %}<span class="muted small">{{ row.episodes_count }} эп.</span>{% endif %}
-        </h3>
-        {% if row.episodes %}
-        <ul class="episode-list">
-          {% for ep in row.episodes %}
-          <li>
-            <span class="ep-num">
-              {%- if row.season_number %}{{ row.season_number }}x{% endif -%}
-              {%- if ep.episode_number %}{{ "%02d"|format(ep.episode_number) }}{% else %}—{% endif -%}
-            </span>
-            <a href="/entity/{{ ep.entity.id }}">{{ ep.entity.title }}</a>
-            {% if ep.entity.year %}<span class="muted small ms-auto">{{ ep.entity.year }}</span>{% endif %}
-          </li>
-          {% endfor %}
-        </ul>
-        {% else %}
-        <p class="muted small mb-0">Эпизоды сезона ещё не загружены. <a href="/entity/{{ row.entity.id }}">Открыть сезон</a></p>
-        {% endif %}
-      </div>
+          <span class="badge-count ms-auto">{% if row.episodes_count %}{{ row.episodes_count }} эп.{% else %}эпизоды не загружены{% endif %}</span>
+        </summary>
+        <div class="season-spoiler-body">
+          <div class="d-flex align-items-center gap-2 mb-2">
+            <a href="/entity/{{ row.entity.id }}" class="btn btn-sm btn-outline-light">Карточка сезона</a>
+          </div>
+          {% if row.episodes %}
+          <ul class="episode-list">
+            {% for ep in row.episodes %}
+            <li>
+              <span class="ep-num">
+                {%- if row.season_number %}{{ row.season_number }}x{% endif -%}
+                {%- if ep.episode_number %}{{ "%02d"|format(ep.episode_number) }}{% else %}—{% endif -%}
+              </span>
+              <a href="/entity/{{ ep.entity.id }}">{{ ep.entity.title }}</a>
+              {% if ep.entity.year %}<span class="muted small ms-auto">{{ ep.entity.year }}</span>{% endif %}
+            </li>
+            {% endfor %}
+          </ul>
+          {% else %}
+          <p class="muted small mb-0">Эпизоды сезона ещё не загружены. <a href="/entity/{{ row.entity.id }}">Открыть сезон</a></p>
+          {% endif %}
+        </div>
+      </details>
       {% endfor %}
     {% endif %}
     {% if episode_groups %}
       {% for group in episode_groups %}
-      <div class="season-block">
-        <h3 class="season-title">{% if group.season %}Сезон {{ group.season }}{% else %}Без сезона{% endif %}</h3>
-        <ul class="episode-list">
-          {% for row in group.rows %}
-          <li>
-            <span class="ep-num">
-              {%- if group.season %}{{ group.season }}x{% endif -%}
-              {%- if row.episode_number %}{{ "%02d"|format(row.episode_number) }}{% else %}—{% endif -%}
-            </span>
-            <a href="/entity/{{ row.entity.id }}">{{ row.entity.title }}</a>
-            {% if row.entity.year %}<span class="muted small ms-auto">{{ row.entity.year }}</span>{% endif %}
-          </li>
-          {% endfor %}
-        </ul>
-      </div>
+      <details class="card-panel season-spoiler">
+        <summary>
+          <span class="season-title mb-0">{% if group.season %}Сезон {{ group.season }}{% else %}Без сезона{% endif %}</span>
+          <span class="badge-count ms-auto">{{ group.rows|length }} эп.</span>
+        </summary>
+        <div class="season-spoiler-body">
+          <ul class="episode-list">
+            {% for row in group.rows %}
+            <li>
+              <span class="ep-num">
+                {%- if group.season %}{{ group.season }}x{% endif -%}
+                {%- if row.episode_number %}{{ "%02d"|format(row.episode_number) }}{% else %}—{% endif -%}
+              </span>
+              <a href="/entity/{{ row.entity.id }}">{{ row.entity.title }}</a>
+              {% if row.entity.year %}<span class="muted small ms-auto">{{ row.entity.year }}</span>{% endif %}
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+      </details>
       {% endfor %}
     {% endif %}
     {% if not seasons and not episode_groups %}
-      <p class="muted">Эпизоды ещё не загружены. Они создаются только по запросу.</p>
+      <p class="muted">Эпизоды ещё не загружены. Сначала загрузите сезоны из TMDB, затем эпизоды в карточке сезона.</p>
     {% endif %}
     <details class="card-panel inline-details mt-2">
-      <summary>Загрузить эпизоды из TMDB</summary>
+      <summary>Загрузить сезоны из TMDB</summary>
+      <form method="post" action="/entity/{{ entity.id }}/seasons" class="row g-2 align-items-end mt-1">
+        <div class="col-sm-6">
+          <label class="form-label small">Сезоны через запятую (пусто — все сезоны)</label>
+          <input name="season_numbers" class="form-control form-control-sm" placeholder="1, 2">
+        </div>
+        <div class="col-sm-4">
+          <label class="form-check small mb-1">
+            <input type="checkbox" name="download_media" value="1" class="form-check-input"> Скачать постеры сезонов
+          </label>
+        </div>
+        <div class="col-sm-2">
+          <button type="submit" class="btn btn-sm btn-accent w-100">Загрузить</button>
+        </div>
+      </form>
+      <p class="form-text mb-0">Создаются карточки сезонов с описанием, постером и кредитами; эпизоды загружаются из карточки сезона.</p>
+    </details>
+    <details class="card-panel inline-details mt-2">
+      <summary>Загрузить эпизоды из TMDB (вместе с сезонами)</summary>
       <form method="post" action="/entity/{{ entity.id }}/episodes" class="row g-2 align-items-end mt-1">
         <div class="col-sm-6">
           <label class="form-label small">Сезоны через запятую (пусто — все сезоны)</label>
@@ -257,7 +285,7 @@
           <button type="submit" class="btn btn-sm btn-accent w-100">Загрузить</button>
         </div>
       </form>
-      <p class="form-text mb-0">Задание выполняется фоновым обработчиком; результат — в разделе «Задания».</p>
+      <p class="form-text mb-0">Второй режим: создаются сезоны и сразу эпизоды; эпизоды показываются под спойлерами сезонов. Задание выполняется фоновым обработчиком.</p>
     </details>
   </section>
   {% endif %}

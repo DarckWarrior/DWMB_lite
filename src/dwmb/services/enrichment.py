@@ -1550,6 +1550,19 @@ async def apply_provider_item(
 
         await session.flush()
         await refresh_search_document(session, target.id)
+        if payload.template == "season" and target.category.template == "season":
+            report.update(
+                await _ensure_parent_series_for_season(
+                    session,
+                    settings,
+                    client,
+                    provider_name=provider_name,
+                    payload=payload,
+                    season_entity=target,
+                    download_media=download_media,
+                    warnings=warnings,
+                )
+            )
         if replace_applied:
             current_neighbors = await neighbor_ids(session, target.id)
             for neighbor_id in sorted(old_neighbor_ids | current_neighbors):
@@ -2072,6 +2085,80 @@ async def _upsert_season_entity(
     return target, created
 
 
+async def _ensure_parent_series_for_season(
+    session: AsyncSession,
+    settings: Settings,
+    client: httpx.AsyncClient,
+    *,
+    provider_name: str,
+    payload: ProviderPayload,
+    season_entity: Entity,
+    download_media: bool,
+    warnings: list[str],
+) -> dict[str, Any]:
+    """Для TMDB-сезона находит/создаёт родительский сериал и связывает его с сезоном."""
+    if provider_name != "tmdb" or payload.template != "season":
+        return {}
+    parts = payload.external_id.split(":")
+    if len(parts) != 3 or parts[0] != "season" or not parts[1].isdigit() or not parts[2].isdigit():
+        return {}
+    tv_id, season_number = parts[1], int(parts[2])
+    parent_series = await _find_parent_series(session, season_entity.id)
+    parent_created = False
+    if parent_series is None:
+        parent_external_id = f"tv:{tv_id}"
+        parent_series = await find_existing_by_external_id(session, "tmdb", parent_external_id)
+        if parent_series is None:
+            parent_category = "anime-series" if season_entity.category.slug == "anime-season" else "series"
+            try:
+                parent_series, parent_report = await apply_provider_item(
+                    session,
+                    settings,
+                    provider_name="tmdb",
+                    external_id=parent_external_id,
+                    category=parent_category,
+                    template="series",
+                    mode="fill_empty",
+                    download_media=False,
+                    client=client,
+                    commit=False,
+                )
+            except DomainError as exc:
+                warnings.append(f"Не удалось создать материнский сериал: {exc.detail}")
+                return {}
+            parent_created = parent_report.get("action") == "created"
+            if (
+                download_media
+                and parent_series.poster_url
+                and await existing_asset(session, parent_series.id, "poster") is None
+            ):
+                _, media_warning = await fetch_and_store_image(
+                    session,
+                    parent_series,
+                    client,
+                    parent_series.poster_url,
+                    provider="tmdb",
+                    role="poster",
+                    replace=False,
+                )
+                if media_warning:
+                    warnings.append(f"Обложка сериала «{parent_series.title}»: {media_warning}")
+    link_created = await _ensure_contains_edge(
+        session,
+        parent_series.id,
+        season_entity.id,
+        position=season_number,
+        attributes={"season_number": season_number},
+    )
+    await refresh_search_document(session, parent_series.id)
+    return {
+        "parent_series_id": parent_series.id,
+        "parent_series_title": parent_series.title,
+        "parent_series_created": parent_created,
+        "parent_series_link_created": link_created,
+    }
+
+
 async def load_series_episodes(
     session: AsyncSession,
     settings: Settings,
@@ -2199,6 +2286,21 @@ async def load_series_episodes(
                 )
                 if warn:
                     report["warnings"].append(warn)
+            if parent_series is None and template == "season":
+                parent_info = await _ensure_parent_series_for_season(
+                    session,
+                    settings,
+                    client,
+                    provider_name="tmdb",
+                    payload=season_payload,
+                    season_entity=season_entity,
+                    download_media=download_media,
+                    warnings=report["warnings"],
+                )
+                if parent_info.get("parent_series_id"):
+                    report.update(parent_info)
+                    parent_series = await get_entity(session, int(parent_info["parent_series_id"]))
+                    report["series_id"] = parent_series.id
             if parent_series is not None:
                 await _ensure_contains_edge(
                     session,
@@ -2268,6 +2370,117 @@ async def load_series_episodes(
             await session.commit()
         if parent_series is not None:
             await refresh_search_document(session, parent_series.id)
+        await session.commit()
+    return report
+
+
+async def load_series_seasons(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    entity_id: int,
+    season_numbers: list[int] | None = None,
+    download_media: bool = False,
+) -> dict[str, Any]:
+    """Загружает сезоны сериала из TMDB отдельными сущностями и связывает их с сериалом."""
+    series = await get_entity(session, entity_id)
+    if series.category.template != "series":
+        raise DomainError("Сезоны можно загружать только для сущности с шаблоном «Сериал»")
+    tmdb_ext = await session.scalar(
+        select(ExternalId).where(ExternalId.entity_id == entity_id, ExternalId.provider == "tmdb")
+    )
+    if tmdb_ext is None or _tmdb_tv_ref(tmdb_ext.external_id) is None:
+        raise DomainError("У сериала нет внешнего ID TMDB")
+    tmdb_tv_id = _tmdb_tv_ref(tmdb_ext.external_id)
+    assert tmdb_tv_id is not None
+    if not settings.tmdb_api_key.strip():
+        raise DomainError("TMDB_API_KEY не задан")
+    report: dict[str, Any] = {
+        "entity_id": entity_id,
+        "series_id": series.id,
+        "seasons": [],
+        "seasons_created": 0,
+        "seasons_existing": 0,
+        "items": [],
+        "warnings": [],
+    }
+    async with make_http_client(settings) as client:
+        provider = TmdbProvider(settings, client)
+        if not provider.is_configured():
+            raise DomainError("TMDB_API_KEY не задан")
+        if season_numbers:
+            seasons = list(dict.fromkeys(int(number) for number in season_numbers))
+        else:
+            try:
+                seasons = await provider.list_tv_seasons(tmdb_tv_id)
+            except ProviderError as exc:
+                raise DomainError(str(exc)) from exc
+            if not seasons:
+                season_count = series.meta.get("seasons_count") if series.meta else None
+                if isinstance(season_count, int) and season_count > 0:
+                    seasons = list(range(1, min(season_count, 30) + 1))
+        if not seasons:
+            raise DomainError("У сериала не найдено сезонов в TMDB")
+        report["seasons"] = seasons
+        relation_definitions = await relation_types_service.get_relation_type_map(session)
+        season_category_slug = "anime-season" if series.category.slug == "anime-series" else "season"
+        for index, season_number in enumerate(seasons):
+            try:
+                season_payload, _ = await provider.fetch_tv_season_bundle(tmdb_tv_id, season_number)
+            except ProviderError as exc:
+                report["warnings"].append(str(exc))
+                continue
+            season_entity = await find_existing_by_external_id(session, "tmdb", season_payload.external_id)
+            if season_entity is None:
+                season_entity = await _find_series_season_entity(session, series.id, season_number)
+            category_slug = season_category_slug if season_entity is None else season_entity.category.slug
+            season_entity, created = await _upsert_season_entity(
+                session,
+                season_payload,
+                category_slug=category_slug,
+                existing=season_entity,
+                relation_definitions=relation_definitions,
+                warnings=report["warnings"],
+            )
+            if created:
+                report["seasons_created"] += 1
+            else:
+                report["seasons_existing"] += 1
+            if (
+                download_media
+                and season_payload.image_url
+                and await existing_asset(session, season_entity.id, "poster") is None
+            ):
+                _, warn = await fetch_and_store_image(
+                    session,
+                    season_entity,
+                    client,
+                    season_payload.image_url,
+                    provider="tmdb",
+                )
+                if warn:
+                    report["warnings"].append(warn)
+            link_created = await _ensure_contains_edge(
+                session,
+                series.id,
+                season_entity.id,
+                position=season_number,
+                attributes={"season_number": season_number},
+            )
+            report["items"].append(
+                {
+                    "id": season_entity.id,
+                    "title": season_entity.title,
+                    "season_number": season_number,
+                    "created": created,
+                    "link_created": link_created,
+                }
+            )
+            await refresh_search_document(session, season_entity.id)
+            await session.commit()
+            if index + 1 < len(seasons):
+                await asyncio.sleep(0.05)
+        await refresh_search_document(session, series.id)
         await session.commit()
     return report
 

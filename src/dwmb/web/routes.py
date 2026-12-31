@@ -221,6 +221,7 @@ def _is_htmx(request: Request) -> bool:
 JOB_TYPE_LABELS: dict[str, str] = {
     "enrich_batch": "Обогащение из провайдеров",
     "import_batch": "Пакетный импорт",
+    "load_seasons": "Загрузка сезонов",
     "load_episodes": "Загрузка эпизодов",
     "load_members": "Загрузка состава группы",
     "reindex": "Переиндексация поиска",
@@ -2203,6 +2204,28 @@ async def entity_rescan_apply(
             {"import_error": None, "message": notice, "entity": entity},
         )
     return _redirect(f"/entity/{entity_id}", notice=notice)
+
+
+@router.post("/entity/{entity_id}/seasons")
+async def entity_load_seasons(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    form = await request.form()
+    raw_seasons = _form_text(form, "season_numbers")
+    seasons = [int(number) for number in re.findall(r"\d+", raw_seasons)] or None
+    download_media = bool(form.get("download_media"))
+    try:
+        entity = await entity_service.get_entity(session, entity_id)
+    except DomainError as exc:
+        return _redirect("/search", error=exc.detail)
+    if entity.category.template != "series":
+        return _redirect(f"/entity/{entity_id}", error="Сезоны можно загружать только у сериала")
+    job = await jobs_service.create_job(
+        session,
+        "load_seasons",
+        {"entity_id": entity_id, "season_numbers": seasons, "download_media": download_media},
+    )
+    return _redirect("/jobs", notice=f"Задание #{job.id} на загрузку сезонов поставлено в очередь")
 
 
 @router.post("/entity/{entity_id}/episodes")

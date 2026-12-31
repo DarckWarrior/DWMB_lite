@@ -772,6 +772,28 @@ class TmdbProvider(Provider):
             add_person(member, "starring", attrs, position=index + 1)
         return related
 
+    async def list_tv_seasons(self, tv_id: str) -> list[int]:
+        """Возвращает номера обычных сезонов сериала из карточки TMDB."""
+        kind, raw_tv_id = self._parse_id(tv_id, "series")
+        if kind != "tv":
+            raise ProviderError("TMDB: сезоны можно загружать только для сериала (tv:ID)")
+        data = await self._request(f"/tv/{raw_tv_id}", params={"language": "ru-RU"})
+        numbers = sorted(
+            {
+                int(season["season_number"])
+                for season in data.get("seasons") or []
+                if isinstance(season, dict)
+                and isinstance(season.get("season_number"), int)
+                and season["season_number"] >= 1
+            }
+        )
+        if numbers:
+            return numbers
+        count = data.get("number_of_seasons")
+        if isinstance(count, int) and count > 0:
+            return list(range(1, min(count, 30) + 1))
+        return []
+
     async def _fetch_season_data(self, raw_tv_id: str, season_number: int) -> dict[str, Any]:
         return await self._request(
             f"/tv/{raw_tv_id}/season/{season_number}",

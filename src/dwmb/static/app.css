@@ -279,6 +279,17 @@ main {
   filter: invert(1) grayscale(1) brightness(1.6);
 }
 
+.alert .alert-link,
+.alert-success .alert-link {
+  color: var(--accent-strong);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.alert .alert-link:hover {
+  color: var(--accent);
+}
+
 /* ---------- Общие блоки ---------- */
 
 .card-panel {
@@ -857,6 +868,45 @@ main {
   font-weight: 700;
   color: var(--accent-strong);
   margin-bottom: 0.35rem;
+}
+
+.season-spoiler {
+  padding: 0.55rem 0.8rem;
+  margin-bottom: 0.45rem;
+}
+
+.season-spoiler > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.season-spoiler > summary::-webkit-details-marker {
+  display: none;
+}
+
+.season-spoiler > summary::before {
+  content: "▸";
+  color: var(--accent);
+  font-size: 0.9rem;
+  transition: transform 0.15s ease;
+}
+
+.season-spoiler[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.season-spoiler[open] > summary {
+  margin-bottom: 0.5rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.season-spoiler-body {
+  padding-top: 0.1rem;
 }
 
 .episode-list {

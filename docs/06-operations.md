@@ -109,7 +109,7 @@ curl -sS -X POST http://127.0.0.1:8000/api/v1/admin/reindex
 - Забирает самое старое задание `queued`, переводит в `running`, выполняет, пишет `result`/`error` и `finished_at`.
 - У `refresh_missing` и `check_collections` после каждой обработанной записи/коллекции в `jobs.result` сохраняется промежуточный прогресс (`processed`, `total`, `succeeded`, `failed`, `errors`, `in_progress: true`, без `items`) и обновляется `updated_at`; на `/jobs` он отображается как «Промежуточный прогресс». При ошибке задания `result` очищается.
 - При старте возвращает зависшие `running` в `queued` (сбрасывая `started_at` и промежуточный `result`).
-- Задания: `enrich_batch`, `import_batch`, `load_episodes`, `load_members`, `reindex`, `reload_posters`, `refresh_missing`, `check_collections`. Статус — `GET /api/v1/jobs/{id}` или страница `/jobs` (доступна из меню шестерёнки).
+- Задания: `enrich_batch`, `import_batch`, `load_seasons`, `load_episodes`, `load_members`, `reindex`, `reload_posters`, `refresh_missing`, `check_collections`. Статус — `GET /api/v1/jobs/{id}` или страница `/jobs` (доступна из меню шестерёнки).
 - Незавершённое задание `running` можно вернуть в очередь перезапуском worker-а.
 
 ## Экспорт и импорт базы данных через веб-интерфейс

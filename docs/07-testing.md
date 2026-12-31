@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (98 тестов)
+## Что покрыто (99 тестов)
 
 ### `tests/test_core_api.py` (5)
 
@@ -156,12 +156,14 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_replace_conflict_raises_before_any_mutations` — занятый внешний ID даёт `ConflictError` с `existing_entity_id`/`existing_entity_title`; поля, медиа, связи, `source_records` и поисковый документ не изменяются, новые сущности не создаются.
 - `test_replace_preserves_series_episode_contains` — валидная структурная связь `series → episode` с атрибутами сезона/эпизода сохраняется после смены данных сериала.
 
-### `tests/test_seasons.py` (4)
+### `tests/test_seasons.py` (6)
 
 - `test_season_categories_and_relations` — системные категории `season`/`anime-season`, пары `contains` (`series → season`, `season → episode`, совместимость `series → episode`), кредиты сезона `directed_by`/`written_by`/`starring`, запрет добавления сезона в коллекцию.
-- `test_web_season_card_and_series_seasons` — карточка сериала показывает сезон и вложенные эпизоды, карточка сезона — родительский сериал, эпизоды, форму загрузки и группу кредитов.
+- `test_web_season_card_and_series_seasons` — карточка сериала показывает сезон под спойлером `season-spoiler` и вложенные эпизоды, формы загрузки сезонов и эпизодов; карточка сезона — родительский сериал, эпизоды, форму загрузки и группу кредитов.
 - `test_rescan_season_category_finds_tmdb_seasons` — пересканирование с категорией `anime-season` и провайдером TMDB находит отдельные сезонные кандидаты `season:{tv}:{n}` с отдельными названиями, датами, постерами и приоритетом сезона по номеру в запросе.
-- `test_tmdb_season_apply_credits_and_replace_preserves_episodes` — применение TMDB `season:1396:1` создаёт сезон категории `anime-season` с описанием, метаданными, внешним ID и кредитами; `replace` сохраняет структурную связь `season → episode`.
+- `test_season_load_episodes_auto_creates_parent_series` — загрузка эпизодов из сезона без родителя автоматически создаёт материнский сериал `tv:1396`, связывает его с сезоном и создаёт эпизоды.
+- `test_load_seasons_creates_season_entities_without_episodes` — `POST /providers/load-seasons` создаёт только карточки сезонов с описанием/кредитами/внешним ID и связью `series → season`, без эпизодов; повтор идемпотентен; асинхронное задание `load_seasons` выполняется worker-ом.
+- `test_tmdb_season_apply_credits_and_replace_preserves_episodes` — применение TMDB `season:1396:1` создаёт сезон категории `anime-season` с описанием, метаданными, внешним ID и кредитами, автоматически создаёт и связывает материнский сериал; `replace` сохраняет структурную связь `season → episode` и не дублирует сериал.
 - `test_replace_preserves_album_tracks_and_reuses_song` — `replace` альбома сохраняет/обновляет связи `contains` на треки, переиспользует существующую песню по внешнему ID, создаёт новую и не дублирует старую.
 - `test_replace_removes_stale_poster_when_provider_has_no_image` — при отсутствии `image_url` старый локальный постер и превью удаляются, `poster_url` очищается (`media_action="removed"`).
 - `test_replace_without_download_media_keeps_local_poster` — при `download_media=False` существующее медиа не затрагивается.

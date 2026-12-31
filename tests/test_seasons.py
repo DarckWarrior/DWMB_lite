@@ -8,9 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from test_providers import _settings, mock_client
 
 from dwmb.config import get_settings
+from dwmb.db.session import get_sessionmaker
 from dwmb.schemas import EntityCreate, RelationCreate
 from dwmb.services import enrichment
 from dwmb.services.entities import add_relation, create_entity, get_entity_detail
+from dwmb.services.jobs import claim_next_job, execute_job
 
 
 async def _create(client: AsyncClient, **payload: Any) -> dict[str, Any]:
@@ -158,10 +160,14 @@ async def test_web_season_card_and_series_seasons(client: AsyncClient) -> None:
     series_page = await client.get(f"/entity/{series['id']}")
     assert series_page.status_code == 200
     assert f'href="/entity/{season["id"]}"' in series_page.text
+    assert "season-spoiler" in series_page.text
     assert "Сезон 1" in series_page.text
     assert "Пилот" in series_page.text
     assert "1x01" in series_page.text
+    assert "Загрузить сезоны из TMDB" in series_page.text
+    assert f'action="/entity/{series["id"]}/seasons"' in series_page.text
     assert "Загрузить эпизоды из TMDB" in series_page.text
+    assert f'action="/entity/{series["id"]}/episodes"' in series_page.text
 
     season_page = await client.get(f"/entity/{season['id']}")
     assert season_page.status_code == 200
@@ -230,6 +236,24 @@ async def test_tmdb_season_apply_credits_and_replace_preserves_episodes(
     relations = {(rel.relation_type, rel.entity.title) for rel in detail.relations}
     assert ("written_by", "Винс Гиллиган") in relations
     assert ("starring", "Брайан Крэнстон") in relations
+    parent_relations = [
+        rel
+        for rel in detail.relations
+        if rel.relation_type == "contains" and rel.direction == "in" and rel.entity.template == "series"
+    ]
+    assert len(parent_relations) == 1
+    assert parent_relations[0].entity.title == "Во все тяжкие"
+    assert parent_relations[0].attributes == {"season_number": 1}
+    parent_detail = await get_entity_detail(db_session, parent_relations[0].entity.id)
+    assert parent_detail.template == "series"
+    assert parent_detail.description and "наркобароном" in parent_detail.description
+    assert parent_detail.meta["seasons_count"] == 5
+    assert {(item.provider, item.external_id) for item in parent_detail.external_ids} == {
+        ("tmdb", "tv:1396"),
+        ("imdb", "tt0903747"),
+    }
+    assert report["parent_series_created"] is True
+    assert report["parent_series_link_created"] is True
 
     episode = await create_entity(
         db_session,
@@ -263,3 +287,117 @@ async def test_tmdb_season_apply_credits_and_replace_preserves_episodes(
     ]
     assert len(contained) == 1
     assert contained[0].attributes == {"season_number": 1, "episode_number": 1}
+    assert replace_report["parent_series_id"] == report["parent_series_id"]
+    assert replace_report["parent_series_created"] is False
+    assert replace_report["parent_series_link_created"] is False
+
+
+async def test_season_load_episodes_auto_creates_parent_series(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    season = await _create(
+        client,
+        category="anime-season",
+        title="Сезон 1",
+        meta={"season_number": 1},
+        external_ids=[
+            {
+                "provider": "tmdb",
+                "external_id": "season:1396:1",
+                "url": "https://www.themoviedb.org/tv/1396/season/1",
+            }
+        ],
+    )
+    loaded = await client.post("/api/v1/providers/load-episodes", json={"entity_id": season["id"]})
+    assert loaded.status_code == 200, loaded.text
+    result = loaded.json()
+    assert result["created"] == 2
+    assert result["seasons"] == [1]
+    assert result["parent_series_id"] is not None
+    season_detail = (await client.get(f"/api/v1/entities/{season['id']}")).json()
+    parent_edges = [
+        rel
+        for rel in season_detail["relations"]
+        if rel["relation_type"] == "contains" and rel["direction"] == "in"
+    ]
+    assert len(parent_edges) == 1
+    assert parent_edges[0]["entity"]["template"] == "series"
+    assert parent_edges[0]["entity"]["title"] == "Во все тяжкие"
+    assert parent_edges[0]["attributes"] == {"season_number": 1}
+    episode_edges = [
+        rel
+        for rel in season_detail["relations"]
+        if rel["relation_type"] == "contains" and rel["direction"] == "out"
+    ]
+    assert sorted(rel["entity"]["title"] for rel in episode_edges) == ["Кот в мешке", "Пилот"]
+
+
+async def test_load_seasons_creates_season_entities_without_episodes(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    series_resp = await client.post(
+        "/api/v1/providers/apply",
+        json={"provider": "tmdb", "external_id": "tv:1396", "category": "series"},
+    )
+    assert series_resp.status_code == 200, series_resp.text
+    series_id = series_resp.json()["entity"]["id"]
+    loaded = await client.post(
+        "/api/v1/providers/load-seasons",
+        json={"entity_id": series_id, "season_numbers": [1]},
+    )
+    assert loaded.status_code == 200, loaded.text
+    result = loaded.json()
+    assert result["seasons"] == [1]
+    assert result["seasons_created"] == 1
+    assert result["seasons_existing"] == 0
+    assert len(result["items"]) == 1
+    season_id = result["items"][0]["id"]
+    series_detail = (await client.get(f"/api/v1/entities/{series_id}")).json()
+    season_edges = [
+        rel
+        for rel in series_detail["relations"]
+        if rel["relation_type"] == "contains" and rel["direction"] == "out"
+    ]
+    assert len(season_edges) == 1
+    assert season_edges[0]["entity"]["id"] == season_id
+    assert season_edges[0]["attributes"] == {"season_number": 1}
+    season_detail = (await client.get(f"/api/v1/entities/{season_id}")).json()
+    assert season_detail["template"] == "season"
+    assert season_detail["description"] == "Первый сезон."
+    assert any(
+        item["provider"] == "tmdb" and item["external_id"] == "season:1396:1"
+        for item in season_detail["external_ids"]
+    )
+    season_relations = {(rel["relation_type"], rel["entity"]["title"]) for rel in season_detail["relations"]}
+    assert ("written_by", "Винс Гиллиган") in season_relations
+    assert not any(
+        rel["relation_type"] == "contains" and rel["direction"] == "out" for rel in season_detail["relations"]
+    )
+
+    repeat = await client.post(
+        "/api/v1/providers/load-seasons",
+        json={"entity_id": series_id, "season_numbers": [1]},
+    )
+    assert repeat.status_code == 200, repeat.text
+    assert repeat.json()["seasons_created"] == 0
+    assert repeat.json()["seasons_existing"] == 1
+
+    async_resp = await client.post(
+        "/api/v1/providers/load-seasons/async",
+        json={"entity_id": series_id, "season_numbers": [1]},
+    )
+    assert async_resp.status_code == 202, async_resp.text
+    job = async_resp.json()
+    assert job["type"] == "load_seasons"
+    async with get_sessionmaker()() as worker_session:
+        claimed = await claim_next_job(worker_session)
+        assert claimed is not None and claimed.id == job["id"]
+        finished = await execute_job(worker_session, settings, job["id"])
+    assert finished.status == "succeeded", finished.error
+    assert finished.result and finished.result["seasons_existing"] == 1

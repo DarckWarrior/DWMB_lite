@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (101 тест)
+## Что покрыто (103 теста)
 
 ### `tests/test_core_api.py` (5)
 
@@ -144,7 +144,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 ### `tests/test_anilist.py` (3)
 
-- `test_anilist_provider_search_and_fetch` — поиск и загрузка AniList через GraphQL-мок: варианты названий и синонимы, `TV_SHORT` → `series`, обложка, описание с очисткой HTML, жанры и ключевые слова из `tags` (без спойлеров и дублей жанров, по убыванию ранга), staff (`directed_by`/`written_by` только для значимых ролей), озвучка (`starring`), внешние ID и метаданные; `cover_images` возвращает `extraLarge`, `large` и `bannerImage`.
+- `test_anilist_provider_search_and_fetch` — поиск и загрузка AniList через GraphQL-мок: варианты названий и синонимы, `TV_SHORT` → `series`, обложка, описание с очисткой HTML, жанры и ключевые слова из `tags` (без спойлеров и дублей жанров, по убыванию ранга), студии из `studios.edges` (`meta.studio`), staff (`directed_by`/`written_by` только для значимых ролей), озвучка (`starring`), внешние ID и метаданные; `cover_images` возвращает `extraLarge`, `large` и `bannerImage`.
 - `test_anilist_provider_season_template` — поиск и загрузка с шаблоном `season`: кандидат и payload получают шаблон `season`, сохраняются эпизоды, staff и озвучка.
 - `test_refresh_falls_back_to_anilist_with_exact_year` — при ошибке TMDB задание переходит к AniList, принимает единственного кандидата с точным годом при кросс-языковом названии (`match_strategy=exact_year`), сохраняет обложку, связи и внешний ID AniList.
 
@@ -155,6 +155,11 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_replace_uses_explicit_category` — явно переданная категория (`anime-film`) применяется и отражается в `category_changed`.
 - `test_replace_conflict_raises_before_any_mutations` — занятый внешний ID даёт `ConflictError` с `existing_entity_id`/`existing_entity_title`; поля, медиа, связи, `source_records` и поисковый документ не изменяются, новые сущности не создаются.
 - `test_replace_preserves_series_episode_contains` — валидная структурная связь `series → episode` с атрибутами сезона/эпизода сохраняется после смены данных сериала.
+
+### `tests/test_enrichment_review.py` (2)
+
+- `test_review_preview_and_merge_mode` — предпросмотр различий TMDB (название, другие названия, описание, жанры, ключевые слова, студия, внешние ID, связи) и режим `merge`: объединение списков/студий (`GONZO, Warner Bros.`), добавление варианта названия, внешних ID, связей и абзаца описания; режим `fill_empty` не перезаписывает непустые поля.
+- `test_enrich_page_preview_apply_and_add_source` — страница `/entity/{id}/enrich` с выбором провайдера и HTMX-поиском, открытие таблицы сравнения, сохранение выбранных полей в режиме «Сложить», кнопка «Добавить источник» в импорте и обогащении (только внешний ID, идемпотентность, неизменность полей).
 
 ### `tests/test_seasons.py` (7)
 

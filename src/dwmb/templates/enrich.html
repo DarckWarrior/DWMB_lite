@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Дополнить из провайдера: {{ entity.title }} — DWMB lite{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+  <div>
+    <h1 class="page-title mb-1">Дополнить из провайдера</h1>
+    <div class="muted">{{ entity.title }}{% if entity.year %} ({{ entity.year }}){% endif %} · {{ entity.category.name }}</div>
+  </div>
+  <a href="/entity/{{ entity.id }}" class="btn btn-sm btn-outline-secondary">← К карточке</a>
+</div>
+
+<div class="alert alert-info small">
+  Выберите провайдера и найдите кандидата. После выбора откроется таблица сравнения текущих и новых значений:
+  можно вручную отредактировать значения, отметить нужные поля и выбрать режим
+  <strong>«Дополнить»</strong> (только пустые поля), <strong>«Сложить»</strong> (добавить новые значения к существующим)
+  или <strong>«Заменить»</strong> (переписать значения новыми).
+</div>
+
+<section class="card-panel">
+  <form method="post" action="/entity/{{ entity.id }}/enrich/search"
+        hx-post="/entity/{{ entity.id }}/enrich/search" hx-target="#enrich-results" hx-swap="innerHTML"
+        hx-indicator="#enrich-spinner" class="row g-2 align-items-end">
+    <div class="col-md-4">
+      <label class="form-label small" for="enrich-provider">Провайдер</label>
+      <select id="enrich-provider" name="provider" class="form-select">
+        <option value="">Все подходящие</option>
+        {% for p in providers %}
+          <option value="{{ p.code }}" {% if selected_provider == p.code %}selected{% endif %}>
+            {{ p.label }}{% if p.relevant %} · по шаблону{% endif %}{% if not p.configured %} (не настроен){% endif %}
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-4">
+      <label class="form-label small" for="enrich-query">Запрос (название)</label>
+      <input id="enrich-query" name="query" class="form-control" value="{{ query }}" required>
+    </div>
+    <div class="col-md-1 col-4">
+      <label class="form-label small" for="enrich-limit">Лимит</label>
+      <input id="enrich-limit" name="limit" type="number" min="1" max="50" value="10" class="form-control">
+    </div>
+    <div class="col-md-3 col-8 d-grid">
+      <button type="submit" class="btn btn-accent">Найти кандидатов
+        <span id="enrich-spinner" class="htmx-indicator spinner-border spinner-border-sm ms-1" role="status" aria-hidden="true"></span>
+      </button>
+    </div>
+  </form>
+  <div id="enrich-results" class="mt-3">
+    {% if searched %}{% include "partials/enrich_results.html" %}{% endif %}
+  </div>
+</section>
+{% endblock %}

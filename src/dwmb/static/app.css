@@ -1668,6 +1668,27 @@ main {
   white-space: nowrap;
 }
 
+.candidate-add-source {
+  margin-top: 0.3rem;
+}
+
+.candidate-add-source > summary {
+  cursor: pointer;
+  color: var(--accent-strong);
+}
+
+.candidate-add-source form {
+  flex-wrap: wrap;
+}
+
+.enrich-diff-table tbody tr.enrich-row-changed {
+  background: rgba(226, 180, 87, 0.08);
+}
+
+.enrich-diff-table textarea {
+  resize: vertical;
+}
+
 .htmx-indicator {
   display: none;
 }

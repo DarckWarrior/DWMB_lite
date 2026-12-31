@@ -61,6 +61,7 @@ query ($id: Int) {
     popularity
     coverImage { extraLarge large }
     bannerImage
+    studios { edges { isMain node { id name } } }
     title { romaji english native }
     synonyms
     staff(perPage: 12, sort: RELEVANCE) {
@@ -338,6 +339,22 @@ class AniListProvider(Provider):
             "keywords": _keywords(media, exclude=genres),
             "anilist_format": media.get("format"),
         }
+        studio_edges = ((media.get("studios") or {}).get("edges")) or []
+        main_studios: list[str] = []
+        other_studios: list[str] = []
+        for edge in studio_edges:
+            if not isinstance(edge, dict):
+                continue
+            studio_name = str((edge.get("node") or {}).get("name") or "").strip()
+            if not studio_name:
+                continue
+            if edge.get("isMain"):
+                main_studios.append(studio_name)
+            else:
+                other_studios.append(studio_name)
+        studios = dedupe_strings([*main_studios, *other_studios])
+        if studios:
+            meta["studio"] = ", ".join(studios)
         episodes = media.get("episodes")
         if isinstance(episodes, int) and episodes > 0:
             meta["episodes_count"] = episodes

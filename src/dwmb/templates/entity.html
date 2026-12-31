@@ -89,10 +89,8 @@
            title="Найти коллекцию TMDB, сохранить её и связать с записью">Найти коллекцию</a>
         {% endif %}
         {% if can_enrich %}
-        <form method="post" action="/entity/{{ entity.id }}/enrich">
-          <button type="submit" class="btn btn-sm btn-outline-light"
-                  title="Заполнить пустые поля из провайдера (фоновая задача)">Дополнить из провайдера</button>
-        </form>
+        <a href="/entity/{{ entity.id }}/enrich" class="btn btn-sm btn-outline-light"
+           title="Найти кандидата у провайдера, сравнить поля и выбрать режим: Дополнить, Сложить или Заменить">Дополнить из провайдера</a>
         {% endif %}
         <form method="post" action="/entity/{{ entity.id }}/delete"
               onsubmit="return confirm('Удалить сущность и все её связи?')">

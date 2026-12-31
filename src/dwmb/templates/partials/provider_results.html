@@ -22,6 +22,7 @@
   <div id="provider-bulk-status" class="my-2"></div>
   <div class="candidates-list">
     {% for c in candidates %}
+    {% set status_id = "provider-candidate-status-" ~ loop.index %}
     <div class="candidate-card">
       <label class="candidate-pick" title="Выбрать для массового импорта">
         <input type="checkbox" name="selected" form="provider-bulk-form"
@@ -47,7 +48,7 @@
         </div>
       </div>
       <form method="post" action="/import/apply" class="candidate-actions"
-            hx-post="/import/apply" hx-target="next .candidate-status" hx-swap="innerHTML">
+            hx-post="/import/apply" hx-target="#{{ status_id }}" hx-swap="innerHTML">
         <input type="hidden" name="provider" value="{{ c.provider }}">
         <input type="hidden" name="external_id" value="{{ c.external_id }}">
         {% if c.template %}<input type="hidden" name="template" value="{{ c.template }}">{% endif %}
@@ -58,7 +59,19 @@
         </label>
         <button type="submit" class="btn btn-sm btn-accent">Импортировать</button>
       </form>
-      <div class="candidate-status"></div>
+      <details class="candidate-add-source">
+        <summary class="small">Добавить источник</summary>
+        <form method="post" action="/import/add-source" class="candidate-actions mt-1"
+              hx-post="/import/add-source" hx-target="#{{ status_id }}" hx-swap="innerHTML">
+          <input type="hidden" name="provider" value="{{ c.provider }}">
+          <input type="hidden" name="external_id" value="{{ c.external_id }}">
+          <input type="hidden" name="url" value="{{ c.source_url or '' }}">
+          <input name="entity_ref" class="form-control form-control-sm" placeholder="#ID или название карточки" required>
+          <button type="submit" class="btn btn-sm btn-outline-light">Добавить источник</button>
+        </form>
+        <div class="form-text">Допишет только внешний ID к указанной существующей карточке, не меняя её поля.</div>
+      </details>
+      <div id="{{ status_id }}" class="candidate-status"></div>
     </div>
     {% endfor %}
   </div>

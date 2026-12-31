@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}Сравнение полей: {{ entity.title }} — DWMB lite{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+  <div>
+    <h1 class="page-title mb-1">Сравнение полей</h1>
+    <div class="muted">
+      {{ entity.title }} ← {{ provider_label }}:
+      <span class="font-monospace">{{ external_id }}</span>
+      {% if source_url %}
+        · <a href="{{ source_url }}" target="_blank" rel="noopener noreferrer">Карточка провайдера ↗</a>
+      {% endif %}
+    </div>
+    <div class="muted small">
+      Кандидат: {{ payload_title }}{% if payload_year %} ({{ payload_year }}){% endif %}
+      · шаблон {{ TEMPLATE_LABELS.get(template, template) }}
+    </div>
+  </div>
+  <div class="d-flex gap-2">
+    <a href="/entity/{{ entity.id }}/enrich" class="btn btn-sm btn-outline-secondary">← К выбору кандидата</a>
+    <a href="/entity/{{ entity.id }}" class="btn btn-sm btn-outline-secondary">К карточке</a>
+  </div>
+</div>
+
+<form method="post" action="/entity/{{ entity.id }}/enrich/apply">
+  <input type="hidden" name="provider" value="{{ provider }}">
+  <input type="hidden" name="external_id" value="{{ external_id }}">
+  <input type="hidden" name="template" value="{{ template }}">
+  {% if source_url %}<input type="hidden" name="source_url" value="{{ source_url }}">{% endif %}
+
+  <div class="card-panel mb-3">
+    <div class="row g-3 align-items-end">
+      <div class="col-md-5">
+        <label class="form-label small" for="enrich-mode">Режим обогащения</label>
+        <select id="enrich-mode" name="mode" class="form-select form-select-sm">
+          {% for value, label in modes %}
+            <option value="{{ value }}" {% if selected_mode == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-4">
+        <label class="form-check small mb-1">
+          <input type="checkbox" name="download_media" value="1" class="form-check-input" checked>
+          Скачать обложку при изменении ссылки
+        </label>
+      </div>
+      <div class="col-md-3 d-grid">
+        <button type="submit" class="btn btn-accent">Сохранить карточку</button>
+      </div>
+    </div>
+    <p class="form-text mb-0 mt-2">
+      Отметьте поля для применения (по умолчанию включены все). Значения можно отредактировать вручную:
+      <strong>Дополнить</strong> заполняет только пустые поля, <strong>Сложить</strong> добавляет новые значения
+      к существующим (списки, названия, внешние ID, студии и связи), <strong>Заменить</strong> переписывает отмеченные поля.
+    </p>
+  </div>
+
+  <div class="table-responsive card-panel p-0">
+    <table class="table table-dark table-sm align-middle mb-0 enrich-diff-table">
+      <thead>
+        <tr>
+          <th style="width: 38px" title="Применить поле"></th>
+          <th style="min-width: 180px">Поле</th>
+          <th style="min-width: 280px">Текущее значение</th>
+          <th style="min-width: 280px">Новое значение</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr{% if row.changed %} class="enrich-row-changed"{% endif %}>
+          <td>
+            <input type="checkbox" name="fields" value="{{ row.key }}" class="form-check-input" checked
+                   aria-label="Применить поле {{ row.label }}">
+          </td>
+          <td>
+            <div class="fw-semibold">{{ row.label }}</div>
+            <div class="muted small font-monospace">{{ row.key }}</div>
+            {% if row.changed %}<span class="chip chip-warn mt-1">различается</span>{% endif %}
+          </td>
+          <td>
+            {% if row.multiline %}
+              <textarea name="current__{{ row.key }}" rows="{% if row.kind == 'longtext' %}6{% else %}4{% endif %}"
+                        class="form-control form-control-sm{% if row.readonly %} mt-1{% endif %}"
+                        {% if row.readonly %}readonly{% endif %}>{{ row.current_text }}</textarea>
+            {% else %}
+              <input type="text" name="current__{{ row.key }}" value="{{ row.current_text }}"
+                     class="form-control form-control-sm">
+            {% endif %}
+          </td>
+          <td>
+            {% if row.multiline %}
+              <textarea name="new__{{ row.key }}" rows="{% if row.kind == 'longtext' %}6{% else %}4{% endif %}"
+                        class="form-control form-control-sm"
+                        {% if row.readonly %}readonly{% endif %}>{{ row.new_text }}</textarea>
+            {% else %}
+              <input type="text" name="new__{{ row.key }}" value="{{ row.new_text }}"
+                     class="form-control form-control-sm">
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="d-flex flex-wrap gap-2 mt-3">
+    <button type="submit" class="btn btn-accent">Сохранить карточку</button>
+    <a href="/entity/{{ entity.id }}/enrich" class="btn btn-outline-secondary">Отмена</a>
+  </div>
+</form>
+{% endblock %}

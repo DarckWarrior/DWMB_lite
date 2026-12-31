@@ -55,6 +55,7 @@ from dwmb.services import collections as collections_service
 from dwmb.services import covers as covers_service
 from dwmb.services import database as database_service
 from dwmb.services import enrichment
+from dwmb.services import enrichment_review as review_service
 from dwmb.services import entities as entity_service
 from dwmb.services import jobs as jobs_service
 from dwmb.services import lists as lists_service
@@ -317,6 +318,42 @@ def _parse_entity_ref(raw: str) -> int:
     if raw.isdigit():
         return int(raw)
     raise ValidationError("Выберите сущность из подсказок списка или укажите её #ID")
+
+
+async def _resolve_entity_by_ref(session: AsyncSession, raw: str) -> Any:
+    text = raw.strip()
+    if not text:
+        raise ValidationError("Укажите сущность: #ID или название")
+    match = re.search(r"#(\d+)\s*$", text)
+    if match:
+        return await entity_service.get_entity(session, int(match.group(1)))
+    if text.isdigit():
+        return await entity_service.get_entity(session, int(text))
+    exact_rows = (
+        await session.execute(
+            select(Entity.id, Entity.title)
+            .where(func.lower(Entity.title) == text.casefold())
+            .order_by(Entity.id)
+            .limit(5)
+        )
+    ).all()
+    if len(exact_rows) == 1:
+        return await entity_service.get_entity(session, int(exact_rows[0].id))
+    if len(exact_rows) > 1:
+        raise ValidationError("Найдено несколько сущностей с таким названием — укажите #ID")
+    like_rows = (
+        await session.execute(
+            select(Entity.id, Entity.title)
+            .where(Entity.title.ilike(f"%{text}%"))
+            .order_by(Entity.id)
+            .limit(10)
+        )
+    ).all()
+    if len(like_rows) == 1:
+        return await entity_service.get_entity(session, int(like_rows[0].id))
+    if len(like_rows) > 1:
+        raise ValidationError("Найдено несколько сущностей — уточните название или укажите #ID")
+    raise ValidationError("Сущность не найдена — укажите #ID или название")
 
 
 def _parse_date_field(form: Any, key: str) -> date | None:
@@ -2186,6 +2223,267 @@ async def entity_collections_apply(
     return _redirect(f"/entity/{entity_id}", notice=notice)
 
 
+def _enrich_page_context(
+    entity: Any,
+    settings: Settings,
+    *,
+    query: str = "",
+    provider: str = "",
+    candidates: list[Any] | None = None,
+    errors: list[str] | None = None,
+    search_error: str | None = None,
+    searched: bool = False,
+) -> dict[str, Any]:
+    relevant = set(providers_for_template(entity.template))
+    providers = [
+        {
+            "code": info.code,
+            "label": info.label,
+            "configured": provider_configured(info.code, settings),
+            "relevant": info.code in relevant,
+            "searchable": info.searchable,
+        }
+        for info in PROVIDER_INFO.values()
+        if info.searchable
+    ]
+    return {
+        "entity": entity,
+        "entity_id": entity.id,
+        "providers": providers,
+        "query": query or entity.title,
+        "selected_provider": provider,
+        "candidates": candidates or [],
+        "errors": errors or [],
+        "search_error": search_error,
+        "searched": searched,
+        "relevant_providers": sorted(relevant),
+    }
+
+
+@router.get("/entity/{entity_id}/enrich", response_class=HTMLResponse)
+async def entity_enrich_page(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    settings = get_settings()
+    try:
+        entity = await entity_service.get_entity_detail(session, entity_id, include_relations=False)
+    except NotFoundError:
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    relevant = providers_for_template(entity.template)
+    if not relevant:
+        return _redirect(f"/entity/{entity_id}", error="Для этого типа сущностей нет провайдеров")
+    context = _enrich_page_context(entity, settings, provider="")
+    context["active"] = "import"
+    return _render(request, "enrich.html", context)
+
+
+@router.post("/entity/{entity_id}/enrich/search", response_class=HTMLResponse)
+async def entity_enrich_search(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    settings = get_settings()
+    form = await request.form()
+    query = _form_text(form, "query")
+    provider = _form_text(form, "provider")
+    limit = _to_int(_form_text(form, "limit")) or 10
+    limit = min(max(limit, 1), 50)
+    try:
+        entity = await entity_service.get_entity_detail(session, entity_id, include_relations=False)
+    except NotFoundError:
+        if _is_htmx(request):
+            return HTMLResponse("Сущность не найдена", status_code=404)
+        return _render(request, "error.html", {"message": "Сущность не найдена"}, status_code=404)
+    candidates: list[Any] = []
+    errors: list[str] = []
+    search_error: str | None = None
+    if not query:
+        search_error = "Введите запрос для поиска"
+    else:
+        try:
+            result = await rescan_service.rescan_search(
+                session,
+                settings,
+                entity_id,
+                query=query,
+                provider=provider or None,
+                limit=limit,
+            )
+            candidates = list(result.candidates)
+            errors = list(result.errors)
+        except (DomainError, ProviderError) as exc:
+            search_error = exc.detail if isinstance(exc, DomainError) else str(exc)
+    if _is_htmx(request):
+        return _render(
+            request,
+            "partials/enrich_results.html",
+            {
+                "entity": entity,
+                "entity_id": entity_id,
+                "candidates": candidates,
+                "errors": errors,
+                "search_error": search_error,
+                "query": query,
+                "provider": provider,
+                "limit": limit,
+            },
+        )
+    context = _enrich_page_context(
+        entity,
+        settings,
+        query=query,
+        provider=provider,
+        candidates=candidates,
+        errors=errors,
+        search_error=search_error,
+        searched=True,
+    )
+    context["active"] = "import"
+    return _render(request, "enrich.html", context)
+
+
+@router.get("/entity/{entity_id}/enrich/preview", response_class=HTMLResponse)
+async def entity_enrich_preview(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    settings = get_settings()
+    params = request.query_params
+    provider = (params.get("provider") or "").strip()
+    external_id = (params.get("external_id") or "").strip()
+    template = (params.get("template") or "").strip() or None
+    source_url = (params.get("source_url") or "").strip() or None
+    if not provider or not external_id:
+        return _redirect(f"/entity/{entity_id}/enrich", error="Не выбран кандидат провайдера")
+    try:
+        preview = await review_service.build_enrichment_preview(
+            session,
+            settings,
+            entity_id=entity_id,
+            provider_name=provider,
+            external_id=external_id,
+            template=template,
+            source_url=source_url,
+        )
+    except (DomainError, ProviderError, ValidationError) as exc:
+        detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+        return _redirect(f"/entity/{entity_id}/enrich", error=detail)
+    preview.update(
+        {
+            "modes": (
+                ("fill_empty", "Дополнить — только пустые поля"),
+                ("merge", "Сложить — добавить все значения к существующим"),
+                ("replace", "Заменить — переписать значения новыми"),
+            ),
+            "selected_mode": "fill_empty",
+            "active": "import",
+        }
+    )
+    return _render(request, "enrich_preview.html", preview)
+
+
+@router.post("/entity/{entity_id}/enrich/apply")
+async def entity_enrich_apply(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> RedirectResponse:
+    settings = get_settings()
+    form = await request.form()
+    provider = _form_text(form, "provider")
+    external_id = _form_text(form, "external_id")
+    template = _form_text(form, "template") or None
+    source_url = _form_text(form, "source_url") or None
+    mode = _form_text(form, "mode") or "fill_empty"
+    download_media = bool(form.get("download_media"))
+    selected_fields = [str(value) for value in form.getlist("fields")]
+    current_values: dict[str, str] = {}
+    new_values: dict[str, str] = {}
+    for key in form:
+        raw_value = form.get(key)
+        value = raw_value if isinstance(raw_value, str) else str(raw_value or "")
+        if key.startswith("current__"):
+            current_values[key[len("current__") :]] = value
+        elif key.startswith("new__"):
+            new_values[key[len("new__") :]] = value
+    preview_query: dict[str, str] = {
+        "provider": provider,
+        "external_id": external_id,
+    }
+    if template:
+        preview_query["template"] = template
+    if source_url:
+        preview_query["source_url"] = source_url
+    preview_path = f"/entity/{entity_id}/enrich/preview?{urlencode(preview_query)}"
+    if not provider or not external_id:
+        return _redirect(preview_path, error="Не выбран кандидат провайдера")
+    try:
+        report = await review_service.apply_reviewed_enrichment(
+            session,
+            settings,
+            entity_id=entity_id,
+            provider_name=provider,
+            external_id=external_id,
+            template=template,
+            mode=mode,
+            selected_fields=selected_fields,
+            current_values=current_values,
+            new_values=new_values,
+            download_media=download_media,
+        )
+    except (DomainError, ProviderError, ValidationError, ValueError) as exc:
+        detail = exc.detail if isinstance(exc, DomainError) else str(exc)
+        return _redirect(preview_path, error=detail)
+    parts = [f"Карточка «{report['title']}» обновлена ({report['mode_label']})"]
+    if report["updated_fields"]:
+        parts.append("изменено полей: " + ", ".join(report["updated_fields"][:8]))
+    if report["removed_fields"]:
+        parts.append("очищено полей: " + ", ".join(report["removed_fields"][:8]))
+    if report["relations_removed"]:
+        parts.append(f"удалено связей: {report['relations_removed']}")
+    if report["relations_created"]:
+        parts.append(f"добавлено связей: {report['relations_created']}")
+    if report["media_action"]:
+        parts.append(f"обложка: {report['media_action']}")
+    notice = ", ".join(parts)
+    if report["warnings"]:
+        notice += f". Предупреждения: {'; '.join(str(w) for w in report['warnings'][:3])}"
+    return _redirect(f"/entity/{entity_id}", notice=notice)
+
+
+@router.post("/entity/{entity_id}/enrich/add-source")
+async def entity_enrich_add_source(
+    entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
+) -> Any:
+    form = await request.form()
+    provider = _form_text(form, "provider")
+    external_id = _form_text(form, "external_id")
+    url = _form_text(form, "url") or _form_text(form, "source_url") or None
+
+    def error_response(message: str) -> Any:
+        if _is_htmx(request):
+            return _render(request, "partials/import_status.html", {"import_error": message})
+        return _redirect(f"/entity/{entity_id}", error=message)
+
+    if not provider or not external_id:
+        return error_response("Не выбран источник провайдера")
+    try:
+        action, entity = await review_service.add_entity_source(
+            session,
+            entity_id=entity_id,
+            provider_name=provider,
+            external_id=external_id,
+            url=url,
+        )
+    except (DomainError, ValidationError) as exc:
+        return error_response(exc.detail)
+    prefix = "Источник уже привязан: " if action == "existing" else "Источник добавлен: "
+    notice = f"{prefix}{provider.strip().lower()}: {external_id.strip()}"
+    if _is_htmx(request):
+        return _render(
+            request,
+            "partials/import_status.html",
+            {"import_error": None, "message": notice, "entity": entity},
+        )
+    return _redirect(f"/entity/{entity_id}", notice=notice)
+
+
 @router.post("/entity/{entity_id}/enrich")
 async def entity_enrich(
     entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
@@ -3710,6 +4008,47 @@ async def import_apply(request: Request, session: AsyncSession = Depends(get_db)
     warnings = report.get("warnings") or []
     if warnings:
         notice += f". Предупреждения: {'; '.join(warnings[:3])}"
+    if _is_htmx(request):
+        return _render(
+            request,
+            "partials/import_status.html",
+            {"import_error": None, "message": notice, "entity": entity},
+        )
+    return _redirect(f"/entity/{entity.id}", notice=notice)
+
+
+@router.post("/import/add-source")
+async def import_add_source(request: Request, session: AsyncSession = Depends(get_db)) -> Any:
+    form = await request.form()
+    provider = _form_text(form, "provider")
+    external_id = _form_text(form, "external_id")
+    url = _form_text(form, "url") or _form_text(form, "source_url") or None
+    entity_ref = _form_text(form, "entity_ref")
+    entity_id_input = _to_int(_form_text(form, "entity_id"))
+
+    def error_response(message: str) -> Any:
+        if _is_htmx(request):
+            return _render(request, "partials/import_status.html", {"import_error": message})
+        return _redirect("/import", error=message)
+
+    if not provider or not external_id:
+        return error_response("Не выбран источник провайдера")
+    try:
+        if entity_id_input is not None:
+            target = await entity_service.get_entity(session, entity_id_input)
+        else:
+            target = await _resolve_entity_by_ref(session, entity_ref)
+        action, entity = await review_service.add_entity_source(
+            session,
+            entity_id=target.id,
+            provider_name=provider,
+            external_id=external_id,
+            url=url,
+        )
+    except (DomainError, ValidationError) as exc:
+        return error_response(exc.detail)
+    prefix = "Источник уже привязан: " if action == "existing" else "Источник добавлен: "
+    notice = f"{prefix}{provider.strip().lower()}: {external_id.strip()}"
     if _is_htmx(request):
         return _render(
             request,

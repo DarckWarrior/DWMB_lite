@@ -42,6 +42,12 @@ SEARCH_MEDIA: dict[str, Any] = {
 FETCH_MEDIA: dict[str, Any] = {
     **SEARCH_MEDIA,
     "bannerImage": "https://s4.anilist.co/file/anilistcdn/banner-21224.jpg",
+    "studios": {
+        "edges": [
+            {"isMain": True, "node": {"id": 1, "name": "GONZO"}},
+            {"isMain": False, "node": {"id": 2, "name": "Funimation"}},
+        ]
+    },
     "duration": 4,
     "endDate": {"year": 2015, "month": 12, "day": 27},
     "tags": [
@@ -144,6 +150,7 @@ async def test_anilist_provider_search_and_fetch() -> None:
         assert payload.meta["anilist_format"] == "TV_SHORT"
         assert payload.meta["genres"] == ["Horror"]
         assert payload.meta["keywords"] == ["Supernatural", "Short"]
+        assert payload.meta["studio"] == "GONZO, Funimation"
         assert payload.meta["episodes_count"] == 13
         assert payload.meta["external_ratings"] == ["AniList: 70/100"]
         relations = {(rel.relation_type, rel.title) for rel in payload.related}

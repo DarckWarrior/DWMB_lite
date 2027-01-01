@@ -18,7 +18,8 @@ from dwmb.db.session import get_sessionmaker
 from dwmb.providers import base as provider_base
 from dwmb.providers.base import Provider, ProviderError, parse_retry_after
 from dwmb.providers.books import GoogleBooksProvider, OpenLibraryProvider
-from dwmb.providers.deezer import DeezerCoverProvider
+from dwmb.providers.deezer import DeezerCoverProvider, DeezerProvider
+from dwmb.providers.discogs import DiscogsProvider
 from dwmb.providers.itunes import ItunesProvider
 from dwmb.providers.musicbrainz import MusicBrainzProvider
 from dwmb.providers.tmdb import TmdbProvider
@@ -361,19 +362,25 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                     {
                         "data": [
                             {
+                                "id": 102,
                                 "name": "Daft Punk Tribute",
+                                "link": "https://www.deezer.com/artist/102",
                                 "nb_fan": 10,
                                 "nb_album": 1,
                                 "picture_xl": "https://cdn-images.deezer.com/artist/wrong.jpg",
                             },
                             {
+                                "id": 101,
                                 "name": "Daft Punk",
+                                "link": "https://www.deezer.com/artist/101",
                                 "nb_fan": 500000,
                                 "nb_album": 9,
                                 "picture_xl": "https://cdn-images.deezer.com/artist/daft.jpg",
                             },
                             {
+                                "id": 103,
                                 "name": "daft punk",
+                                "link": "https://www.deezer.com/artist/103",
                                 "nb_fan": 100,
                                 "nb_album": 2,
                                 "picture_medium": "https://cdn-images.deezer.com/artist/small.jpg",
@@ -386,7 +393,9 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                     {
                         "data": [
                             {
+                                "id": 104,
                                 "name": "Lumen",
+                                "link": "https://www.deezer.com/artist/104",
                                 "nb_fan": 12345,
                                 "nb_album": 7,
                                 "picture_xl": "https://cdn-images.deezer.com/artist/lumen.jpg",
@@ -397,6 +406,30 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
             return _json({"data": []})
         if path == "/search/track":
             query = request.url.params.get("q", "")
+            if "Daft Punk" in query or "Give Life" in query:
+                return _json(
+                    {
+                        "data": [
+                            {
+                                "id": 301,
+                                "title": "Give Life Back to Music",
+                                "duration": 265,
+                                "link": "https://www.deezer.com/track/301",
+                                "preview": "https://example.invalid/deezer-preview.mp3",
+                                "artist": {
+                                    "id": 101,
+                                    "name": "Daft Punk",
+                                    "link": "https://www.deezer.com/artist/101",
+                                },
+                                "album": {
+                                    "id": 201,
+                                    "title": "Random Access Memories",
+                                    "cover_xl": "https://cdn-images.deezer.com/cover/ram.jpg",
+                                },
+                            }
+                        ]
+                    }
+                )
             if "Тихий альбом" in query:
                 return _json(
                     {
@@ -422,7 +455,115 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                 )
             return _json({"data": []})
         if path == "/search/album":
+            query = request.url.params.get("q", "")
+            if "Daft Punk" in query or "Random Access" in query:
+                return _json(
+                    {
+                        "data": [
+                            {
+                                "id": 201,
+                                "title": "Random Access Memories",
+                                "link": "https://www.deezer.com/album/201",
+                                "cover_xl": "https://cdn-images.deezer.com/cover/ram.jpg",
+                                "release_date": "2013-05-17",
+                                "artist": {"id": 101, "name": "Daft Punk"},
+                            }
+                        ]
+                    }
+                )
             return _json({"data": []})
+        if path == "/artist/101":
+            return _json(
+                {
+                    "id": 101,
+                    "name": "Daft Punk",
+                    "link": "https://www.deezer.com/artist/101",
+                    "nb_album": 9,
+                    "nb_fan": 500000,
+                    "picture_xl": "https://cdn-images.deezer.com/artist/daft.jpg",
+                }
+            )
+        if path == "/artist/101/albums":
+            return _json(
+                {
+                    "data": [
+                        {
+                            "id": 202,
+                            "title": "Discovery",
+                            "link": "https://www.deezer.com/album/202",
+                            "cover_xl": "https://cdn-images.deezer.com/cover/discovery.jpg",
+                            "release_date": "2001-02-26",
+                            "artist": {"id": 101, "name": "Daft Punk"},
+                        },
+                        {
+                            "id": 201,
+                            "title": "Random Access Memories",
+                            "link": "https://www.deezer.com/album/201",
+                            "cover_xl": "https://cdn-images.deezer.com/cover/ram.jpg",
+                            "release_date": "2013-05-17",
+                            "artist": {"id": 101, "name": "Daft Punk"},
+                        },
+                    ]
+                }
+            )
+        if path == "/album/201":
+            return _json(
+                {
+                    "id": 201,
+                    "title": "Random Access Memories",
+                    "link": "https://www.deezer.com/album/201",
+                    "cover_xl": "https://cdn-images.deezer.com/cover/ram.jpg",
+                    "release_date": "2013-05-17",
+                    "label": "Columbia",
+                    "nb_tracks": 2,
+                    "genres": {"data": [{"id": 1, "name": "Electronic"}]},
+                    "artist": {
+                        "id": 101,
+                        "name": "Daft Punk",
+                        "link": "https://www.deezer.com/artist/101",
+                    },
+                    "tracks": {
+                        "data": [
+                            {
+                                "id": 301,
+                                "title": "Give Life Back to Music",
+                                "duration": 265,
+                                "disk_number": 1,
+                                "link": "https://www.deezer.com/track/301",
+                                "preview": "https://example.invalid/deezer-preview.mp3",
+                            },
+                            {
+                                "id": 302,
+                                "title": "The Game of Love",
+                                "duration": 322,
+                                "disk_number": 1,
+                                "link": "https://www.deezer.com/track/302",
+                            },
+                        ]
+                    },
+                }
+            )
+        if path == "/track/301":
+            return _json(
+                {
+                    "id": 301,
+                    "title": "Give Life Back to Music",
+                    "duration": 265,
+                    "link": "https://www.deezer.com/track/301",
+                    "preview": "https://example.invalid/deezer-preview.mp3",
+                    "release_date": "2013-05-17",
+                    "artist": {
+                        "id": 101,
+                        "name": "Daft Punk",
+                        "link": "https://www.deezer.com/artist/101",
+                    },
+                    "album": {
+                        "id": 201,
+                        "title": "Random Access Memories",
+                        "cover_xl": "https://cdn-images.deezer.com/cover/ram.jpg",
+                    },
+                }
+            )
         return _json({"error": "unexpected"}, status=404)
     if host == "cdn-images.deezer.com":
         return _image()
@@ -447,6 +588,23 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                             ],
                         }
                     )
+                if "Daft" in term:
+                    return _json(
+                        {
+                            "resultCount": 1,
+                            "results": [
+                                {
+                                    "wrapperType": "artist",
+                                    "artistType": "Artist",
+                                    "artistId": 666,
+                                    "artistName": "Daft Punk",
+                                    "artistLinkUrl": "https://music.apple.com/ru/artist/daft-punk/666",
+                                    "primaryGenreName": "Electronic",
+                                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/artist/100x100bb.jpg",
+                                }
+                            ],
+                        }
+                    )
                 return _json({"resultCount": 0, "results": []})
             if request.url.params.get("media") == "music":
                 if "C4" in term:
@@ -460,6 +618,57 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                                     "collectionName": "Три пути",
                                     "releaseDate": "2004-08-17T07:00:00Z",
                                     "artworkUrl100": "https://is1-ssl.mzstatic.com/image/100x100bb.jpg",
+                                }
+                            ],
+                        }
+                    )
+                return _json({"resultCount": 0, "results": []})
+            if request.url.params.get("entity") == "album":
+                if "Daft" in term or "Random Access" in term:
+                    return _json(
+                        {
+                            "resultCount": 1,
+                            "results": [
+                                {
+                                    "wrapperType": "collection",
+                                    "collectionType": "Album",
+                                    "artistId": 666,
+                                    "collectionId": 201,
+                                    "artistName": "Daft Punk",
+                                    "collectionName": "Random Access Memories",
+                                    "releaseDate": "2013-05-17T07:00:00Z",
+                                    "trackCount": 2,
+                                    "primaryGenreName": "Electronic",
+                                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/ram/100x100bb.jpg",
+                                    "collectionViewUrl": "https://music.apple.com/ru/album/random-access-memories/201?uo=4",
+                                }
+                            ],
+                        }
+                    )
+                return _json({"resultCount": 0, "results": []})
+            if request.url.params.get("entity") == "song":
+                if "Daft" in term or "Give Life" in term:
+                    return _json(
+                        {
+                            "resultCount": 1,
+                            "results": [
+                                {
+                                    "wrapperType": "track",
+                                    "trackId": 301,
+                                    "trackName": "Give Life Back to Music",
+                                    "artistId": 666,
+                                    "artistName": "Daft Punk",
+                                    "artistViewUrl": "https://music.apple.com/ru/artist/daft-punk/666",
+                                    "collectionId": 201,
+                                    "collectionName": "Random Access Memories",
+                                    "trackNumber": 1,
+                                    "discNumber": 1,
+                                    "trackTimeMillis": 265000,
+                                    "releaseDate": "2013-05-17T07:00:00Z",
+                                    "primaryGenreName": "Electronic",
+                                    "previewUrl": "https://example.invalid/itunes-preview.m4a",
+                                    "trackViewUrl": "https://music.apple.com/ru/album/201?i=301&uo=4",
+                                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/ram/100x100bb.jpg",
                                 }
                             ],
                         }
@@ -493,6 +702,112 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
             )
         if path == "/lookup":
             item_id = request.url.params.get("id")
+            if item_id == "555" and request.url.params.get("entity") == "album":
+                return _json(
+                    {
+                        "resultCount": 3,
+                        "results": [
+                            {
+                                "wrapperType": "artist",
+                                "artistType": "Artist",
+                                "artistId": 555,
+                                "artistName": "Lumen",
+                            },
+                            {
+                                "wrapperType": "collection",
+                                "collectionType": "Album",
+                                "artistId": 555,
+                                "collectionId": 201,
+                                "artistName": "Lumen",
+                                "collectionName": "Три пути",
+                                "releaseDate": "2004-08-17T07:00:00Z",
+                                "trackCount": 1,
+                                "primaryGenreName": "Rock",
+                                "artworkUrl100": "https://is1-ssl.mzstatic.com/image/ram/100x100bb.jpg",
+                                "collectionViewUrl": "https://music.apple.com/ru/album/201?uo=4",
+                            },
+                        ],
+                    }
+                )
+            if item_id == "201":
+                return _json(
+                    {
+                        "resultCount": 3,
+                        "results": [
+                            {
+                                "wrapperType": "collection",
+                                "collectionType": "Album",
+                                "artistId": 666,
+                                "collectionId": 201,
+                                "artistName": "Daft Punk",
+                                "collectionName": "Random Access Memories",
+                                "releaseDate": "2013-05-17T07:00:00Z",
+                                "trackCount": 2,
+                                "primaryGenreName": "Electronic",
+                                "artworkUrl100": "https://is1-ssl.mzstatic.com/image/ram/100x100bb.jpg",
+                                "collectionViewUrl": "https://music.apple.com/ru/album/201?uo=4",
+                            },
+                            {
+                                "wrapperType": "track",
+                                "trackId": 301,
+                                "trackName": "Give Life Back to Music",
+                                "artistId": 666,
+                                "artistName": "Daft Punk",
+                                "collectionId": 201,
+                                "collectionName": "Random Access Memories",
+                                "trackNumber": 1,
+                                "discNumber": 1,
+                                "trackTimeMillis": 265000,
+                                "releaseDate": "2013-05-17T07:00:00Z",
+                                "primaryGenreName": "Electronic",
+                                "previewUrl": "https://example.invalid/itunes-preview.m4a",
+                                "trackViewUrl": "https://music.apple.com/ru/album/201?i=301&uo=4",
+                                "artworkUrl100": "https://is1-ssl.mzstatic.com/image/ram/100x100bb.jpg",
+                            },
+                            {
+                                "wrapperType": "track",
+                                "trackId": 302,
+                                "trackName": "The Game of Love",
+                                "artistId": 666,
+                                "artistName": "Daft Punk",
+                                "collectionId": 201,
+                                "collectionName": "Random Access Memories",
+                                "trackNumber": 2,
+                                "discNumber": 1,
+                                "trackTimeMillis": 322000,
+                                "releaseDate": "2013-05-17T07:00:00Z",
+                                "primaryGenreName": "Electronic",
+                                "trackViewUrl": "https://music.apple.com/ru/album/201?i=302&uo=4",
+                                "artworkUrl100": "https://is1-ssl.mzstatic.com/image/ram/100x100bb.jpg",
+                            },
+                        ],
+                    }
+                )
+            if item_id == "301":
+                return _json(
+                    {
+                        "resultCount": 1,
+                        "results": [
+                            {
+                                "wrapperType": "track",
+                                "trackId": 301,
+                                "trackName": "Give Life Back to Music",
+                                "artistId": 666,
+                                "artistName": "Daft Punk",
+                                "collectionId": 201,
+                                "collectionName": "Random Access Memories",
+                                "trackNumber": 1,
+                                "discNumber": 1,
+                                "trackTimeMillis": 265000,
+                                "releaseDate": "2013-05-17T07:00:00Z",
+                                "primaryGenreName": "Electronic",
+                                "previewUrl": "https://example.invalid/itunes-preview.m4a",
+                                "trackViewUrl": "https://music.apple.com/ru/album/201?i=301&uo=4",
+                                "artworkUrl100": "https://is1-ssl.mzstatic.com/image/ram/100x100bb.jpg",
+                            }
+                        ],
+                    }
+                )
             if item_id == "555" and request.url.params.get("entity") == "musicArtist":
                 return _json(
                     {
@@ -538,6 +853,119 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
         return _json({"error": "unexpected"}, status=404)
     if host == "is1-ssl.mzstatic.com":
         return _image()
+    if host == "api.discogs.com":
+        if request.headers.get("authorization") != "Discogs token=test-token":
+            return _json({"message": "You must authenticate to access this resource."}, status=401)
+        if path == "/database/search":
+            query = request.url.params.get("q", "")
+            search_type = request.url.params.get("type", "")
+            if "Daft" in query and search_type == "artist":
+                return _json(
+                    {
+                        "results": [
+                            {
+                                "id": 100,
+                                "type": "artist",
+                                "title": "Daft Punk",
+                                "uri": "https://www.discogs.com/artist/100-Daft-Punk",
+                                "resource_url": "https://api.discogs.com/artists/100",
+                                "thumb": "https://i.discogs.com/artist-thumb.jpg",
+                                "cover_image": "https://i.discogs.com/artist.jpg",
+                            }
+                        ]
+                    }
+                )
+            if "Daft" in query and search_type == "release":
+                return _json(
+                    {
+                        "results": [
+                            {
+                                "id": 500,
+                                "type": "master",
+                                "title": "Daft Punk - Random Access Memories",
+                                "uri": "https://www.discogs.com/Daft-Punk-Random-Access-Memories/release/500",
+                                "year": 2013,
+                                "format": ["CD", "Album"],
+                                "thumb": "https://i.discogs.com/ram-thumb.jpg",
+                                "cover_image": "https://i.discogs.com/ram.jpg",
+                            }
+                        ]
+                    }
+                )
+            return _json({"results": []})
+        if path == "/artists/100":
+            return _json(
+                {
+                    "id": 100,
+                    "name": "Daft Punk",
+                    "profile": "Французский электронный дуэт.",
+                    "namevariations": ["Daft Punk"],
+                    "images": [
+                        {
+                            "uri": "https://i.discogs.com/artist.jpg",
+                            "type": "primary",
+                        }
+                    ],
+                    "members": [
+                        {"id": 1001, "name": "Thomas Bangalter", "active": True},
+                        {"id": 1002, "name": "Guy-Manuel de Homem-Christo", "active": False},
+                    ],
+                }
+            )
+        if path == "/artists/100/releases":
+            return _json(
+                {
+                    "releases": [
+                        {
+                            "id": 501,
+                            "type": "master",
+                            "main_release": 500,
+                            "title": "Random Access Memories",
+                            "year": 2013,
+                            "format": "CD, Album",
+                            "thumb": "https://i.discogs.com/ram-thumb.jpg",
+                        },
+                        {
+                            "id": 502,
+                            "type": "release",
+                            "title": "Discovery",
+                            "year": 2001,
+                            "format": "CD, Album",
+                            "thumb": "https://i.discogs.com/discovery-thumb.jpg",
+                        },
+                    ]
+                }
+            )
+        if path == "/releases/500":
+            return _json(
+                {
+                    "id": 500,
+                    "title": "Random Access Memories",
+                    "released": "2013-05-17",
+                    "year": 2013,
+                    "genres": ["Electronic"],
+                    "styles": ["House"],
+                    "labels": [{"name": "Columbia"}],
+                    "country": "Europe",
+                    "notes": "Notes text",
+                    "images": [{"uri": "https://i.discogs.com/ram.jpg", "type": "primary"}],
+                    "artists": [{"id": 100, "name": "Daft Punk"}],
+                    "tracklist": [
+                        {"type_": "heading", "title": "Side A"},
+                        {
+                            "type_": "track",
+                            "title": "Give Life Back to Music",
+                            "duration": "4:25",
+                        },
+                        {
+                            "type_": "track",
+                            "title": "The Game of Love",
+                            "duration": "5:22",
+                        },
+                    ],
+                }
+            )
+        return _json({"error": "unexpected"}, status=404)
     if host == "musicbrainz.org":
         if path == "/ws/2/artist/artist-1":
             return _json(
@@ -1170,10 +1598,66 @@ async def test_tmdb_collection_franchise_and_artist_releases(
         assert members["Thomas Bangalter"].attributes["begin"] == "1993-01-01"
         found = await enrichment.search_artist_releases(db_session, settings, entity_id=artist.id, limit=10)
         assert found["artist_mbid"] == "artist-1"
+        assert found["provider"] == "musicbrainz"
         assert found["artist_name"] == "Daft Punk"
         assert [c["external_id"] for c in found["candidates"]] == ["rel-1", "rel-2"]
         assert [c["template"] for c in found["candidates"]] == ["album", "album"]
         assert found["candidates"][0]["year"] == 2013
+
+
+async def test_artist_releases_provider_selection(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings()
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    artist = await entity_service.create_entity(
+        db_session,
+        EntityCreate(
+            category="artist",
+            title="Daft Punk",
+            external_ids=[ExternalIdInput(provider="deezer", external_id="artist:101")],
+        ),
+        check_duplicates=False,
+    )
+    found = await enrichment.search_artist_releases(
+        db_session,
+        settings,
+        entity_id=artist.id,
+        provider_name="deezer",
+        limit=10,
+    )
+    assert found["provider"] == "deezer"
+    assert found["artist_external_id"] == "artist:101"
+    assert found["artist_mbid"] is None
+    assert [candidate["title"] for candidate in found["candidates"]] == [
+        "Random Access Memories",
+        "Discovery",
+    ]
+    assert all(candidate["provider"] == "deezer" for candidate in found["candidates"])
+    async with mock_client() as client:
+        album, report = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="deezer",
+            external_id="album:201",
+            template="album",
+            download_media=False,
+            client=client,
+        )
+    assert report["action"] == "created"
+    detail = await get_entity_detail(db_session, album.id)
+    assert detail.title == "Random Access Memories"
+    assert detail.year == 2013
+    assert detail.meta["genres"] == ["Electronic"]
+    assert detail.meta["track_count"] == 2
+    relations_by_type: dict[str, list[Any]] = {}
+    for relation in detail.relations:
+        relations_by_type.setdefault(relation.relation_type, []).append(relation)
+    assert relations_by_type["performed_by"][0].entity.title == "Daft Punk"
+    assert [rel.entity.title for rel in relations_by_type["contains"]] == [
+        "Give Life Back to Music",
+        "The Game of Love",
+    ]
 
 
 async def test_apply_album_songs_artist_and_reuse(db_session: AsyncSession) -> None:
@@ -1366,6 +1850,190 @@ async def test_musicbrainz_provider_mapping() -> None:
         assert [m.position for m in members] == [1, 2]
         with pytest.raises(ProviderError):
             await mb.fetch("rel-1")
+
+
+async def test_itunes_album_and_song_provider_mapping() -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        itunes = ItunesProvider(settings, client)
+        album_candidates = await itunes.search("Daft Punk", template="album", limit=5)
+        assert [c.external_id for c in album_candidates] == ["album:201"]
+        assert album_candidates[0].title == "Random Access Memories"
+        assert album_candidates[0].subtitle == "Daft Punk"
+        assert album_candidates[0].template == "album"
+        song_candidates = await itunes.search("Daft Punk", template="song", limit=5)
+        assert [c.external_id for c in song_candidates] == ["song:301"]
+        assert song_candidates[0].template == "song"
+        assert song_candidates[0].year == 2013
+        releases = await itunes.search_artist_releases("artist:555", limit=10)
+        assert [c.external_id for c in releases] == ["album:201"]
+        assert releases[0].title == "Три пути"
+        album = await itunes.fetch("album:201", template="album")
+        assert album.title == "Random Access Memories"
+        assert album.year == 2013
+        assert album.meta["genres"] == ["Electronic"]
+        assert album.meta["release_date"] == "2013-05-17"
+        assert album.meta["track_count"] == 2
+        assert album.meta["duration_minutes"] == 10
+        assert album.image_url and "600x600bb" in album.image_url
+        assert {(rel.template, rel.relation_type) for rel in album.related} == {
+            ("artist", "performed_by"),
+            ("song", "contains"),
+        }
+        tracks = [rel for rel in album.related if rel.template == "song"]
+        assert [track.title for track in tracks] == [
+            "Give Life Back to Music",
+            "The Game of Love",
+        ]
+        assert tracks[0].attributes["duration_seconds"] == 265
+        assert tracks[0].external_ids[0].external_id == "song:301"
+        song = await itunes.fetch("song:301", template="song")
+        assert song.title == "Give Life Back to Music"
+        assert song.year == 2013
+        assert song.meta["duration_seconds"] == 265
+        assert song.meta["preview_url"] == "https://example.invalid/itunes-preview.m4a"
+        assert song.related[0].title == "Daft Punk"
+        assert song.related[0].relation_type == "performed_by"
+
+
+async def test_deezer_provider_album_song_and_releases() -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        deezer = DeezerProvider(settings, client)
+        artists = await deezer.search("Daft Punk", template="artist", limit=5)
+        assert "artist:101" in [c.external_id for c in artists]
+        albums = await deezer.search("Daft Punk", template="album", limit=5)
+        assert [c.external_id for c in albums] == ["album:201"]
+        assert albums[0].title == "Random Access Memories"
+        songs = await deezer.search("Daft Punk", template="song", limit=5)
+        assert [c.external_id for c in songs] == ["track:301"]
+        assert songs[0].template == "song"
+        releases = await deezer.search_artist_releases("artist:101", limit=10)
+        assert [c.external_id for c in releases] == ["album:202", "album:201"]
+        artist = await deezer.fetch("artist:101", template="artist")
+        assert artist.title == "Daft Punk"
+        assert artist.meta["albums_count"] == 9
+        assert artist.meta["fans_count"] == 500000
+        assert artist.image_url == "https://cdn-images.deezer.com/artist/daft.jpg"
+        album = await deezer.fetch("album:201", template="album")
+        assert album.title == "Random Access Memories"
+        assert album.year == 2013
+        assert album.meta["genres"] == ["Electronic"]
+        assert album.meta["label"] == "Columbia"
+        assert album.meta["track_count"] == 2
+        assert album.meta["duration_minutes"] == 10
+        assert album.related[0].title == "Daft Punk"
+        tracks = [rel for rel in album.related if rel.template == "song"]
+        assert [track.title for track in tracks] == [
+            "Give Life Back to Music",
+            "The Game of Love",
+        ]
+        assert tracks[0].attributes == {
+            "disc_number": 1,
+            "track_number": 1,
+            "duration_seconds": 265,
+        }
+        assert tracks[0].meta["preview_url"] == "https://example.invalid/deezer-preview.mp3"
+        song = await deezer.fetch("track:301", template="song")
+        assert song.title == "Give Life Back to Music"
+        assert song.year == 2013
+        assert song.meta["duration_seconds"] == 265
+        assert song.related[0].title == "Daft Punk"
+        assert song.related[0].relation_type == "performed_by"
+
+
+async def test_discogs_provider_artist_members_and_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(DiscogsProvider, "min_interval", 0)
+    settings = _settings(discogs_token="test-token")
+    async with mock_client() as client:
+        discogs = DiscogsProvider(settings, client)
+        assert discogs.is_configured()
+        artists = await discogs.search("Daft Punk", template="artist", limit=5)
+        assert [c.external_id for c in artists] == ["artist:100"]
+        assert artists[0].source_url == "https://www.discogs.com/artist/100-Daft-Punk"
+        albums = await discogs.search("Daft Punk", template="album", limit=5)
+        assert [c.external_id for c in albums] == ["release:500"]
+        assert albums[0].year == 2013
+        releases = await discogs.search_artist_releases("artist:100", limit=10)
+        assert [c.external_id for c in releases] == ["release:500", "release:502"]
+        assert [c.title for c in releases] == ["Random Access Memories", "Discovery"]
+        artist = await discogs.fetch("artist:100", template="artist")
+        assert artist.title == "Daft Punk"
+        assert artist.description == "Французский электронный дуэт."
+        assert artist.image_url == "https://i.discogs.com/artist.jpg"
+        members = [rel for rel in artist.related if rel.relation_type == "member_of"]
+        assert [member.title for member in members] == [
+            "Thomas Bangalter",
+            "Guy-Manuel de Homem-Christo",
+        ]
+        assert members[0].attributes == {"role": "участник"}
+        assert members[1].attributes == {"role": "бывший участник"}
+        assert members[0].external_ids[0].external_id == "artist:1001"
+        album = await discogs.fetch("release:500", template="album")
+        assert album.title == "Random Access Memories"
+        assert album.year == 2013
+        assert album.meta["genres"] == ["Electronic", "House"]
+        assert album.meta["label"] == "Columbia"
+        assert album.meta["track_count"] == 2
+        assert album.meta["duration_minutes"] == 10
+        assert album.image_url == "https://i.discogs.com/ram.jpg"
+        tracks = [rel for rel in album.related if rel.relation_type == "contains"]
+        assert [track.title for track in tracks] == [
+            "Give Life Back to Music",
+            "The Game of Love",
+        ]
+        assert tracks[0].attributes["duration_seconds"] == 265
+        assert tracks[1].attributes["duration_seconds"] == 322
+        artist_relations = [rel for rel in album.related if rel.relation_type == "performed_by"]
+        assert artist_relations[0].title == "Daft Punk"
+        assert artist_relations[0].external_ids[0].external_id == "artist:100"
+
+
+async def test_discogs_artist_members_search_and_load(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(DiscogsProvider, "min_interval", 0)
+    settings = _settings(discogs_token="test-token")
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    artist = await entity_service.create_entity(
+        db_session,
+        EntityCreate(
+            category="artist",
+            title="Daft Punk",
+            external_ids=[ExternalIdInput(provider="discogs", external_id="artist:100")],
+        ),
+        check_duplicates=False,
+    )
+    found = await enrichment.search_artist_members(
+        db_session, settings, entity_id=artist.id, provider_name="discogs"
+    )
+    assert found["provider"] == "discogs"
+    assert found["artist_external_id"] == "artist:100"
+    assert [candidate["external_id"] for candidate in found["candidates"]] == [
+        "artist:1001",
+        "artist:1002",
+    ]
+    assert found["candidates"][0]["roles"] == ["участник"]
+    assert found["candidates"][1]["roles"] == ["бывший участник"]
+    report = await enrichment.load_artist_members(
+        db_session,
+        settings,
+        entity_id=artist.id,
+        provider_name="discogs",
+        selected_items=[{"provider": "discogs", "external_id": "artist:1001"}],
+    )
+    assert report["created"] == 1
+    assert report["relations_created"] == 1
+    detail = await get_entity_detail(db_session, artist.id)
+    members = {rel.entity.title: rel for rel in detail.relations if rel.relation_type == "member_of"}
+    assert set(members) == {"Thomas Bangalter"}
+    assert members["Thomas Bangalter"].attributes == {"role": "участник"}
+    person_detail = await get_entity_detail(db_session, members["Thomas Bangalter"].entity.id)
+    assert any(
+        ext.provider == "discogs" and ext.external_id == "artist:1001" for ext in person_detail.external_ids
+    )
 
 
 async def test_itunes_clip_provider_and_apply(db_session: AsyncSession) -> None:

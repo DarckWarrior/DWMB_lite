@@ -59,6 +59,10 @@ class ItunesProvider(Provider):
     ) -> list[ProviderCandidate]:
         if template == "artist":
             return await self._search_artists(query, limit)
+        if template == "album":
+            return await self._search_albums(query, limit)
+        if template == "song":
+            return await self._search_songs(query, limit)
         if template not in (None, "clip"):
             return []
         data = await self._get_json(
@@ -138,6 +142,149 @@ class ItunesProvider(Provider):
                         "artistLinkUrl": item.get("artistLinkUrl"),
                         "primaryGenreName": item.get("primaryGenreName"),
                         "artistType": item.get("artistType"),
+                    },
+                )
+            )
+        return results[:limit]
+
+    async def _search_albums(self, query: str, limit: int) -> list[ProviderCandidate]:
+        data = await self._get_json(
+            f"{ITUNES_BASE}/search",
+            params={
+                "term": query,
+                "entity": "album",
+                "country": "RU",
+                "limit": min(max(limit, 1), 50),
+            },
+        )
+        results: list[ProviderCandidate] = []
+        seen: set[str] = set()
+        for item in data.get("results") or []:
+            collection_id = item.get("collectionId")
+            title = (item.get("collectionName") or "").strip()
+            if not collection_id or not title:
+                continue
+            key = str(collection_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            results.append(
+                ProviderCandidate(
+                    provider=self.name,
+                    external_id=f"album:{collection_id}",
+                    title=title,
+                    subtitle=(item.get("artistName") or "").strip() or None,
+                    year=safe_year(item.get("releaseDate")),
+                    image_url=_artwork(item.get("artworkUrl100") or item.get("artworkUrl60")),
+                    source_url=item.get("collectionViewUrl")
+                    or f"https://music.apple.com/ru/album/{collection_id}",
+                    template="album",
+                    score=None,
+                    raw={
+                        "collectionId": collection_id,
+                        "artistId": item.get("artistId"),
+                        "artistName": item.get("artistName"),
+                        "releaseDate": item.get("releaseDate"),
+                        "trackCount": item.get("trackCount"),
+                        "primaryGenreName": item.get("primaryGenreName"),
+                    },
+                )
+            )
+        return results[:limit]
+
+    async def _search_songs(self, query: str, limit: int) -> list[ProviderCandidate]:
+        data = await self._get_json(
+            f"{ITUNES_BASE}/search",
+            params={
+                "term": query,
+                "entity": "song",
+                "country": "RU",
+                "limit": min(max(limit, 1), 50),
+            },
+        )
+        results: list[ProviderCandidate] = []
+        seen: set[str] = set()
+        for item in data.get("results") or []:
+            track_id = item.get("trackId")
+            title = (item.get("trackName") or "").strip()
+            if not track_id or not title:
+                continue
+            key = str(track_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            artist_name = (item.get("artistName") or "").strip() or None
+            results.append(
+                ProviderCandidate(
+                    provider=self.name,
+                    external_id=f"song:{track_id}",
+                    title=title,
+                    subtitle=artist_name,
+                    year=safe_year(item.get("releaseDate")),
+                    image_url=_artwork(item.get("artworkUrl100") or item.get("artworkUrl60")),
+                    source_url=item.get("trackViewUrl") or f"https://music.apple.com/ru/song/{track_id}",
+                    template="song",
+                    score=None,
+                    raw={
+                        "trackId": track_id,
+                        "collectionId": item.get("collectionId"),
+                        "collectionName": item.get("collectionName"),
+                        "artistId": item.get("artistId"),
+                        "artistName": artist_name,
+                        "duration": item.get("trackTimeMillis"),
+                        "releaseDate": item.get("releaseDate"),
+                        "primaryGenreName": item.get("primaryGenreName"),
+                        "previewUrl": item.get("previewUrl"),
+                    },
+                )
+            )
+        return results[:limit]
+
+    async def search_artist_releases(self, artist_id: str, *, limit: int = 50) -> list[ProviderCandidate]:
+        raw_id = artist_id.strip()
+        if raw_id.startswith("artist:"):
+            raw_id = raw_id.split(":", 1)[1].strip()
+        if not raw_id.isdigit():
+            raise ProviderError("iTunes: ожидается ID вида artist:123456789")
+        data = await self._get_json(
+            f"{ITUNES_BASE}/lookup",
+            params={
+                "id": raw_id,
+                "entity": "album",
+                "country": "RU",
+                "limit": min(max(limit, 1), 200),
+            },
+        )
+        results: list[ProviderCandidate] = []
+        seen: set[str] = set()
+        for item in data.get("results") or []:
+            collection_id = item.get("collectionId")
+            title = (item.get("collectionName") or "").strip()
+            if not collection_id or not title or item.get("wrapperType") != "collection":
+                continue
+            key = str(collection_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            results.append(
+                ProviderCandidate(
+                    provider=self.name,
+                    external_id=f"album:{collection_id}",
+                    title=title,
+                    subtitle=(item.get("artistName") or "").strip() or None,
+                    year=safe_year(item.get("releaseDate")),
+                    image_url=_artwork(item.get("artworkUrl100") or item.get("artworkUrl60")),
+                    source_url=item.get("collectionViewUrl")
+                    or f"https://music.apple.com/ru/album/{collection_id}",
+                    template="album",
+                    score=None,
+                    raw={
+                        "collectionId": collection_id,
+                        "artistId": item.get("artistId"),
+                        "artistName": item.get("artistName"),
+                        "releaseDate": item.get("releaseDate"),
+                        "trackCount": item.get("trackCount"),
+                        "primaryGenreName": item.get("primaryGenreName"),
                     },
                 )
             )
@@ -273,6 +420,189 @@ class ItunesProvider(Provider):
             raw=item,
         )
 
+    async def _fetch_album(self, album_id: str) -> ProviderPayload:
+        data = await self._get_json(
+            f"{ITUNES_BASE}/lookup",
+            params={"id": album_id, "entity": "song", "country": "RU"},
+        )
+        results = [row for row in (data.get("results") or []) if isinstance(row, dict)]
+        collection = next(
+            (
+                row
+                for row in results
+                if row.get("wrapperType") == "collection" or row.get("collectionId") == int(album_id)
+            ),
+            None,
+        )
+        tracks = [row for row in results if row.get("wrapperType") == "track" and row.get("trackId")]
+        if collection is None and not tracks:
+            raise ProviderError("iTunes: альбом не найден")
+        base = collection or tracks[0]
+        title = (base.get("collectionName") or f"Альбом {album_id}").strip()
+        artist_name = (base.get("artistName") or "").strip()
+        artist_id = base.get("artistId")
+        release_date = _release_date(base.get("releaseDate"))
+        genre = (base.get("primaryGenreName") or "").strip()
+        image_url = _artwork(
+            base.get("artworkUrl100") or base.get("artworkUrl60") or base.get("artworkUrl30")
+        )
+        total_ms = sum(
+            int(row.get("trackTimeMillis") or 0)
+            for row in tracks
+            if isinstance(row.get("trackTimeMillis"), int | float)
+        )
+        meta: dict[str, Any] = {
+            "genres": [genre] if genre else [],
+            "release_date": release_date,
+            "track_count": base.get("trackCount") or len(tracks) or None,
+            "duration_minutes": round(total_ms / 60000) if total_ms else None,
+        }
+        meta = {key: value for key, value in meta.items() if value not in (None, "", [])}
+        source_url = base.get("collectionViewUrl") or (f"https://music.apple.com/ru/album/{album_id}")
+        related: list[RelatedEntity] = []
+        if artist_name:
+            artist_ext = (
+                [
+                    ProviderExternalId(
+                        "itunes",
+                        f"artist:{artist_id}",
+                        base.get("artistViewUrl") or f"https://music.apple.com/ru/artist/{artist_id}",
+                    )
+                ]
+                if artist_id
+                else []
+            )
+            related.append(
+                RelatedEntity(
+                    title=artist_name,
+                    template="artist",
+                    relation_type="performed_by",
+                    external_ids=artist_ext,
+                )
+            )
+        for index, track in enumerate(tracks):
+            track_id = track.get("trackId")
+            track_title = (track.get("trackName") or "").strip()
+            if not track_id or not track_title:
+                continue
+            track_number = track.get("trackNumber")
+            if not isinstance(track_number, int):
+                track_number = index + 1
+            disc_number = track.get("discNumber")
+            if not isinstance(disc_number, int):
+                disc_number = 1
+            duration_ms = track.get("trackTimeMillis")
+            duration_seconds = (
+                round(duration_ms / 1000)
+                if isinstance(duration_ms, int | float) and duration_ms > 0
+                else None
+            )
+            attrs: dict[str, Any] = {
+                "disc_number": disc_number,
+                "track_number": track_number,
+            }
+            track_meta: dict[str, Any] = {}
+            if duration_seconds is not None:
+                attrs["duration_seconds"] = duration_seconds
+                track_meta["duration_seconds"] = duration_seconds
+            track_genre = (track.get("primaryGenreName") or genre or "").strip()
+            if track_genre:
+                track_meta["genres"] = [track_genre]
+            related.append(
+                RelatedEntity(
+                    title=track_title,
+                    template="song",
+                    relation_type="contains",
+                    external_ids=[
+                        ProviderExternalId("itunes", f"song:{track_id}", track.get("trackViewUrl"))
+                    ],
+                    meta=track_meta,
+                    position=track_number,
+                    attributes=attrs,
+                )
+            )
+        return ProviderPayload(
+            provider=self.name,
+            external_id=f"album:{album_id}",
+            template="album",
+            title=title,
+            description=None,
+            year=safe_year(release_date),
+            poster_url=image_url,
+            image_url=image_url,
+            meta=meta,
+            titles=[],
+            external_ids=[ProviderExternalId("itunes", f"album:{album_id}", source_url)],
+            related=related,
+            raw={"collection": base, "tracks": tracks},
+        )
+
+    async def _fetch_song(self, song_id: str) -> ProviderPayload:
+        data = await self._get_json(
+            f"{ITUNES_BASE}/lookup",
+            params={"id": song_id, "country": "RU"},
+        )
+        results = [row for row in (data.get("results") or []) if isinstance(row, dict)]
+        if not results:
+            raise ProviderError("iTunes: песня не найдена")
+        item = results[0]
+        title = (item.get("trackName") or f"Песня {song_id}").strip()
+        artist_name = (item.get("artistName") or "").strip()
+        artist_id = item.get("artistId")
+        release_date = _release_date(item.get("releaseDate"))
+        genre = (item.get("primaryGenreName") or "").strip()
+        duration_ms = item.get("trackTimeMillis")
+        duration_seconds: int | None = None
+        if isinstance(duration_ms, int | float) and duration_ms > 0:
+            duration_seconds = round(duration_ms / 1000)
+        meta: dict[str, Any] = {
+            "genres": [genre] if genre else [],
+            "release_date": release_date,
+            "duration_seconds": duration_seconds,
+            "preview_url": item.get("previewUrl"),
+        }
+        meta = {key: value for key, value in meta.items() if value not in (None, "", [])}
+        image_url = _artwork(
+            item.get("artworkUrl100") or item.get("artworkUrl60") or item.get("artworkUrl30")
+        )
+        related: list[RelatedEntity] = []
+        if artist_name:
+            artist_ext = (
+                [
+                    ProviderExternalId(
+                        "itunes",
+                        f"artist:{artist_id}",
+                        item.get("artistViewUrl") or f"https://music.apple.com/ru/artist/{artist_id}",
+                    )
+                ]
+                if artist_id
+                else []
+            )
+            related.append(
+                RelatedEntity(
+                    title=artist_name,
+                    template="artist",
+                    relation_type="performed_by",
+                    external_ids=artist_ext,
+                )
+            )
+        source_url = item.get("trackViewUrl") or f"https://music.apple.com/ru/song/{song_id}"
+        return ProviderPayload(
+            provider=self.name,
+            external_id=f"song:{item.get('trackId') or song_id}",
+            template="song",
+            title=title,
+            description=None,
+            year=safe_year(release_date),
+            poster_url=image_url,
+            image_url=image_url,
+            meta=meta,
+            titles=[],
+            external_ids=[ProviderExternalId("itunes", f"song:{item.get('trackId') or song_id}", source_url)],
+            related=related,
+            raw=item,
+        )
+
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
         if template == "person":
             raise ProviderError("iTunes: загрузка персон не поддерживается")
@@ -282,6 +612,16 @@ class ItunesProvider(Provider):
             if not artist_id.isdigit():
                 raise ProviderError("iTunes: ожидается ID вида artist:123456789")
             return await self._fetch_artist(artist_id)
+        if template == "album" or raw_id.startswith("album:"):
+            album_id = raw_id.split(":", 1)[1] if raw_id.startswith("album:") else raw_id
+            if not album_id.isdigit():
+                raise ProviderError("iTunes: ожидается ID вида album:123456789")
+            return await self._fetch_album(album_id)
+        if template == "song" or raw_id.startswith("song:"):
+            song_id = raw_id.split(":", 1)[1] if raw_id.startswith("song:") else raw_id
+            if not song_id.isdigit():
+                raise ProviderError("iTunes: ожидается ID вида song:123456789")
+            return await self._fetch_song(song_id)
         if raw_id.startswith("clip:"):
             raw_id = raw_id.split(":", 1)[1]
         if not raw_id.isdigit():

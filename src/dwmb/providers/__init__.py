@@ -15,6 +15,8 @@ from dwmb.providers.base import (
     ProviderUnavailableError,
 )
 from dwmb.providers.books import GoogleBooksProvider, OpenLibraryProvider
+from dwmb.providers.deezer import DeezerProvider
+from dwmb.providers.discogs import DiscogsProvider
 from dwmb.providers.itunes import ItunesProvider
 from dwmb.providers.musicbrainz import MusicBrainzProvider
 from dwmb.providers.omdb import OmdbProvider
@@ -26,6 +28,8 @@ PROVIDER_CLASSES: dict[str, type[Provider]] = {
     "openlibrary": OpenLibraryProvider,
     "googlebooks": GoogleBooksProvider,
     "musicbrainz": MusicBrainzProvider,
+    "deezer": DeezerProvider,
+    "discogs": DiscogsProvider,
     "omdb": OmdbProvider,
     "itunes": ItunesProvider,
 }
@@ -79,12 +83,26 @@ PROVIDER_INFO: dict[str, ProviderInfo] = {
         env_var="MUSICBRAINZ_USER_AGENT",
         templates=("artist", "album", "song"),
     ),
+    "deezer": ProviderInfo(
+        code="deezer",
+        label="Deezer",
+        description="Исполнители, альбомы и треки: поиск, треклисты, обложки (без ключа)",
+        env_var="",
+        templates=("artist", "album", "song"),
+    ),
+    "discogs": ProviderInfo(
+        code="discogs",
+        label="Discogs",
+        description="Исполнители, состав групп, релизы и треклисты (нужен DISCOGS_TOKEN)",
+        env_var="DISCOGS_TOKEN",
+        templates=("artist", "album"),
+    ),
     "itunes": ProviderInfo(
         code="itunes",
         label="iTunes / Apple Music",
-        description="Исполнители и музыкальные клипы: поиск, ссылка на видео/артиста, обложка (без ключа)",
+        description="Исполнители, альбомы, песни и клипы: поиск, треклисты, обложки (без ключа)",
         env_var="",
-        templates=("artist", "clip"),
+        templates=("artist", "album", "song", "clip"),
     ),
     "omdb": ProviderInfo(
         code="omdb",
@@ -104,13 +122,18 @@ TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
     "episode": ("tmdb",),
     "book": ("openlibrary", "googlebooks"),
     "audiobook": ("openlibrary", "googlebooks"),
-    "artist": ("musicbrainz", "itunes"),
-    "album": ("musicbrainz",),
-    "song": ("musicbrainz",),
+    "artist": ("musicbrainz", "deezer", "itunes", "discogs"),
+    "album": ("musicbrainz", "deezer", "itunes", "discogs"),
+    "song": ("musicbrainz", "deezer", "itunes"),
     "franchise": ("tmdb",),
     "clip": ("itunes", "anilist", "tmdb"),
     "person": (),
 }
+
+# Провайдеры с поиском релизов исполнителя (по умолчанию в интерфейсе — MusicBrainz).
+ARTIST_RELEASE_PROVIDERS: tuple[str, ...] = ("musicbrainz", "deezer", "itunes", "discogs")
+# Провайдеры, которые отдают состав группы (участников) в карточке исполнителя.
+ARTIST_MEMBER_PROVIDERS: tuple[str, ...] = ("musicbrainz", "discogs")
 
 
 def providers_for_template(template: str | None) -> list[str]:
@@ -133,6 +156,8 @@ def provider_configured(name: str, settings: Settings) -> bool:
         return bool(settings.omdb_api_key.strip())
     if name == "musicbrainz":
         return bool(settings.musicbrainz_user_agent.strip())
+    if name == "discogs":
+        return bool(settings.discogs_token.strip())
     return name in PROVIDER_CLASSES
 
 
@@ -147,6 +172,8 @@ def make_http_client(settings: Settings) -> httpx.AsyncClient:
 
 
 __all__ = [
+    "ARTIST_MEMBER_PROVIDERS",
+    "ARTIST_RELEASE_PROVIDERS",
     "PROVIDER_CLASSES",
     "PROVIDER_INFO",
     "TEMPLATE_PROVIDERS",

@@ -77,7 +77,7 @@ src/dwmb/
     refresh.py         массовый поиск недостающих обложек/связей у провайдеров (фоновое задание)
     covers.py          поиск и замена обложки у провайдеров (перепроверка URL, локальный файл)
     collections.py     поиск/сохранение коллекций TMDB, привязка сущностей и фоновая проверка связей
-    enrichment.py      поиск/применение провайдеров, импорт, эпизоды, обогащение, reindex
+    enrichment.py      поиск/применение провайдеров, импорт, эпизоды, состав/релизы музыки, обогащение, reindex
     jobs.py            создание/захват/выполнение заданий
     errors.py          доменные исключения (400/404/409/422)
   providers/
@@ -86,8 +86,9 @@ src/dwmb/
     anilist.py         AniList GraphQL (аниме: поиск по вариантам названий, постеры, staff/озвучка)
     books.py           Open Library и Google Books
     musicbrainz.py     MusicBrainz + Cover Art Archive (включая состав групп)
-    itunes.py          iTunes Search API (музыкальные клипы)
-    deezer.py          Deezer (портрет исполнителя и фолбэк обложек альбомов/песен)
+    itunes.py          iTunes / Apple Music (исполнители, альбомы, песни, клипы)
+    deezer.py          Deezer (исполнители, альбомы, треки; портреты и фолбэк обложек)
+    discogs.py         Discogs (исполнители, состав групп, релизы и треклисты; DISCOGS_TOKEN)
     omdb.py            внешние рейтинги OMDb
     __init__.py        реестр провайдеров, HTTP-клиент, конфигурация
   api/
@@ -163,7 +164,7 @@ scripts/               резервное копирование, нагрузо
 Сервис `services/covers.py` позволяет подобрать и заменить обложку без ручного поиска URL и скачивания файлов:
 
 - Провайдеры отдают варианты обложек через `Provider.cover_images(external_id, template)` → `list[ProviderCover]` (`provider`, `external_id`, `image_url`, `title`, `subtitle`, `width`, `height`, `language`, `kind`, `source`, `template`, `score`). Базовая реализация в `Provider` берёт основное изображение из `fetch()`; TMDB добавляет галерею `/images` (постеры для фильмов/сериалов, кадры `still` для эпизодов), AniList — `extraLarge`, `large` и баннер, Open Library — `covers[]`, Google Books — все `imageLinks`, MusicBrainz/Cover Art Archive — JSON `/release/{mbid}` с несколькими изображениями (для песни — обложки релизов, до трёх попыток), iTunes — обложку клипа и портрет `artist:{id}`.
-- `collect_entity_covers` обходит внешние ID сущности (`tmdb`, `anilist`, `openlibrary`, `googlebooks`, `musicbrainz`, `itunes`) и для музыкальных шаблонов (`artist`, `album`, `song`) добавляет фолбэки Deezer/iTunes с синтетическим `external_id = "entity:{id}"`. Ошибка отдельного провайдера попадает в `errors`, остальные продолжают опрашиваться.
+- `collect_entity_covers` обходит внешние ID сущности (`tmdb`, `anilist`, `openlibrary`, `googlebooks`, `musicbrainz`, `itunes`) и для музыкальных шаблонов (`artist`, `album`, `song`) добавляет фолбэки Deezer/iTunes с синтетическим `external_id = "entity:{id}"`. Для поиска альбомов/состава в карточке исполнителя выбор провайдера ограничен `ARTIST_RELEASE_PROVIDERS` (`musicbrainz`, `deezer`, `itunes`, `discogs`) и `ARTIST_MEMBER_PROVIDERS` (`musicbrainz`, `discogs`); MusicBrainz остаётся значением по умолчанию. Ошибка отдельного провайдера попадает в `errors`, остальные продолжают опрашиваться.
 - `cover_search` дедуплицирует варианты по URL, ограничивает выдачу (`limit` 1..100, по умолчанию 50), помечает `current` совпадение с `entities.poster_url` или `media_assets.source_url` текущего постера, а при отсутствии текущей обложки отмечает `recommended` первый кандидат-постер. Шаблон по умолчанию берётся из категории сущности.
 - `cover_apply` повторно собирает обложки выбранного провайдера и внешнего ID и требует точного совпадения `image_url` со свежим списком (произвольный URL/SSRF отклоняется до скачивания). Затем вызывается `fetch_and_store_image(..., provider=provider, role="poster", replace=True)`: файл проверяется Pillow, сохраняется оригинал и превью 420×630, старые файлы удаляются; обновляется только `entities.poster_url`, остальные поля сущности не меняются. При ошибке сети или невалидном изображении старый постер остаётся на месте; схема БД не меняется.
 

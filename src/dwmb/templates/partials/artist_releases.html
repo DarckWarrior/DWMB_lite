@@ -7,6 +7,7 @@
   <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
     <span class="muted small">
       Найдено альбомов: <strong>{{ candidates|length }}</strong>{% if artist_name %} · {{ artist_name }}{% endif %}
+      · <span class="chip">{{ provider_label or selected_provider or 'MusicBrainz' }}</span>
       · отметьте нужные, треки загрузятся вместе с альбомами
     </span>
     <label class="form-check small mb-0 ms-auto">
@@ -43,5 +44,5 @@
 </form>
 <div id="artist-releases-status" class="mt-2"></div>
 {% else %}
-<p class="muted small mb-0">В MusicBrainz не найдено релизов этого исполнителя.</p>
+<p class="muted small mb-0">Провайдер {{ provider_label or selected_provider or 'MusicBrainz' }} не вернул релизов этого исполнителя.</p>
 {% endif %}

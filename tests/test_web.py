@@ -12,6 +12,7 @@ from test_providers import PNG_DATA, mock_client
 from dwmb.config import get_settings
 from dwmb.db.models import Job
 from dwmb.db.session import get_sessionmaker
+from dwmb.providers.discogs import DiscogsProvider
 from dwmb.providers.musicbrainz import MusicBrainzProvider
 from dwmb.services import enrichment
 from dwmb.services.jobs import claim_next_job, execute_job
@@ -2349,6 +2350,10 @@ async def test_web_artist_album_search_and_bulk_load(
     assert card.status_code == 200
     assert "Найти и загрузить альбомы и песни" in card.text
     assert f'hx-post="/entity/{artist_id}/artist-releases"' in card.text
+    assert 'id="artist-releases-provider"' in card.text
+    assert re.search(r'<option value="musicbrainz"\s+selected', card.text)
+    for provider_code in ("deezer", "itunes", "discogs"):
+        assert f'value="{provider_code}"' in card.text
 
     releases = await _post(client, f"/entity/{artist_id}/artist-releases", headers=hx)
     assert releases.status_code == 200
@@ -2359,6 +2364,15 @@ async def test_web_artist_album_search_and_bulk_load(
     assert "musicbrainz|rel-2|album|" in releases.text
     assert releases.text.index("Random Access Memories") < releases.text.index("Discovery")
     assert f'hx-post="/entity/{artist_id}/load-releases"' in releases.text
+
+    # Тот же поиск альбомов через выбранного провайдера (Deezer по названию исполнителя).
+    deezer_releases = await _post(
+        client, f"/entity/{artist_id}/artist-releases", {"provider": "deezer"}, headers=hx
+    )
+    assert deezer_releases.status_code == 200
+    assert "deezer|album:201|album|" in deezer_releases.text
+    assert "Random Access Memories" in deezer_releases.text
+    assert "Deezer" in deezer_releases.text
 
     # Загружаем только выбранный альбом: треки уходят в то же задание import_batch.
     queued = await _post(
@@ -2916,6 +2930,9 @@ async def test_web_artist_members_search_and_bulk_load(
     card = await client.get(f"/entity/{artist_id}")
     assert "Найти и загрузить состав группы" in card.text
     assert f'hx-post="/entity/{artist_id}/artist-members"' in card.text
+    assert 'id="artist-members-provider"' in card.text
+    assert re.search(r'<option value="musicbrainz"\s+selected', card.text)
+    assert 'value="discogs"' in card.text
 
     found = await _post(client, f"/entity/{artist_id}/artist-members", headers=hx)
     assert found.status_code == 200
@@ -2975,3 +2992,101 @@ async def test_web_artist_members_search_and_bulk_load(
     assert finished_again["result"]["created"] == 0
     assert finished_again["result"]["existing"] == 1
     assert finished_again["result"]["relations_existing"] == 1
+
+
+async def test_web_rescan_music_providers(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "discogs_token", "test-token")
+    monkeypatch.setattr(DiscogsProvider, "min_interval", 0)
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    hx = {"HX-Request": "true"}
+    artist = await _create(client, category="artist", title="Daft Punk")
+    artist_id = artist["id"]
+    panel = await client.get(f"/entity/{artist_id}/rescan", headers=hx)
+    assert panel.status_code == 200
+    for provider_code in ("musicbrainz", "deezer", "itunes", "discogs"):
+        assert f'value="{provider_code}"' in panel.text
+    for provider_name, expected_external_id in (
+        ("musicbrainz", "artist-1"),
+        ("deezer", "artist:101"),
+        ("itunes", "artist:666"),
+        ("discogs", "artist:100"),
+    ):
+        found = await _post(
+            client,
+            f"/entity/{artist_id}/rescan",
+            {"query": "Daft Punk", "provider": provider_name, "limit": "5"},
+            headers=hx,
+        )
+        assert found.status_code == 200
+        assert "<!doctype" not in found.text.lower()
+        assert expected_external_id in found.text
+        assert provider_name in found.text
+
+    album = await _create(client, category="album", title="Random Access Memories")
+    deezer_album = await _post(
+        client,
+        f"/entity/{album['id']}/rescan",
+        {"query": "Daft Punk", "provider": "deezer", "limit": "5"},
+        headers=hx,
+    )
+    assert deezer_album.status_code == 200
+    assert "album:201" in deezer_album.text
+    assert "Random Access Memories" in deezer_album.text
+    discogs_album = await _post(
+        client,
+        f"/entity/{album['id']}/rescan",
+        {"query": "Daft Punk", "provider": "discogs", "limit": "5"},
+        headers=hx,
+    )
+    assert discogs_album.status_code == 200
+    assert "release:500" in discogs_album.text
+
+
+async def test_web_artist_members_discogs_provider(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "discogs_token", "test-token")
+    monkeypatch.setattr(DiscogsProvider, "min_interval", 0)
+    monkeypatch.setattr(enrichment, "make_http_client", lambda _settings: mock_client())
+    hx = {"HX-Request": "true"}
+    artist = await _create(
+        client,
+        category="artist",
+        title="Daft Punk",
+        external_ids=[{"provider": "discogs", "external_id": "artist:100"}],
+    )
+    artist_id = artist["id"]
+    found = await _post(
+        client,
+        f"/entity/{artist_id}/artist-members",
+        {"provider": "discogs"},
+        headers=hx,
+    )
+    assert found.status_code == 200
+    assert "<!doctype" not in found.text.lower()
+    assert "Thomas Bangalter" in found.text
+    assert "Guy-Manuel de Homem-Christo" in found.text
+    assert "discogs|artist:1001|person|" in found.text
+    assert "discogs|artist:1002|person|" in found.text
+    assert "участник" in found.text
+    assert "бывший участник" in found.text
+    queued = await _post(
+        client,
+        f"/entity/{artist_id}/load-members",
+        {"selected": ["discogs|artist:1001|person|"], "provider": "discogs"},
+        headers=hx,
+    )
+    assert queued.status_code == 200
+    assert "Загрузка состава группы" in queued.text
+    assert "выбрано: 1" in queued.text
+    finished = await _run_next_job(client, "load_members")
+    assert finished["status"] == "succeeded", finished
+    assert finished["result"]["created"] == 1
+    assert finished["result"]["relations_created"] == 1
+    detail = await _detail(client, artist_id)
+    members = [rel for rel in detail["relations"] if rel["relation_type"] == "member_of"]
+    assert len(members) == 1
+    assert members[0]["entity"]["title"] == "Thomas Bangalter"
+    assert members[0]["attributes"] == {"role": "участник"}

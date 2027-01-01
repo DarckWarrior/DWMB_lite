@@ -30,7 +30,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 > Не запускайте тесты одновременно с нагрузочным тестом на той же БД: тесты пересоздают `dwmb_test`.
 
-## Что покрыто (108 тестов)
+## Что покрыто (115 тестов)
 
 ### `tests/test_core_api.py` (5)
 
@@ -51,9 +51,9 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_merge_entities` — `POST /entities/merge`: перенос связей/названий/внешних ID/рецензий/списков/медиа, удаление источника, пересборка документов.
 - `test_editable_relation_types_crud_and_validation` — CRUD `/api/v1/relation-types`, создание пользовательского типа и использование в рёбрах, запрет дубля кода/сужения правил при существующих связях/удаления системного или используемого типа, особые пары `allowed_pairs`.
 
-### `tests/test_providers.py` (14)
+### `tests/test_providers.py` (19)
 
-Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client` (и `covers.make_http_client` для обложек, `collections.make_http_client` для коллекций); фикстуры повторяют ответы TMDB (включая коллекцию «Моана. Коллекция» `/search/collection` + `/collection/10`, пустую часть коллекции «Моана 3» без даты и галереи `/images`), Open Library (включая `covers[]`), Google Books (включая `imageLinks`), MusicBrainz (включая `member of band` и JSON Cover Art Archive), iTunes, Deezer и OMDb, PNG-обложка генерируется Pillow.
+Провайдеры тестируются без сети: `httpx.MockTransport` подменяет `enrichment.make_http_client` (и `covers.make_http_client` для обложек, `collections.make_http_client` для коллекций); фикстуры повторяют ответы TMDB (включая коллекцию «Моана. Коллекция» `/search/collection` + `/collection/10`, пустую часть коллекции «Моана 3» без даты и галереи `/images`), Open Library (включая `covers[]`), Google Books (включая `imageLinks`), MusicBrainz (включая `member of band` и JSON Cover Art Archive), iTunes (исполнители/альбомы/песни/клипы), Deezer (поиск/артист/альбом/трек), Discogs (поиск/артист с составом/релизы) и OMDb, PNG-обложка генерируется Pillow.
 
 - `test_tmdb_provider_mapping` — поиск/загрузка фильма и сериала TMDB, включая жанры и ключевые слова (`keywords.keywords` у фильма и `keywords.results` у сериала), `source_url` кандидатов (`/movie/{id}`, `/tv/{id}`), а также `source_url` AniList/Open Library/Google Books/MusicBrainz/iTunes/TMDB-коллекций.
 - `test_apply_tmdb_creates_people_media_and_protects_manual` — создание людей, связей, сохранение обложки и превью; обложки персон (`profile_path`) скачиваются локально; `fill_empty` не перезаписывает ручные поля (включая `meta.keywords`), `overwrite` перезаписывает.
@@ -67,8 +67,11 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 - `test_provider_search_api_and_apply_endpoint` — `/providers`, `/providers/search`, `/providers/apply`, `/providers/enrich` (задание), `/providers/load-episodes` и `/providers/load-episodes/async`, OMDb-рейтинги.
 - `test_import_batch_dry_run_commit_idempotent_and_resolve` — `dry_run` ничего не пишет, commit создаёт, повторный импорт обновляет, `/import/resolve`, пакетный endpoint и фоновое задание `import_batch`.
 - `test_music_cover_fallback_providers_and_import` — выбор обложки Deezer с проверкой исполнителя/названия, фолбэк iTunes (`C-4`/`C4`), импорт альбома с 404 Cover Art Archive и сохранением обложки Deezer + копированием песне, `ensure_music_cover` для отдельной песни.
+- `test_itunes_album_and_song_provider_mapping` / `test_deezer_provider_album_song_and_releases` — поиск/загрузка альбомов и песен Apple Music и Deezer, треклисты, метаданные, обложки, связи `performed_by`/`contains`, `search_artist_releases`.
+- `test_discogs_provider_artist_members_and_release` — Discogs с токеном: поиск исполнителей/релизов, состав группы (`members[]` → `member_of` с ролями участник/бывший участник), релиз с треклистом и длительностями, запросы `artists/{id}/releases`.
+- `test_discogs_artist_members_search_and_load` / `test_artist_releases_provider_selection` — выбор провайдера в сервисах: состав Discogs и загрузка участника в карточку, поиск релизов Deezer с сортировкой по году и применение альбома Deezer с треками/исполнителем.
 
-### `tests/test_web.py` (21)
+### `tests/test_web.py` (23)
 
 - `test_web_pages_and_not_found` — главная, поиск, списки, статистика, категории, импорт, задания, настройки (`/settings`, `/settings/relations`, `/settings/providers`, `/settings/interface`, `/settings/database`, `/settings/posters`, `/settings/tags`), статика (`Cache-Control: no-cache`), 404; меню шестерёнки с экспортом/импортом БД и постеров.
 - `test_web_entity_create_duplicate_warning_and_edit` — создание через форму, предупреждение о дубле и `force`, редактирование (включая `genres` и `keywords` через запятую и их отображение в карточке), ошибки валидации.
@@ -162,9 +165,15 @@ TEST_DATABASE_URL=postgresql+asyncpg://dwmb:dwmb@127.0.0.1:5433/dwmb_test uv run
 
 - `test_itunes_artist_provider_search_and_apply` — поиск исполнителя через Apple (`entity=musicArtist`), загрузка `artist:555` в шаблон `artist` (жанр, внешний ID, URL), применение через `apply_provider_item` и фолбэк обложки Deezer.
 
+### Дополнительно по музыкальным провайдерам в `tests/test_web.py`
+
+- `test_web_artist_album_search_and_bulk_load` — выбор провайдера рядом с кнопкой «Найти и загрузить альбомы и песни» (MusicBrainz выбран по умолчанию, доступны Deezer/Apple Music/Discogs), поиск альбомов MusicBrainz и Deezer, загрузка выбранного альбома с треками.
+- `test_web_artist_members_discogs_provider` — выбор Discogs для состава группы, кандидаты с ролями, задание `load_members` и создание связи `member_of` с атрибутом роли.
+- `test_web_rescan_music_providers` — панель пересканирования предлагает MusicBrainz/Deezer/Apple Music/Discogs, поиск новых кандидатов у каждого провайдера для исполнителя и альбома.
+
 ### `tests/test_import_reference.py` (3)
 
-- `test_parse_provider_reference_urls_and_ids` — разбор ссылок TMDB (фильм, сериал со slug, сезон, коллекция), AniList, Open Library, Google Books, MusicBrainz, iTunes/Apple Music (клип и ссылка на исполнителя `/artist/...`), `itunes:artist:...` и внешних ID (`tmdb tv:57406`, `anilist:2205`, raw ID с подсказкой шаблона).
+- `test_parse_provider_reference_urls_and_ids` — разбор ссылок TMDB (фильм, сериал со slug, сезон, коллекция), AniList, Open Library, Google Books, MusicBrainz, iTunes/Apple Music (клип, исполнитель, альбом, песня и `?i=`), Deezer (artist/album/track), Discogs (artist/release), `itunes:artist:...`, `itunes:album:...`, `itunes:song:...`, `deezer:album:...`, `discogs:release:...` и внешних ID (`tmdb tv:57406`, `anilist:2205`, raw ID с подсказкой шаблона).
 - `test_parse_provider_reference_errors` — пустая ссылка, неизвестный домен, неоднозначный числовой ID/MBID, неподдерживаемая ссылка TMDB person.
 - `test_import_by_id_web_dry_run_and_create` — страница `/import` с формой импорта по ID/ссылке, dry-run план `tv:1396`, создание сериала в категории `anime-series` по `tmdb tv:1396`, идемпотентное обновление по TMDB-ссылке и ошибка нераспознанной ссылки.
 

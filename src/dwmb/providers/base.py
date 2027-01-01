@@ -331,6 +331,12 @@ class Provider:
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
         raise NotImplementedError
 
+    async def search_artist_releases(
+        self, artist_external_id: str, *, limit: int = 50
+    ) -> list[ProviderCandidate]:
+        """Релизы исполнителя по его внешнему ID; поддерживается музыкальными провайдерами."""
+        raise ProviderError(f"{self.name}: поиск альбомов исполнителя не поддерживается")
+
     async def cover_images(self, external_id: str, *, template: str | None = None) -> list[ProviderCover]:
         """Все доступные обложки записи провайдера. По умолчанию — основная из fetch()."""
         payload = await self.fetch(external_id, template=template)

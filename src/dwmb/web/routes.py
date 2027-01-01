@@ -30,7 +30,14 @@ from dwmb.domain import (
     TEMPLATES,
     validate_relation_templates,
 )
-from dwmb.providers import PROVIDER_INFO, ProviderError, provider_configured, providers_for_template
+from dwmb.providers import (
+    ARTIST_MEMBER_PROVIDERS,
+    ARTIST_RELEASE_PROVIDERS,
+    PROVIDER_INFO,
+    ProviderError,
+    provider_configured,
+    providers_for_template,
+)
 from dwmb.schemas import (
     ApplyMode,
     CategoryCreate,
@@ -991,6 +998,18 @@ async def _entity_breadcrumbs(session: AsyncSession, detail: Any) -> dict[str, A
     return {"items": items, "back_url": back_url}
 
 
+def _artist_provider_options(providers: tuple[str, ...], settings: Settings) -> list[dict[str, Any]]:
+    return [
+        {
+            "code": code,
+            "label": PROVIDER_INFO[code].label,
+            "configured": provider_configured(code, settings),
+        }
+        for code in providers
+        if code in PROVIDER_INFO
+    ]
+
+
 async def _entity_card_context(
     session: AsyncSession,
     entity_id: int,
@@ -1407,6 +1426,8 @@ async def _entity_card_context(
         "tracks": tracks,
         "artist_albums": artist_albums,
         "artist_members": artist_members,
+        "artist_release_providers": _artist_provider_options(ARTIST_RELEASE_PROVIDERS, settings),
+        "artist_member_providers": _artist_provider_options(ARTIST_MEMBER_PROVIDERS, settings),
         "variant_parent": variant_parent,
         "shared_description": shared_description,
         "relation_groups": relation_groups,
@@ -2799,12 +2820,20 @@ async def entity_load_episodes(
 async def entity_artist_members(
     entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
 ) -> Any:
-    """Ищет состав группы в MusicBrainz (HTMX-панель в карточке исполнителя)."""
+    """Ищет состав группы у выбранного провайдера (HTMX-панель в карточке)."""
     settings = get_settings()
+    form = await request.form()
+    provider_name = _form_text(form, "provider") or "musicbrainz"
     result: dict[str, Any] | None = None
     error: str | None = None
     try:
-        result = await enrichment.search_artist_members(session, settings, entity_id=entity_id, limit=100)
+        result = await enrichment.search_artist_members(
+            session,
+            settings,
+            entity_id=entity_id,
+            provider_name=provider_name,
+            limit=100,
+        )
     except DomainError as exc:
         error = exc.detail
     except ProviderError as exc:
@@ -2816,11 +2845,14 @@ async def entity_artist_members(
             f"/entity/{entity_id}",
             notice="Участники найдены — отметьте нужных в карточке",
         )
+    info = PROVIDER_INFO.get(provider_name)
     return _render(
         request,
         "partials/artist_members.html",
         {
             "entity_id": entity_id,
+            "selected_provider": provider_name,
+            "provider_label": info.label if info else provider_name,
             "artist_mbid": (result or {}).get("artist_mbid"),
             "artist_name": (result or {}).get("artist_name"),
             "candidates": (result or {}).get("candidates") or [],
@@ -2835,41 +2867,51 @@ async def entity_load_members(
 ) -> Any:
     """Ставит в очередь загрузку выбранных участников состава группы."""
     form = await request.form()
+    default_provider = _form_text(form, "provider") or "musicbrainz"
     selected_raw = [str(value) for value in form.getlist("selected")]
-    selected_mbids: list[str] = []
-    seen: set[str] = set()
+    selected_items: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     for value in selected_raw:
         parsed = _parse_import_selection([value])
-        mbid = parsed[0]["external_id"].strip() if parsed else value.strip()
-        if mbid and mbid not in seen:
-            seen.add(mbid)
-            selected_mbids.append(mbid)
+        if parsed:
+            provider_name = str(parsed[0].get("provider") or default_provider).strip()
+            external_id = str(parsed[0]["external_id"]).strip()
+        else:
+            provider_name = default_provider
+            external_id = value.strip()
+        key = (provider_name, external_id)
+        if provider_name and external_id and key not in seen:
+            seen.add(key)
+            selected_items.append({"provider": provider_name, "external_id": external_id})
     download_media = bool(form.get("download_media"))
     error: str | None = None
-    if not selected_mbids:
+    if not selected_items:
         error = "Отметьте хотя бы одного участника"
-    elif len(selected_mbids) > 100:
+    elif len(selected_items) > 100:
         error = "За один раз можно загрузить не более 100 участников"
     if error:
         if _is_htmx(request):
             return _render(request, "partials/import_status.html", {"import_error": error})
         return _redirect(f"/entity/{entity_id}", error=error)
+    selected_mbids = [item["external_id"] for item in selected_items if item["provider"] == "musicbrainz"]
     job = await jobs_service.create_job(
         session,
         "load_members",
         {
             "entity_id": entity_id,
+            "provider": default_provider,
+            "selected": selected_items,
             "selected_mbids": selected_mbids,
             "download_media": download_media,
         },
     )
     if _is_htmx(request):
         context = _job_status_context(job)
-        context["requested_total"] = len(selected_mbids)
+        context["requested_total"] = len(selected_items)
         return _render(request, "partials/job_status.html", context)
     return _redirect(
         "/jobs",
-        notice=f"Загрузка состава ({len(selected_mbids)} чел.) поставлена в очередь (задание #{job.id})",
+        notice=f"Загрузка состава ({len(selected_items)} чел.) поставлена в очередь (задание #{job.id})",
     )
 
 
@@ -2877,12 +2919,20 @@ async def entity_load_members(
 async def entity_artist_releases(
     entity_id: int, request: Request, session: AsyncSession = Depends(get_db)
 ) -> Any:
-    """Ищет альбомы исполнителя в MusicBrainz (HTMX-панель в карточке)."""
+    """Ищет альбомы исполнителя у выбранного провайдера (HTMX-панель в карточке)."""
     settings = get_settings()
+    form = await request.form()
+    provider_name = _form_text(form, "provider") or "musicbrainz"
     result: dict[str, Any] | None = None
     error: str | None = None
     try:
-        result = await enrichment.search_artist_releases(session, settings, entity_id=entity_id, limit=50)
+        result = await enrichment.search_artist_releases(
+            session,
+            settings,
+            entity_id=entity_id,
+            provider_name=provider_name,
+            limit=50,
+        )
     except DomainError as exc:
         error = exc.detail
     except ProviderError as exc:
@@ -2891,11 +2941,14 @@ async def entity_artist_releases(
         if error:
             return _redirect(f"/entity/{entity_id}", error=error)
         return _redirect(f"/entity/{entity_id}", notice="Альбомы найдены — отметьте нужные в карточке")
+    info = PROVIDER_INFO.get(provider_name)
     return _render(
         request,
         "partials/artist_releases.html",
         {
             "entity_id": entity_id,
+            "selected_provider": provider_name,
+            "provider_label": info.label if info else provider_name,
             "artist_mbid": (result or {}).get("artist_mbid"),
             "artist_name": (result or {}).get("artist_name"),
             "candidates": (result or {}).get("candidates") or [],
@@ -3937,6 +3990,8 @@ def _provider_key_set(code: str, settings: Settings) -> bool:
         return bool(settings.omdb_api_key.strip())
     if code == "musicbrainz":
         return bool(settings.musicbrainz_user_agent.strip())
+    if code == "discogs":
+        return bool(settings.discogs_token.strip())
     return True
 
 

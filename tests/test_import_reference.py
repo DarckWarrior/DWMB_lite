@@ -22,6 +22,7 @@ def test_parse_provider_reference_urls_and_ids() -> None:
     assert parse_provider_reference("https://www.themoviedb.org/movie/27205-inception") == ProviderReference(
         "tmdb", "movie:27205", "movie"
     )
+    # Apple Music: ссылка на альбом с треком в ?i= ведёт на конкретную песню.
     assert parse_provider_reference("https://www.themoviedb.org/collection/10-moana") == ProviderReference(
         "tmdb", "collection:10", "franchise"
     )
@@ -45,6 +46,48 @@ def test_parse_provider_reference_urls_and_ids() -> None:
     ) == ProviderReference("itunes", "artist:1356574839", "artist")
     assert parse_provider_reference("itunes:artist:1356574839") == ProviderReference(
         "itunes", "artist:1356574839", "artist"
+    )
+    assert parse_provider_reference(
+        "https://music.apple.com/ru/album/prelude-ep/1121840842?uo=4"
+    ) == ProviderReference("itunes", "album:1121840842", "album")
+    assert parse_provider_reference(
+        "https://music.apple.com/ru/album/circa-1620/1121840842?i=1121840847&uo=4"
+    ) == ProviderReference("itunes", "song:1121840847", "song")
+    assert parse_provider_reference("https://music.apple.com/ru/song/test/1121840847") == (
+        ProviderReference("itunes", "song:1121840847", "song")
+    )
+    assert parse_provider_reference("itunes:album:1121840842") == ProviderReference(
+        "itunes", "album:1121840842", "album"
+    )
+    assert parse_provider_reference("itunes:song:1121840847") == ProviderReference(
+        "itunes", "song:1121840847", "song"
+    )
+    assert parse_provider_reference("https://www.deezer.com/ru/artist/1524940") == (
+        ProviderReference("deezer", "artist:1524940", "artist")
+    )
+    assert parse_provider_reference("https://www.deezer.com/ru/album/917588261") == (
+        ProviderReference("deezer", "album:917588261", "album")
+    )
+    assert parse_provider_reference("https://www.deezer.com/ru/track/53028811") == (
+        ProviderReference("deezer", "track:53028811", "song")
+    )
+    assert parse_provider_reference("deezer:album:917588261") == ProviderReference(
+        "deezer", "album:917588261", "album"
+    )
+    assert parse_provider_reference("1524940", provider_hint="deezer", template_hint="artist") == (
+        ProviderReference("deezer", "artist:1524940", "artist")
+    )
+    assert parse_provider_reference("https://www.discogs.com/artist/100-Daft-Punk") == (
+        ProviderReference("discogs", "artist:100", "artist")
+    )
+    assert parse_provider_reference("https://www.discogs.com/release/500-Random-Access") == (
+        ProviderReference("discogs", "release:500", "album")
+    )
+    assert parse_provider_reference("discogs:release:500") == ProviderReference(
+        "discogs", "release:500", "album"
+    )
+    assert parse_provider_reference("100", provider_hint="discogs", template_hint="artist") == (
+        ProviderReference("discogs", "artist:100", "artist")
     )
 
     assert parse_provider_reference("tmdb tv:57406") == ProviderReference("tmdb", "tv:57406", "series")

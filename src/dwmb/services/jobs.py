@@ -155,12 +155,15 @@ async def execute_job(session: AsyncSession, settings: Settings, job_id: int) ->
             entity_id = payload.get("entity_id")
             if entity_id is None:
                 raise DomainError("В задании load_members нет entity_id")
-            selected = payload.get("selected_mbids") or []
+            selected_mbids = payload.get("selected_mbids") or []
+            selected_items = [dict(item) for item in payload.get("selected") or [] if isinstance(item, dict)]
             result = await load_artist_members(
                 session,
                 settings,
                 entity_id=int(entity_id),
-                selected_mbids=[str(item) for item in selected],
+                selected_mbids=[str(item) for item in selected_mbids],
+                selected_items=selected_items or None,
+                provider_name=str(payload.get("provider") or "musicbrainz"),
                 download_media=bool(payload.get("download_media", False)),
             )
         elif job.type == "reindex":

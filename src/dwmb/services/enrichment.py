@@ -24,7 +24,10 @@ from dwmb.db.models import (
 from dwmb.domain import TEMPLATE_CODES, RelationTypeDef, validate_relation_templates
 from dwmb.normalize import normalize_title
 from dwmb.providers import (
+    ARTIST_MEMBER_PROVIDERS,
+    ARTIST_RELEASE_PROVIDERS,
     PROVIDER_INFO,
+    Provider,
     ProviderCandidate,
     ProviderError,
     build_provider,
@@ -147,7 +150,10 @@ async def _provider_search_impl(
             raise DomainError(f"Провайдер {data.provider} не поддерживает поиск сущностей")
         names = [data.provider]
     else:
-        names = providers_for_template(template)
+        template_names = providers_for_template(template)
+        names = [name for name in template_names if provider_configured(name, settings)]
+        if not names:
+            names = template_names
     if not names:
         return ProviderSearchResponse(
             query=data.query,
@@ -185,20 +191,55 @@ async def provider_search(
     return await _provider_search_impl(session, settings, data)
 
 
-async def _resolve_artist_mbid(provider: MusicBrainzProvider, entity: Entity) -> tuple[str, str]:
-    artist_mbid: str | None = None
-    for ext in entity.external_ids:
-        if ext.provider != "musicbrainz":
-            continue
-        raw = ext.external_id.strip()
+def _ensure_artist_provider(
+    provider_name: str,
+    supported: tuple[str, ...],
+    settings: Settings,
+    *,
+    action: str,
+) -> str:
+    name = (provider_name or "musicbrainz").strip().lower()
+    if name not in PROVIDER_INFO:
+        raise DomainError(f"Неизвестный провайдер: {name}")
+    if name not in supported:
+        raise DomainError(f"Провайдер {name} не поддерживает {action}")
+    if provider_configured(name, settings):
+        return name
+    if name == "musicbrainz":
+        raise DomainError("MusicBrainz не настроен: проверьте MUSICBRAINZ_USER_AGENT")
+    info = PROVIDER_INFO.get(name)
+    label = info.label if info else name
+    env_var = info.env_var if info else ""
+    hint = f"проверьте {env_var}" if env_var else "проверьте настройки"
+    raise DomainError(f"{label} не настроен: {hint}")
+
+
+def _normalize_artist_external_id(provider_name: str, raw_value: str) -> str | None:
+    raw = str(raw_value or "").strip()
+    if not raw:
+        return None
+    if provider_name == "musicbrainz":
         if raw.startswith("musicbrainz:"):
             raw = raw.split(":", 1)[1]
         raw = raw.rstrip("/").rsplit("/", 1)[-1]
-        if raw:
-            artist_mbid = raw
+    return raw or None
+
+
+async def _resolve_artist_external_id(
+    provider: Provider,
+    entity: Entity,
+    provider_name: str,
+) -> tuple[str, str]:
+    artist_external_id: str | None = None
+    for ext in entity.external_ids:
+        if ext.provider != provider_name:
+            continue
+        normalized = _normalize_artist_external_id(provider_name, ext.external_id)
+        if normalized:
+            artist_external_id = normalized
             break
     artist_name = entity.title
-    if artist_mbid is None:
+    if artist_external_id is None:
         found = await provider.search(entity.title, template="artist", limit=5)
         target_norm = normalize_title(entity.title)
 
@@ -207,13 +248,15 @@ async def _resolve_artist_mbid(provider: MusicBrainzProvider, entity: Entity) ->
 
         best = max(found, key=similarity) if found else None
         if best is None or similarity(best) < 0.8:
+            info = PROVIDER_INFO.get(provider_name)
+            label = info.label if info else provider_name
             raise DomainError(
-                "Не удалось уверенно определить исполнителя в MusicBrainz. "
-                "Дополните карточку из провайдера или укажите MusicBrainz ID."
+                f"Не удалось уверенно определить исполнителя в {label}. "
+                "Дополните карточку из провайдера или укажите внешний ID."
             )
-        artist_mbid = best.external_id
+        artist_external_id = best.external_id
         artist_name = best.title
-    return artist_mbid, artist_name
+    return artist_external_id, artist_name
 
 
 async def search_artist_releases(
@@ -221,35 +264,46 @@ async def search_artist_releases(
     settings: Settings,
     *,
     entity_id: int,
+    provider_name: str = "musicbrainz",
     limit: int = 50,
 ) -> dict[str, Any]:
-    """Ищет релизы (альбомы) исполнителя в MusicBrainz для выборочной загрузки с треками."""
+    """Ищет релизы исполнителя у выбранного провайдера (по умолчанию MusicBrainz)."""
     entity = await get_entity(session, entity_id)
     if entity.category.template != "artist":
         raise DomainError("Поиск альбомов доступен только в карточке исполнителя")
-    if not provider_configured("musicbrainz", settings):
-        raise DomainError("MusicBrainz не настроен: проверьте MUSICBRAINZ_USER_AGENT")
+    selected_provider = _ensure_artist_provider(
+        provider_name,
+        ARTIST_RELEASE_PROVIDERS,
+        settings,
+        action="поиск альбомов исполнителя",
+    )
     normalized_limit = min(max(limit, 1), 100)
     async with make_http_client(settings) as client:
-        provider = MusicBrainzProvider(settings, client)
-        artist_mbid, artist_name = await _resolve_artist_mbid(provider, entity)
-        releases = await provider.search_artist_releases(artist_mbid, limit=normalized_limit)
+        provider = build_provider(selected_provider, settings, client)
+        artist_external_id, artist_name = await _resolve_artist_external_id(
+            provider, entity, selected_provider
+        )
+        releases = await provider.search_artist_releases(artist_external_id, limit=normalized_limit)
+    releases.sort(key=lambda c: (c.year or 0, (c.title or "").lower()), reverse=True)
     return {
-        "artist_mbid": artist_mbid,
+        "provider": selected_provider,
+        "artist_external_id": artist_external_id,
+        "artist_mbid": artist_external_id if selected_provider == "musicbrainz" else None,
         "artist_name": artist_name,
         "candidates": [asdict(candidate) for candidate in releases],
     }
 
 
-def _member_external_id(related: RelatedEntity) -> str | None:
+def _normalize_member_external_id(provider_name: str, raw_value: str) -> str | None:
+    return _normalize_artist_external_id(provider_name, raw_value)
+
+
+def _member_external_id(related: RelatedEntity, provider_name: str = "musicbrainz") -> str | None:
     for ext in related.external_ids:
-        if ext.provider == "musicbrainz":
-            raw = ext.external_id.strip()
-            if raw.startswith("musicbrainz:"):
-                raw = raw.split(":", 1)[1]
-            raw = raw.rstrip("/").rsplit("/", 1)[-1]
-            if raw:
-                return raw
+        if ext.provider == provider_name:
+            normalized = _normalize_member_external_id(provider_name, ext.external_id)
+            if normalized:
+                return normalized
     return None
 
 
@@ -266,72 +320,94 @@ async def search_artist_members(
     settings: Settings,
     *,
     entity_id: int,
+    provider_name: str = "musicbrainz",
     limit: int = 100,
 ) -> dict[str, Any]:
-    """Ищет участников группы в MusicBrainz для выборочной загрузки."""
+    """Ищет участников группы у выбранного провайдера (по умолчанию MusicBrainz)."""
     entity = await get_entity(session, entity_id)
     if entity.category.template != "artist":
         raise DomainError("Поиск состава доступен только в карточке исполнителя")
-    if not provider_configured("musicbrainz", settings):
-        raise DomainError("MusicBrainz не настроен: проверьте MUSICBRAINZ_USER_AGENT")
+    selected_provider = _ensure_artist_provider(
+        provider_name,
+        ARTIST_MEMBER_PROVIDERS,
+        settings,
+        action="поиск состава группы",
+    )
     normalized_limit = min(max(limit, 1), 100)
     async with make_http_client(settings) as client:
-        provider = MusicBrainzProvider(settings, client)
-        artist_mbid, artist_name = await _resolve_artist_mbid(provider, entity)
-        payload = await provider.fetch_artist(artist_mbid)
+        provider = build_provider(selected_provider, settings, client)
+        artist_external_id, artist_name = await _resolve_artist_external_id(
+            provider, entity, selected_provider
+        )
+        payload = await provider.fetch(artist_external_id, template="artist")
     members = [
         related
         for related in payload.related
         if related.relation_type == "member_of" and related.template == "person"
     ][:normalized_limit]
-    mbids = [member_key for related in members if (member_key := _member_external_id(related))]
-    existing_by_mbid: dict[str, int] = {}
-    if mbids:
+    member_keys = [
+        member_key for related in members if (member_key := _member_external_id(related, selected_provider))
+    ]
+    existing_by_key: dict[str, int] = {}
+    if member_keys:
         rows = (
             await session.execute(
                 select(ExternalId.external_id, ExternalId.entity_id).where(
-                    ExternalId.provider == "musicbrainz",
-                    ExternalId.external_id.in_(mbids),
+                    ExternalId.provider == selected_provider,
+                    ExternalId.external_id.in_(member_keys),
                 )
             )
         ).all()
-        existing_by_mbid = {str(external_id_): int(entity_id_) for external_id_, entity_id_ in rows}
+        existing_by_key = {str(external_id_): int(entity_id_) for external_id_, entity_id_ in rows}
     candidates: list[dict[str, Any]] = []
     for related in members:
-        mbid = _member_external_id(related)
-        if not mbid:
+        member_key = _member_external_id(related, selected_provider)
+        if not member_key:
             continue
         attributes = dict(related.attributes or {})
-        roles = attributes.get("roles")
-        if isinstance(roles, list):
-            roles_text = ", ".join(str(role) for role in roles if str(role).strip())
+        raw_roles = attributes.get("roles")
+        if isinstance(raw_roles, list | tuple):
+            roles = [str(role).strip() for role in raw_roles if str(role).strip()]
         else:
-            roles_text = str(attributes.get("role") or "").strip()
+            role_text = str(attributes.get("role") or "").strip()
+            roles = [role_text] if role_text else []
+        roles_text = ", ".join(roles)
         years = _member_years(attributes)
         subtitle = " · ".join(part for part in (roles_text, years) if part) or None
         candidates.append(
             {
-                "provider": "musicbrainz",
-                "external_id": mbid,
+                "provider": selected_provider,
+                "external_id": member_key,
                 "title": related.title,
                 "subtitle": subtitle,
                 "template": "person",
                 "year": None,
                 "image_url": None,
                 "score": None,
-                "roles": roles if isinstance(roles, list) else [roles_text] if roles_text else [],
+                "roles": roles,
                 "begin": attributes.get("begin"),
                 "end": attributes.get("end"),
                 "ended": bool(attributes.get("ended")),
-                "existing_entity_id": existing_by_mbid.get(mbid),
+                "existing_entity_id": existing_by_key.get(member_key),
                 "raw": attributes,
             }
         )
     return {
-        "artist_mbid": artist_mbid,
+        "provider": selected_provider,
+        "artist_external_id": artist_external_id,
+        "artist_mbid": artist_external_id if selected_provider == "musicbrainz" else None,
         "artist_name": artist_name,
         "candidates": candidates,
     }
+
+
+def _fallback_member_url(provider_name: str, external_id: str) -> str | None:
+    if provider_name == "musicbrainz":
+        return f"https://musicbrainz.org/artist/{external_id}"
+    if provider_name == "discogs":
+        raw_id = external_id.removeprefix("artist:")
+        return f"https://www.discogs.com/artist/{raw_id}"
+    return None
 
 
 async def load_artist_members(
@@ -339,26 +415,51 @@ async def load_artist_members(
     settings: Settings,
     *,
     entity_id: int,
-    selected_mbids: list[str],
+    selected_mbids: list[str] | None = None,
+    selected_items: list[dict[str, Any]] | None = None,
+    provider_name: str = "musicbrainz",
     download_media: bool = False,
 ) -> dict[str, Any]:
     """Создаёт/переиспользует персон и добавляет их в состав группы (member_of)."""
     artist = await get_entity(session, entity_id)
     if artist.category.template != "artist":
         raise DomainError("Загрузка состава доступна только для исполнителя")
-    if not provider_configured("musicbrainz", settings):
-        raise DomainError("MusicBrainz не настроен: проверьте MUSICBRAINZ_USER_AGENT")
-    selected: list[str] = []
-    seen: set[str] = set()
-    for raw in selected_mbids:
-        mbid = str(raw).strip().rstrip("/").rsplit("/", 1)[-1]
-        if mbid and mbid not in seen:
-            seen.add(mbid)
-            selected.append(mbid)
+    default_provider = (provider_name or "musicbrainz").strip().lower()
+    selected: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    if selected_items:
+        for raw_item in selected_items:
+            current_provider = str(raw_item.get("provider") or default_provider).strip().lower()
+            external_id = _normalize_member_external_id(
+                current_provider, str(raw_item.get("external_id") or "")
+            )
+            if not external_id or current_provider not in PROVIDER_INFO:
+                continue
+            key = (current_provider, external_id)
+            if key not in seen:
+                seen.add(key)
+                selected.append(key)
+    else:
+        for raw in selected_mbids or []:
+            external_id = _normalize_member_external_id(default_provider, str(raw))
+            if not external_id:
+                continue
+            key = (default_provider, external_id)
+            if key not in seen:
+                seen.add(key)
+                selected.append(key)
     if not selected:
         raise DomainError("Отметьте хотя бы одного участника")
     if len(selected) > 100:
         raise DomainError("За один раз можно загрузить не более 100 участников")
+    used_providers = list(dict.fromkeys(provider_code for provider_code, _ in selected))
+    for current_provider in used_providers:
+        _ensure_artist_provider(
+            current_provider,
+            ARTIST_MEMBER_PROVIDERS,
+            settings,
+            action="загрузка состава группы",
+        )
     report: dict[str, Any] = {
         "entity_id": artist.id,
         "title": artist.title,
@@ -370,30 +471,38 @@ async def load_artist_members(
         "items": [],
         "warnings": [],
     }
+    grouped: dict[str, list[str]] = {}
+    for current_provider, external_id in selected:
+        grouped.setdefault(current_provider, []).append(external_id)
     async with make_http_client(settings) as client:
-        provider = MusicBrainzProvider(settings, client)
-        artist_mbid, _ = await _resolve_artist_mbid(provider, artist)
-        payload = await provider.fetch_artist(artist_mbid)
-        members_by_mbid: dict[str, RelatedEntity] = {}
-        for member_relation in payload.related:
-            if member_relation.relation_type != "member_of" or member_relation.template != "person":
-                continue
-            member_mbid = _member_external_id(member_relation)
-            if member_mbid and member_mbid not in members_by_mbid:
-                members_by_mbid[member_mbid] = member_relation
+        providers: dict[str, Provider] = {}
+        members_by_key: dict[tuple[str, str], RelatedEntity] = {}
+        for current_provider in grouped:
+            provider = build_provider(current_provider, settings, client)
+            providers[current_provider] = provider
+            artist_external_id, _ = await _resolve_artist_external_id(provider, artist, current_provider)
+            payload = await provider.fetch(artist_external_id, template="artist")
+            for member_relation in payload.related:
+                if member_relation.relation_type != "member_of" or member_relation.template != "person":
+                    continue
+                member_key = _member_external_id(member_relation, current_provider)
+                if member_key and (current_provider, member_key) not in members_by_key:
+                    members_by_key[(current_provider, member_key)] = member_relation
         relation_definitions = await relation_types_service.get_relation_type_map(session)
-        for selected_mbid in selected:
-            related = members_by_mbid.get(selected_mbid)
-            person = await find_existing_by_external_id(session, "musicbrainz", selected_mbid)
+        for current_provider, external_id in selected:
+            provider = providers[current_provider]
+            related = members_by_key.get((current_provider, external_id))
+            person = await find_existing_by_external_id(session, current_provider, external_id)
             action = "existing"
             if person is None:
                 person_payload = None
-                try:
-                    person_payload = await provider.fetch_person(selected_mbid)
-                except ProviderError as exc:
-                    report["warnings"].append(
-                        f"Не удалось получить подробности участника {selected_mbid}: {exc}"
-                    )
+                if current_provider == "musicbrainz" and isinstance(provider, MusicBrainzProvider):
+                    try:
+                        person_payload = await provider.fetch_person(external_id)
+                    except ProviderError as exc:
+                        report["warnings"].append(
+                            f"Не удалось получить подробности участника {external_id}: {exc}"
+                        )
                 if person_payload is not None:
                     person = await create_entity(
                         session,
@@ -423,9 +532,9 @@ async def load_artist_members(
                         for ext in related.external_ids
                     ] or [
                         ExternalIdInput(
-                            provider="musicbrainz",
-                            external_id=selected_mbid,
-                            url=f"https://musicbrainz.org/artist/{selected_mbid}",
+                            provider=current_provider,
+                            external_id=external_id,
+                            url=_fallback_member_url(current_provider, external_id),
                         )
                     ]
                     person = await create_entity(
@@ -448,7 +557,7 @@ async def load_artist_members(
                     )
                 else:
                     report["warnings"].append(
-                        f"Участник {selected_mbid} не найден в связях исполнителя и пропущен"
+                        f"Участник {external_id} не найден в связях исполнителя и пропущен"
                     )
                     continue
                 person = await get_entity(session, person.id)
@@ -1866,7 +1975,13 @@ async def resolve_import(
                 category = await resolve_category(session, raw.get("category_id"), raw.get("category"))
             template = raw.get("template") or (category.template if category else None)
             provider_name = raw.get("provider") or data.provider
-            names = [provider_name] if provider_name else providers_for_template(template)
+            if provider_name:
+                names = [provider_name]
+            else:
+                template_names = providers_for_template(template)
+                names = [name for name in template_names if provider_configured(name, settings)]
+                if not names:
+                    names = template_names
             year = raw.get("year")
             if isinstance(year, str) and year[:4].isdigit():
                 year = int(year[:4])

@@ -29,6 +29,8 @@ _KNOWN_HOSTS = (
     "musicbrainz.org",
     "music.apple.com",
     "itunes.apple.com",
+    "deezer.com",
+    "discogs.com",
 )
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 _OL_WORK_RE = re.compile(r"^OL\d+[A-Z]$", re.I)
@@ -100,24 +102,65 @@ def _parse_url(value: str) -> ProviderReference | None:
                 )
         return None
     if host in {"music.apple.com", "itunes.apple.com"}:
-        if "artist" in {part.casefold() for part in parts}:
-            artist_id = ""
+        lowered_parts = [part.casefold() for part in parts]
+        track_query = (parse_qs(parsed.query).get("i") or [""])[0].strip()
+
+        def trailing_id() -> str:
             for part in reversed(parts):
                 match = re.search(r"(?:id)?(\d+)$", part, re.I)
                 if match:
-                    artist_id = match.group(1)
-                    break
+                    return match.group(1)
+            return ""
+
+        if "artist" in lowered_parts:
+            artist_id = trailing_id()
             if artist_id.isdigit():
                 return ProviderReference("itunes", f"artist:{artist_id}", "artist")
-        track_id = (parse_qs(parsed.query).get("i") or [""])[0].strip()
-        if not track_id:
-            for part in reversed(parts):
-                match = re.search(r"(?:id)?(\d+)$", part, re.I)
-                if match:
-                    track_id = match.group(1)
-                    break
+        if "album" in lowered_parts:
+            if track_query.isdigit():
+                return ProviderReference("itunes", f"song:{track_query}", "song")
+            album_id = trailing_id()
+            if album_id.isdigit():
+                return ProviderReference("itunes", f"album:{album_id}", "album")
+        if "song" in lowered_parts:
+            song_id = track_query if track_query.isdigit() else trailing_id()
+            if song_id.isdigit():
+                return ProviderReference("itunes", f"song:{song_id}", "song")
+        if "music-video" in lowered_parts or "video" in lowered_parts:
+            clip_id = track_query if track_query.isdigit() else trailing_id()
+            if clip_id.isdigit():
+                return ProviderReference("itunes", f"clip:{clip_id}", "clip")
+        track_id = track_query or trailing_id()
         if track_id.isdigit():
             return ProviderReference("itunes", f"clip:{track_id}", "clip")
+        return None
+    if host == "deezer.com":
+        lowered_parts = [part.casefold() for part in parts]
+        for kind in ("artist", "album", "track"):
+            if kind not in lowered_parts:
+                continue
+            index = lowered_parts.index(kind)
+            if index + 1 >= len(parts):
+                continue
+            match = re.match(r"^(\d+)", parts[index + 1])
+            if not match:
+                continue
+            template = {"artist": "artist", "album": "album", "track": "song"}[kind]
+            return ProviderReference("deezer", f"{kind}:{match.group(1)}", template)
+        return None
+    if host == "discogs.com":
+        lowered_parts = [part.casefold() for part in parts]
+        for kind in ("artist", "release"):
+            if kind not in lowered_parts:
+                continue
+            index = lowered_parts.index(kind)
+            if index + 1 >= len(parts):
+                continue
+            match = re.match(r"^(\d+)", parts[index + 1])
+            if not match:
+                continue
+            template = "artist" if kind == "artist" else "album"
+            return ProviderReference("discogs", f"{kind}:{match.group(1)}", template)
         return None
     return None
 
@@ -138,7 +181,7 @@ def parse_provider_reference(
     if _looks_like_url(text):
         raise ValidationError(
             "Не удалось распознать ссылку. Поддерживаются ссылки TMDB, AniList, Open Library, "
-            "Google Books, MusicBrainz и iTunes/Apple Music"
+            "Google Books, MusicBrainz, iTunes/Apple Music, Deezer и Discogs"
         )
     provider = (provider_hint or "").strip().lower() or None
     if provider is not None and provider not in PROVIDER_INFO:
@@ -162,7 +205,7 @@ def parse_provider_reference(
         elif lowered.startswith("anilist:"):
             return _parse_anilist(text, template_hint)
         elif lowered.startswith(("itunes:", "clip:")):
-            return _parse_itunes(text)
+            return _parse_itunes(text, template_hint)
         elif _OL_WORK_RE.match(text):
             return ProviderReference("openlibrary", text, "book")
         elif _UUID_RE.match(text):
@@ -212,7 +255,11 @@ def parse_provider_reference(
     if provider == "musicbrainz":
         return _parse_musicbrainz(text, template_hint)
     if provider == "itunes":
-        return _parse_itunes(text)
+        return _parse_itunes(text, template_hint)
+    if provider == "deezer":
+        return _parse_deezer(text, template_hint)
+    if provider == "discogs":
+        return _parse_discogs(text, template_hint)
     raise ValidationError(f"Провайдер {provider} не поддерживает импорт по ID")
 
 
@@ -272,17 +319,64 @@ def _parse_musicbrainz(text: str, template_hint: str | None) -> ProviderReferenc
     return ProviderReference("musicbrainz", value, template)
 
 
-def _parse_itunes(text: str) -> ProviderReference:
+def _parse_itunes(text: str, template_hint: str | None = None) -> ProviderReference:
     value = text.strip()
-    for prefix in ("itunes:", "clip:"):
-        if value.casefold().startswith(prefix):
-            value = value[len(prefix) :].strip()
-            break
-    if value.casefold().startswith("artist:"):
-        artist_id = value.split(":", 1)[1].strip()
-        if not artist_id.isdigit():
-            raise ValidationError("iTunes: ожидается ID вида artist:123456789")
-        return ProviderReference("itunes", f"artist:{artist_id}", "artist")
-    if not value.isdigit():
-        raise ValidationError("iTunes: ожидается ссылка или ID вида clip:123456789")
-    return ProviderReference("itunes", f"clip:{value}", "clip")
+    if value.casefold().startswith("itunes:"):
+        value = value.split(":", 1)[1].strip()
+    lowered = value.casefold()
+    for prefix, external_kind, template in (
+        ("artist:", "artist", "artist"),
+        ("album:", "album", "album"),
+        ("song:", "song", "song"),
+        ("track:", "song", "song"),
+        ("clip:", "clip", "clip"),
+    ):
+        if not lowered.startswith(prefix):
+            continue
+        raw_id = value[len(prefix) :].strip()
+        if not raw_id.isdigit():
+            raise ValidationError(f"iTunes: ожидается ID вида {external_kind}:123456789")
+        return ProviderReference("itunes", f"{external_kind}:{raw_id}", template)
+    if value.isdigit():
+        template = template_hint if template_hint in {"artist", "album", "song", "clip"} else "clip"
+        kind = {"artist": "artist", "album": "album", "song": "song", "clip": "clip"}[template]
+        return ProviderReference("itunes", f"{kind}:{value}", template)
+    raise ValidationError(
+        "iTunes: ожидается ссылка или ID вида artist:123456789, album:123456789, "
+        "song:123456789 или clip:123456789"
+    )
+
+
+def _parse_deezer(text: str, template_hint: str | None) -> ProviderReference:
+    value = text.strip()
+    if value.casefold().startswith("deezer:"):
+        value = value.split(":", 1)[1].strip()
+    if ":" in value:
+        prefix, rest = value.split(":", 1)
+        lowered = prefix.casefold()
+        raw_id = rest.strip()
+        if lowered in {"artist", "album", "track", "song"} and raw_id.isdigit():
+            external_kind = "track" if lowered in {"track", "song"} else lowered
+            template = {"artist": "artist", "album": "album", "track": "song"}[external_kind]
+            return ProviderReference("deezer", f"{external_kind}:{raw_id}", template)
+    if value.isdigit() and template_hint in {"artist", "album", "song"}:
+        external_kind = {"artist": "artist", "album": "album", "song": "track"}[template_hint]
+        return ProviderReference("deezer", f"{external_kind}:{value}", template_hint)
+    raise ValidationError("Deezer: ожидается ссылка или ID вида artist:123, album:456 или track:789")
+
+
+def _parse_discogs(text: str, template_hint: str | None) -> ProviderReference:
+    value = text.strip()
+    if value.casefold().startswith("discogs:"):
+        value = value.split(":", 1)[1].strip()
+    if ":" in value:
+        prefix, rest = value.split(":", 1)
+        lowered = prefix.casefold()
+        raw_id = rest.strip()
+        if lowered in {"artist", "release"} and raw_id.isdigit():
+            template = "artist" if lowered == "artist" else "album"
+            return ProviderReference("discogs", f"{lowered}:{raw_id}", template)
+    if value.isdigit() and template_hint in {"artist", "album"}:
+        kind = "artist" if template_hint == "artist" else "release"
+        return ProviderReference("discogs", f"{kind}:{value}", template_hint)
+    raise ValidationError("Discogs: ожидается ссылка или ID вида artist:123 или release:456")

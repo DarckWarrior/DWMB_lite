@@ -154,11 +154,12 @@ class MusicBrainzProvider(Provider):
         return self._release_candidates(data.get("releases") or [])[:limit]
 
     async def search_artist_releases(self, artist_mbid: str, *, limit: int = 50) -> list[ProviderCandidate]:
-        """Возвращает релизы (альбомы) исполнителя по его MusicBrainz MBID."""
+        """Возвращает релизы исполнителя по MBID через browse API (без поискового индекса)."""
         data = await self._mb(
             "release",
             params={
-                "query": f"arid:{artist_mbid}",
+                "artist": artist_mbid,
+                "inc": "release-groups+artist-credits",
                 "limit": min(max(limit, 1), 100),
             },
         )

@@ -647,7 +647,8 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
             )
         if path == "/ws/2/release":
             query = request.url.params.get("query", "")
-            if "arid:artist-1" in query or "Daft Punk" in query:
+            artist_param = request.url.params.get("artist", "")
+            if artist_param == "artist-1" or "arid:artist-1" in query or "Daft Punk" in query:
                 return _json(
                     {
                         "releases": [

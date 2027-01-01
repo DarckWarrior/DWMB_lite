@@ -214,13 +214,14 @@ class Provider:
         headers: dict[str, str] | None = None,
         retries: int = DEFAULT_RETRIES,
         allow_not_found: bool = False,
+        extensions: dict[str, Any] | None = None,
     ) -> Any:
         last_error: str | None = None
         for attempt in range(1, retries + 1):
             if self._limiter is not None:
                 await self._limiter.wait()
             try:
-                response = await self.client.get(url, params=params, headers=headers)
+                response = await self.client.get(url, params=params, headers=headers, extensions=extensions)
             except httpx.TimeoutException as exc:
                 last_error = (
                     f"{self.name}: превышено время ожидания ответа (таймаут, попытка {attempt} из {retries})"

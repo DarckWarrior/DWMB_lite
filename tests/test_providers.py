@@ -429,6 +429,25 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
     if host == "itunes.apple.com":
         if path == "/search":
             term = request.url.params.get("term", "")
+            if request.url.params.get("entity") == "musicArtist":
+                if "Lumen" in term:
+                    return _json(
+                        {
+                            "resultCount": 1,
+                            "results": [
+                                {
+                                    "wrapperType": "artist",
+                                    "artistType": "Artist",
+                                    "artistId": 555,
+                                    "artistName": "Lumen",
+                                    "artistLinkUrl": "https://music.apple.com/ru/artist/lumen/555",
+                                    "primaryGenreName": "Rock",
+                                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/artist/100x100bb.jpg",
+                                }
+                            ],
+                        }
+                    )
+                return _json({"resultCount": 0, "results": []})
             if request.url.params.get("media") == "music":
                 if "C4" in term:
                     return _json(
@@ -484,6 +503,8 @@ def mock_handler(request: httpx.Request) -> httpx.Response:
                                 "artistType": "Artist",
                                 "artistId": 555,
                                 "artistName": "Lumen",
+                                "artistLinkUrl": "https://music.apple.com/ru/artist/lumen/555",
+                                "primaryGenreName": "Rock",
                                 "artworkUrl100": "https://is1-ssl.mzstatic.com/image/artist/100x100bb.jpg",
                             }
                         ],
@@ -1409,6 +1430,50 @@ async def test_itunes_clip_provider_and_apply(db_session: AsyncSession) -> None:
         assert len(artist_detail.media) == 1
         assert artist_detail.media[0].provider == "deezer"
         assert artist_detail.poster_path == artist_detail.media[0].path
+
+
+async def test_itunes_artist_provider_search_and_apply(db_session: AsyncSession) -> None:
+    settings = _settings()
+    async with mock_client() as client:
+        itunes = ItunesProvider(settings, client)
+        candidates = await itunes.search("Lumen", template="artist", limit=5)
+        assert len(candidates) == 1
+        candidate = candidates[0]
+        assert candidate.provider == "itunes"
+        assert candidate.external_id == "artist:555"
+        assert candidate.title == "Lumen"
+        assert candidate.subtitle == "Rock"
+        assert candidate.template == "artist"
+        assert candidate.source_url == "https://music.apple.com/ru/artist/lumen/555"
+        assert candidate.image_url and "600x600bb" in candidate.image_url
+
+        payload = await itunes.fetch("artist:555", template="artist")
+        assert payload.template == "artist"
+        assert payload.title == "Lumen"
+        assert payload.meta["genres"] == ["Rock"]
+        assert [(item.provider, item.external_id) for item in payload.external_ids] == [
+            ("itunes", "artist:555")
+        ]
+        assert payload.external_ids[0].url == "https://music.apple.com/ru/artist/lumen/555"
+
+        artist, report = await enrichment.apply_provider_item(
+            db_session,
+            settings,
+            provider_name="itunes",
+            external_id="artist:555",
+            category="artist",
+            client=client,
+        )
+        assert report["action"] == "created"
+        detail = await get_entity_detail(db_session, artist.id)
+        assert detail.title == "Lumen"
+        assert detail.template == "artist"
+        assert detail.meta["genres"] == ["Rock"]
+        assert {(item.provider, item.external_id) for item in detail.external_ids} == {
+            ("itunes", "artist:555")
+        }
+        # Обложка исполнителя подтягивается фолбэком Deezer.
+        assert detail.poster_path is not None
 
 
 async def test_provider_retry_after_backoff_and_errors(

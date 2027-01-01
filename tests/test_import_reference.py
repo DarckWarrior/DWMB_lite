@@ -40,6 +40,12 @@ def test_parse_provider_reference_urls_and_ids() -> None:
     assert parse_provider_reference(
         "https://music.apple.com/us/music-video/test/123456789"
     ) == ProviderReference("itunes", "clip:123456789", "clip")
+    assert parse_provider_reference(
+        "https://music.apple.com/ru/artist/veela/1356574839?uo=4"
+    ) == ProviderReference("itunes", "artist:1356574839", "artist")
+    assert parse_provider_reference("itunes:artist:1356574839") == ProviderReference(
+        "itunes", "artist:1356574839", "artist"
+    )
 
     assert parse_provider_reference("tmdb tv:57406") == ProviderReference("tmdb", "tv:57406", "series")
     assert parse_provider_reference("tv:57406") == ProviderReference("tmdb", "tv:57406", "series")

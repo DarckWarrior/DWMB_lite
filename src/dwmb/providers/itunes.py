@@ -57,6 +57,8 @@ class ItunesProvider(Provider):
     async def search(
         self, query: str, *, template: str | None = None, limit: int = 10
     ) -> list[ProviderCandidate]:
+        if template == "artist":
+            return await self._search_artists(query, limit)
         if template not in (None, "clip"):
             return []
         data = await self._get_json(
@@ -93,6 +95,49 @@ class ItunesProvider(Provider):
                         "previewUrl": item.get("previewUrl"),
                         "trackTimeMillis": item.get("trackTimeMillis"),
                         "primaryGenreName": item.get("primaryGenreName"),
+                    },
+                )
+            )
+        return results[:limit]
+
+    async def _search_artists(self, query: str, limit: int) -> list[ProviderCandidate]:
+        text = (query or "").strip()
+        if not text:
+            return []
+        data = await self._get_json(
+            f"{ITUNES_BASE}/search",
+            params={
+                "term": text,
+                "entity": "musicArtist",
+                "country": "RU",
+                "limit": min(max(limit, 1), 50),
+            },
+        )
+        results: list[ProviderCandidate] = []
+        for item in data.get("results") or []:
+            artist_id = item.get("artistId")
+            title = (item.get("artistName") or "").strip()
+            if not artist_id or not title:
+                continue
+            if item.get("wrapperType") not in (None, "artist"):
+                continue
+            genre = (item.get("primaryGenreName") or "").strip() or None
+            results.append(
+                ProviderCandidate(
+                    provider=self.name,
+                    external_id=f"artist:{artist_id}",
+                    title=title,
+                    subtitle=genre,
+                    year=None,
+                    image_url=_artwork(item.get("artworkUrl100") or item.get("artworkUrl60")),
+                    source_url=item.get("artistLinkUrl") or f"https://music.apple.com/ru/artist/{artist_id}",
+                    template="artist",
+                    score=None,
+                    raw={
+                        "artistId": artist_id,
+                        "artistLinkUrl": item.get("artistLinkUrl"),
+                        "primaryGenreName": item.get("primaryGenreName"),
+                        "artistType": item.get("artistType"),
                     },
                 )
             )
@@ -196,10 +241,47 @@ class ItunesProvider(Provider):
             for url in urls
         ]
 
+    async def _fetch_artist(self, artist_id: str) -> ProviderPayload:
+        data = await self._get_json(
+            f"{ITUNES_BASE}/lookup",
+            params={"id": artist_id, "entity": "musicArtist", "country": "RU"},
+        )
+        results = [row for row in (data.get("results") or []) if isinstance(row, dict)]
+        if not results:
+            raise ProviderError("iTunes: исполнитель не найден")
+        item = results[0]
+        title = (item.get("artistName") or f"Исполнитель {artist_id}").strip()
+        genre = (item.get("primaryGenreName") or "").strip()
+        source_url = item.get("artistLinkUrl") or f"https://music.apple.com/ru/artist/{artist_id}"
+        image_url = _artwork(item.get("artworkUrl100") or item.get("artworkUrl60"))
+        meta: dict[str, Any] = {}
+        if genre:
+            meta["genres"] = [genre]
+        return ProviderPayload(
+            provider=self.name,
+            external_id=f"artist:{artist_id}",
+            template="artist",
+            title=title,
+            description=None,
+            year=None,
+            poster_url=image_url,
+            image_url=image_url,
+            meta=meta,
+            titles=[],
+            external_ids=[ProviderExternalId("itunes", f"artist:{artist_id}", source_url)],
+            related=[],
+            raw=item,
+        )
+
     async def fetch(self, external_id: str, *, template: str | None = None) -> ProviderPayload:
         if template == "person":
             raise ProviderError("iTunes: загрузка персон не поддерживается")
         raw_id = external_id.strip()
+        if template == "artist" or raw_id.startswith("artist:"):
+            artist_id = raw_id.split(":", 1)[1] if raw_id.startswith("artist:") else raw_id
+            if not artist_id.isdigit():
+                raise ProviderError("iTunes: ожидается ID вида artist:123456789")
+            return await self._fetch_artist(artist_id)
         if raw_id.startswith("clip:"):
             raw_id = raw_id.split(":", 1)[1]
         if not raw_id.isdigit():

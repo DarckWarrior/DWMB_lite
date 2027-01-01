@@ -100,6 +100,15 @@ def _parse_url(value: str) -> ProviderReference | None:
                 )
         return None
     if host in {"music.apple.com", "itunes.apple.com"}:
+        if "artist" in {part.casefold() for part in parts}:
+            artist_id = ""
+            for part in reversed(parts):
+                match = re.search(r"(?:id)?(\d+)$", part, re.I)
+                if match:
+                    artist_id = match.group(1)
+                    break
+            if artist_id.isdigit():
+                return ProviderReference("itunes", f"artist:{artist_id}", "artist")
         track_id = (parse_qs(parsed.query).get("i") or [""])[0].strip()
         if not track_id:
             for part in reversed(parts):
@@ -269,6 +278,11 @@ def _parse_itunes(text: str) -> ProviderReference:
         if value.casefold().startswith(prefix):
             value = value[len(prefix) :].strip()
             break
+    if value.casefold().startswith("artist:"):
+        artist_id = value.split(":", 1)[1].strip()
+        if not artist_id.isdigit():
+            raise ValidationError("iTunes: ожидается ID вида artist:123456789")
+        return ProviderReference("itunes", f"artist:{artist_id}", "artist")
     if not value.isdigit():
         raise ValidationError("iTunes: ожидается ссылка или ID вида clip:123456789")
     return ProviderReference("itunes", f"clip:{value}", "clip")

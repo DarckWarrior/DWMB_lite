@@ -82,9 +82,9 @@ PROVIDER_INFO: dict[str, ProviderInfo] = {
     "itunes": ProviderInfo(
         code="itunes",
         label="iTunes / Apple Music",
-        description="Музыкальные клипы: поиск, обложка, ссылка на видео и исполнитель (без ключа)",
+        description="Исполнители и музыкальные клипы: поиск, ссылка на видео/артиста, обложка (без ключа)",
         env_var="",
-        templates=("clip",),
+        templates=("artist", "clip"),
     ),
     "omdb": ProviderInfo(
         code="omdb",
@@ -104,7 +104,7 @@ TEMPLATE_PROVIDERS: dict[str, tuple[str, ...]] = {
     "episode": ("tmdb",),
     "book": ("openlibrary", "googlebooks"),
     "audiobook": ("openlibrary", "googlebooks"),
-    "artist": ("musicbrainz",),
+    "artist": ("musicbrainz", "itunes"),
     "album": ("musicbrainz",),
     "song": ("musicbrainz",),
     "franchise": ("tmdb",),

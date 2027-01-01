@@ -58,7 +58,14 @@ class MusicBrainzProvider(Provider):
 
     async def _mb(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
         merged = {"fmt": "json", **(params or {})}
-        return await self._get_json(f"{self.base_url}/{path}", params=merged, headers=self._headers())
+        # Некоторые сети/DPI обрывают TLS-handshake с SNI musicbrainz.org; сертификат
+        # *.musicbrainz.org принимает и api.musicbrainz.org при том же Host.
+        return await self._get_json(
+            f"{self.base_url}/{path}",
+            params=merged,
+            headers=self._headers(),
+            extensions={"sni_hostname": "api.musicbrainz.org"},
+        )
 
     async def search(
         self, query: str, *, template: str | None = None, limit: int = 10

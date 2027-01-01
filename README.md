@@ -43,7 +43,7 @@ docker compose up -d --build
 | Open Library | не требуется | книги |
 | Google Books | `GOOGLE_BOOKS_API_KEY` (желателен) | книги: страницы, ISBN, издательство |
 | MusicBrainz + Cover Art Archive | `MUSICBRAINZ_USER_AGENT` | исполнители, состав групп, альбомы, песни, обложки |
-| iTunes / Apple Music | не требуется | музыкальные клипы (поиск, обложка, превью, исполнитель) и фолбэк обложек песен/альбомов |
+| iTunes / Apple Music | не требуется | исполнители и музыкальные клипы (поиск, обложка, превью, ссылка) и фолбэк обложек песен/альбомов |
 | Deezer | не требуется | портрет исполнителя и фолбэк обложек альбомов/песен |
 | OMDb | `OMDB_API_KEY` (опционально) | внешние рейтинги IMDb/Metascore в `meta` |
 
@@ -96,7 +96,7 @@ uv run pytest -q
 ```text
 src/dwmb/          приложение: api/, web/, services/, providers/, db/, templates/, static/
 alembic/           миграции
-tests/             pytest (107 тестов: API, сервисы, автоподборки, провайдеры без сети, веб, демо-данные)
+tests/             pytest (108 тестов: API, сервисы, автоподборки, провайдеры без сети, веб, демо-данные)
 docs/              база знаний: требования, архитектура, модель данных, API, провайдеры, эксплуатация, тесты, журнал
 skills/            скилл OpenCode для наполнения
 scripts/           backup.sh, restore.sh, load_test.py

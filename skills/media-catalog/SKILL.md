@@ -65,7 +65,7 @@ curl -sS "$DWMB_API/providers" | python -m json.tool
 
 В `/providers` смотреть `configured`:
 
-- `tmdb` — нужен `TMDB_API_KEY` (видео/аниме/эпизоды);
+- `tmdb` — нужен `TMDB_API_KEY` (видео/аниме/эпизоды). `itunes` (Apple Music) поддерживает исполнителей (`artist`) и клипы (`clip`) без ключа; `musicbrainz` — исполнителей/альбомы/песни (если контейнеры не видят MusicBrainz по SNI, провайдер уже использует SNI `api.musicbrainz.org`);
 - `openlibrary` — работает без ключа; `googlebooks` — желателен `GOOGLE_BOOKS_API_KEY`;
 - `musicbrainz` — работает без ключа, важен `MUSICBRAINZ_USER_AGENT` (исполнители, состав групп, альбомы, песни);
 - `itunes` — работает без ключа (музыкальные клипы);
